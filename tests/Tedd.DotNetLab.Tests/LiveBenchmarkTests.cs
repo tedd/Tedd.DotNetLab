@@ -165,6 +165,65 @@ public sealed class LiveBenchmarkTests
         Assert.Contains("warmup_not_converged",partial.Warnings);
     }
 
+    [Fact, Case("UT-LIVE-BENCH-DISPERSION", "FR-052", "M7", "Unit")]
+    public void SummaryUsesActualBatchCostsForDispersionAndChronologicalHalvesForDrift()
+    {
+        var policy = FastPolicy with { MeasurementIterations = 7 };
+        var session = Synthetic(policy, [4000, 1000, 2000, 30000, 8000, 5000, 6000]);
+        var summary = LiveBenchmarkStatistics.Summarize(session, policy);
+
+        // The middle iteration contributes to the global statistics and belongs to neither drift half.
+        Assert.Equal(7, summary.Samples);
+        Assert.Equal(8000, summary.MeanNanoseconds);
+        Assert.Equal(5000, summary.MedianNanoseconds);
+        double expectedDeviation = Math.Sqrt(598_000_000d / 6);
+        Assert.Equal(expectedDeviation, summary.StandardDeviationNanoseconds!.Value, 9);
+        Assert.Equal(expectedDeviation / 8000, summary.CoefficientOfVariation!.Value, 12);
+        Assert.Equal(3, summary.DriftRatio);
+        Assert.Equal(10, summary.TimerFloorNanoseconds);
+        Assert.Equal(10d / 8_000_000, summary.TimerFloorFraction!.Value, 12);
+    }
+
+    [Fact, Case("UT-LIVE-BENCH-PARTIAL-TELEMETRY", "FR-025,FR-052", "M7", "Unit")]
+    public void MissingCounterAndThreadMigrationOnlySuppressAffectedSummaryValues()
+    {
+        var policy = FastPolicy;
+        var session = Synthetic(policy, [2000, 2000, 2000, 2000, 2000, 2000]);
+        var rows = session.Iterations.ToArray();
+        var last = rows[^1].Measurement;
+        rows[^1] = rows[^1] with
+        {
+            Measurement = last with
+            {
+                EndThreadId = last.StartThreadId + 1,
+                Telemetry = last.Telemetry! with { ThreadCpuCycles = null, Gen0Collections = 7 }
+            }
+        };
+
+        var summary = LiveBenchmarkStatistics.Summarize(session with { Iterations = rows }, policy);
+        Assert.Equal("unstable", summary.Quality);
+        Assert.Contains("thread_changed", summary.Warnings);
+        Assert.Null(summary.ThreadAllocatedBytesPerOperation);
+        Assert.Equal(3, summary.ProcessAllocatedBytesPerOperation);
+        Assert.False(summary.TelemetryPerOperation.ContainsKey("cpu.thread_cycles"));
+        Assert.Equal(0.002, summary.TelemetryPerOperation["gc.gen0_collections"], 12);
+    }
+
+    [Fact, Case("UT-LIVE-BENCH-NO-ACTUAL", "FR-037,FR-052", "M7", "Unit")]
+    public void WarmupAndOverheadAloneSupplyNoWorkloadEstimate()
+    {
+        var policy = FastPolicy;
+        var summary = LiveBenchmarkStatistics.Summarize(Synthetic(policy, []), policy);
+        Assert.Equal(0, summary.Samples);
+        Assert.Equal("invalid", summary.Quality);
+        Assert.Contains("incomplete_or_incorrect", summary.Warnings);
+        Assert.Null(summary.MeanNanoseconds);
+        Assert.Null(summary.StandardDeviationNanoseconds);
+        Assert.Null(summary.DriftRatio);
+        Assert.Null(summary.ProcessAllocatedBytesPerOperation);
+        Assert.Empty(summary.TelemetryPerOperation);
+    }
+
     private static LiveBenchmarkSession Synthetic(LiveBenchmarkPolicy policy,double[] values)
     {
         var rows=new List<LiveBenchmarkIteration>();

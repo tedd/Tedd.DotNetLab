@@ -89,6 +89,47 @@ public sealed class FoundationTests
         Assert.Throws<LabException>(() => Lifecycle.Transition(OperationState.Completed, OperationState.Running));
         Assert.Throws<LabException>(() => Lifecycle.Transition(CaptureState.Collecting, CaptureState.Sealed));
     }
+
+    [Theory, Case("UT-OP-TRANSITIONS", "FR-038", "M0", "Unit")]
+    [InlineData(OperationState.Accepted, OperationState.Running, OperationState.CancellationRequested, OperationState.Failed, OperationState.Interrupted)]
+    [InlineData(OperationState.Running, OperationState.Completed, OperationState.CancellationRequested, OperationState.Failed, OperationState.Interrupted, OperationState.Tainted)]
+    [InlineData(OperationState.CancellationRequested, OperationState.Completed, OperationState.Failed, OperationState.Interrupted, OperationState.Tainted)]
+    [InlineData(OperationState.Completed)]
+    [InlineData(OperationState.Failed)]
+    [InlineData(OperationState.Interrupted)]
+    [InlineData(OperationState.Tainted)]
+    public void OperationLifecyclePermitsOnlyDeclaredSuccessors(OperationState from, params OperationState[] successors)
+    {
+        Assert.Equal(successors.Length == 0, Lifecycle.Terminal(from));
+        foreach (var to in Enum.GetValues<OperationState>())
+        {
+            if (successors.Contains(to))
+                Lifecycle.Transition(from, to);
+            else
+                Assert.Equal("invalid_transition", Assert.Throws<LabException>(() => Lifecycle.Transition(from, to)).Code);
+        }
+    }
+
+    [Theory, Case("UT-CAP-TRANSITIONS", "FR-010,FR-038", "M0", "Unit")]
+    [InlineData(CaptureState.Created, CaptureState.Opening, CaptureState.Failed)]
+    [InlineData(CaptureState.Opening, CaptureState.Collecting, CaptureState.Failed)]
+    [InlineData(CaptureState.Collecting, CaptureState.Stopping, CaptureState.Incomplete, CaptureState.Failed)]
+    [InlineData(CaptureState.Stopping, CaptureState.Draining, CaptureState.Incomplete, CaptureState.Failed)]
+    [InlineData(CaptureState.Draining, CaptureState.Sealed, CaptureState.Incomplete, CaptureState.Failed)]
+    [InlineData(CaptureState.Sealed)]
+    [InlineData(CaptureState.Incomplete)]
+    [InlineData(CaptureState.Failed)]
+    public void CaptureLifecyclePermitsOnlyDeclaredSuccessors(CaptureState from, params CaptureState[] successors)
+    {
+        foreach (var to in Enum.GetValues<CaptureState>())
+        {
+            if (successors.Contains(to))
+                Lifecycle.Transition(from, to);
+            else
+                Assert.Equal("invalid_transition", Assert.Throws<LabException>(() => Lifecycle.Transition(from, to)).Code);
+        }
+    }
+
     [Fact]
     [Case("UT-SEC-001", "FR-070", "M0", "Unit")]
     public void Authorization_ExpiredOrWrongScope_IsDenied()
