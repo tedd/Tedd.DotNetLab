@@ -358,7 +358,6 @@ For a script installation, stop active experiments, close connected AI sessions,
    {
      "mcpServers": {
        "dotnetlab": {
-         "type": "stdio",
          "command": "dotnet",
          "args": [
            "--roll-forward",
