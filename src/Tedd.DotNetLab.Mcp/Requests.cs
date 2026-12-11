@@ -197,7 +197,9 @@ public record RegisterNativeSeriesResults(string PlanId,IReadOnlyList<string> Re
 [JsonDerivedType(typeof(QueryJitDisasm),"jit_disasm")]
 [JsonDerivedType(typeof(QueryLiveBenchmarkSummary),"live_benchmark_summary")]
 [JsonDerivedType(typeof(QueryLiveBenchmarkComparison),"live_benchmark_comparison")]
+[JsonDerivedType(typeof(QueryOperation),"operation")]
 public abstract record QueryRequest;
+public record QueryOperation(string OperationId) : QueryRequest;
 public record QueryRecord(string Id,string? Revision=null) : QueryRequest;
 public record QueryHistory(string Kind,int Limit=100,string? Cursor=null) : QueryRequest;
 public record QueryInvestigations(string? Area=null,string? Approach=null,int Limit=20,string? Cursor=null,

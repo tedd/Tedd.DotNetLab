@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Tedd.DotNetLab.Application;
 using Tedd.DotNetLab.Contracts;
 using Tedd.DotNetLab.Domain;
@@ -38,13 +39,30 @@ internal static class CliCommands
             stdout.AppendLine(Wire.Serialize(service.Catalog.Checkpoint(args.Length == 3)));
             return (0, stdout.ToString());
         }
-        if (command == "call" && args.Length == 3)
+        if (command == "call" && args.Length >= 3)
         {
-            string body = stdIn ?? "";
+            var parsed = ParseCallOptions(args);
+            string body = parsed.InlineRequest ?? stdIn ?? "";
             if (body.Length > 1048576) throw new LabException("resource_limit", "CLI request exceeds 1 MiB.");
-            var response = await new LabTools(service).InvokeAsync(args[2], body);
-            stdout.AppendLine(Wire.Serialize(response));
+            var tools = new LabTools(service);
+            var response = await tools.InvokeAsync(args[2], body);
+            if (parsed.Wait && response.Status == "ok" && response.Data is { ValueKind: JsonValueKind.Object } dataObj &&
+                dataObj.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String &&
+                dataObj.TryGetProperty("state", out var stateProp) && stateProp.ValueKind == JsonValueKind.String &&
+                stateProp.GetString() is "accepted" or "running" or "cancellation_requested")
+            {
+                string opId = idProp.GetString()!;
+                Operation operation = service.Status(opId);
+                while (!Lifecycle.Terminal(operation.State))
+                {
+                    await Task.Delay(100);
+                    operation = service.Status(opId);
+                }
+                response = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(operation, Wire.Json), null, null, null);
+                if (operation.State != OperationState.Completed) exitCode = 1;
+            }
             if (response.Status == "error") exitCode = 1;
+            stdout.AppendLine(Wire.Serialize(response));
             return (exitCode, stdout.ToString());
         }
         if (command == "grant" && args.Length == 6)
@@ -149,9 +167,329 @@ internal static class CliCommands
             if (operation.State != OperationState.Completed) exitCode = 1;
             return (exitCode, stdout.ToString());
         }
+        if (command == "disasm" && args.Length >= 4)
+        {
+            return await ExecuteDisasmAsync(service, args);
+        }
+        if (command == "hotspots" && args.Length >= 3)
+        {
+            return await ExecuteHotspotsAsync(service, args);
+        }
+        if (command == "inlining" && args.Length >= 3)
+        {
+            return await ExecuteInliningAsync(service, args);
+        }
 
         throw new LabException("invalid_request",
-            "Usage: dotnetlab compatibility | profiles | scaffold <output-dir> [--scenario <id>] [--force] | init <workspace> | connect <workspace> | serve <workspace> | call <workspace> <tool> | grant <workspace> <pid> <permission> <seconds> <maximum-operations> | grant-scratch <workspace> <scratch-dir> [permission] <seconds> <maximum-operations> | grant-build <workspace> <build-id> <seconds> <maximum-operations> | grant-profiler-attach <workspace> <plan-id> <seconds> 1 | capture <workspace> <pid> <profile> <seconds>");
+            "Usage: dotnetlab compatibility | profiles | scaffold <output-dir> [--scenario <id>] [--force] | init <workspace> | connect <workspace> | serve <workspace> | call <workspace> <tool> [--request <json>|--request-file <path>] [--wait] | disasm <workspace> <dll-or-build-id> <method-filter> [options] | hotspots <workspace> <pid-or-capture-id> [options] | inlining <workspace> <pid-or-capture-or-analysis-id> [options] | grant <workspace> <pid> <permission> <seconds> <maximum-operations> | grant-scratch <workspace> <scratch-dir> [permission] <seconds> <maximum-operations> | grant-build <workspace> <build-id> <seconds> <maximum-operations> | grant-profiler-attach <workspace> <plan-id> <seconds> 1 | capture <workspace> <pid> <profile> <seconds>");
+    }
+
+    internal static async Task<string?> ReadCallBodyAsync(string[] args)
+    {
+        var parsed = ParseCallOptions(args);
+        if (parsed.InlineRequest is not null)
+        {
+            if (parsed.InlineRequest.Length > 1048576)
+                throw new LabException("resource_limit", "CLI request exceeds 1 MiB.");
+            return parsed.InlineRequest;
+        }
+        if (parsed.RequestFile is not null)
+        {
+            string fullPath = Path.GetFullPath(parsed.RequestFile);
+            if (!File.Exists(fullPath))
+                throw new LabException("invalid_path", $"Request file '{fullPath}' was not found.");
+            var info = new FileInfo(fullPath);
+            if (info.Length > 1048576)
+                throw new LabException("resource_limit", "CLI request exceeds 1 MiB.");
+            string fileText = await File.ReadAllTextAsync(fullPath, Encoding.UTF8);
+            if (fileText.Length > 1048576)
+                throw new LabException("resource_limit", "CLI request exceeds 1 MiB.");
+            return fileText;
+        }
+        var input = new StringBuilder();
+        char[] buffer = new char[4096];
+        int read;
+        while ((read = await Console.In.ReadAsync(buffer)) > 0)
+        {
+            input.Append(buffer, 0, read);
+            if (input.Length > 1048576) throw new LabException("resource_limit", "CLI request exceeds 1 MiB.");
+        }
+        return input.ToString();
+    }
+
+    internal static string[] NormalizeCallArgsForForward(string[] args)
+    {
+        // Strip --request / --request-file before forwarding because their payload is already carried in StandardInput.
+        var parsed = ParseCallOptions(args);
+        return parsed.Wait ? [args[0], args[1], args[2], "--wait"] : [args[0], args[1], args[2]];
+    }
+
+    private static (string? InlineRequest, string? RequestFile, bool Wait) ParseCallOptions(string[] args)
+    {
+        string? inline = null;
+        string? file = null;
+        bool wait = false;
+        for (int i = 3; i < args.Length; i++)
+        {
+            string flag = args[i];
+            if (flag == "--wait")
+            {
+                wait = true;
+            }
+            else if (flag == "--request" && i + 1 < args.Length && inline is null && file is null)
+            {
+                inline = args[++i];
+            }
+            else if (flag == "--request-file" && i + 1 < args.Length && inline is null && file is null)
+            {
+                file = args[++i];
+            }
+            else
+            {
+                throw new LabException("invalid_request",
+                    "Usage: dotnetlab call <workspace> <tool> [--request <json>|--request-file <path>] [--wait]");
+            }
+        }
+        return (inline, file, wait);
+    }
+
+    private static async Task<Operation> WaitOperationAsync(LabService service, Operation operation)
+    {
+        while (!Lifecycle.Terminal((operation = service.Status(operation.Id)).State))
+            await Task.Delay(100);
+        return operation;
+    }
+
+    private static async Task<(int ExitCode, string Output)> ExecuteDisasmAsync(LabService service, string[] args)
+    {
+        string targetOrBuild = args[2];
+        string methodFilter = args[3];
+        string scenarioId = "scratch-bench";
+        string variant = "candidate";
+        string? methodSubstring = null;
+        string? tierFilter = null;
+        bool tierExplicit = false;
+        int operations = 1000;
+        int warmupBatches = 5;
+        bool tieredPgo = true;
+        int maxDuration = 60;
+        int maxAsmChars = 32768;
+
+        for (int i = 4; i < args.Length; i++)
+        {
+            string flag = args[i];
+            string Next() => i + 1 < args.Length ? args[++i] : throw new LabException("invalid_request", $"Option '{flag}' requires a value.");
+            switch (flag)
+            {
+                case "--scenario": scenarioId = Next(); break;
+                case "--variant": variant = Next(); break;
+                case "--method": methodSubstring = Next(); break;
+                case "--tier": tierFilter = Next(); tierExplicit = true; break;
+                case "--operations": operations = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--warmup": warmupBatches = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--no-pgo": tieredPgo = false; break;
+                case "--duration": maxDuration = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--max-asm-chars": maxAsmChars = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                default:
+                    throw new LabException("invalid_request",
+                        "Usage: dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--method <substr>] [--tier <tier>] [--operations <n>] [--warmup <n>] [--no-pgo] [--max-asm-chars <n>]");
+            }
+        }
+
+        string? buildId = null;
+        string? executablePath = null;
+        Grant grant;
+        int grantSeconds = Math.Clamp(maxDuration + 60, 60, 3600);
+        string candidatePath = Path.IsPathFullyQualified(targetOrBuild) ? Path.GetFullPath(targetOrBuild) : Path.GetFullPath(targetOrBuild);
+        if (File.Exists(candidatePath))
+        {
+            executablePath = candidatePath;
+            string scratchDir = Path.GetDirectoryName(candidatePath)
+                ?? throw new LabException("invalid_path", "Executable path must reside inside a local directory.");
+            grant = service.IssueScratchGrant(scratchDir, Permission.ExecuteRegisteredScenario, grantSeconds, 1);
+        }
+        else
+        {
+            buildId = targetOrBuild;
+            grant = service.IssueBuildGrant(buildId, grantSeconds, 1);
+        }
+
+        var op = service.StartJitDisasm(methodFilter, scenarioId, variant, grant.Id, Wire.Id("cli-disasm"),
+            buildId: buildId, executablePath: executablePath, operations: operations, warmupBatches: warmupBatches,
+            tieredPgo: tieredPgo, maximumDurationSeconds: maxDuration);
+        op = await WaitOperationAsync(service, op);
+        if (op.State != OperationState.Completed || op.ResultId is null)
+        {
+            var errPayload = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(op, Wire.Json),
+                op.ErrorCode ?? "disasm_failed", $"JIT disassembly finished in state '{op.State}' ({op.ErrorCode ?? "no_code"}).", RecoveryHints.ForCode(op.ErrorCode ?? "invalid_request"));
+            return (1, Wire.Serialize(errPayload) + Environment.NewLine);
+        }
+
+        string? effectiveTier = tierExplicit ? (string.IsNullOrEmpty(tierFilter) ? null : tierFilter) : "Tier1";
+        object disasmView = await service.QueryJitDisasmAsync(op.ResultId, methodSubstring, effectiveTier, includeAsm: true, maxAsmChars: maxAsmChars);
+        if (!tierExplicit)
+        {
+            var elem = JsonSerializer.SerializeToElement(disasmView, Wire.Json);
+            if (elem.TryGetProperty("matched_methods", out var matched) && matched.GetInt32() == 0)
+                disasmView = await service.QueryJitDisasmAsync(op.ResultId, methodSubstring, tierFilter: null, includeAsm: true, maxAsmChars: maxAsmChars);
+        }
+        var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(disasmView, Wire.Json), null, null, null);
+        return (0, Wire.Serialize(ok) + Environment.NewLine);
+    }
+
+    private static async Task<(int ExitCode, string Output)> ExecuteHotspotsAsync(LabService service, string[] args)
+    {
+        string targetOrCapture = args[2];
+        string profile = "cpu-diagnostic";
+        int seconds = 5;
+        string ranking = "both";
+        int top = 20;
+
+        for (int i = 3; i < args.Length; i++)
+        {
+            string flag = args[i];
+            string Next() => i + 1 < args.Length ? args[++i] : throw new LabException("invalid_request", $"Option '{flag}' requires a value.");
+            switch (flag)
+            {
+                case "--profile": profile = Next(); break;
+                case "--seconds": seconds = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--ranking": ranking = Next().ToLowerInvariant(); break;
+                case "--top": top = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                default:
+                    throw new LabException("invalid_request",
+                        "Usage: dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self|inclusive|both] [--top <n>]");
+            }
+        }
+        if (ranking is not ("self" or "inclusive" or "both"))
+            throw new LabException("invalid_request", "Option '--ranking' must be 'self', 'inclusive', or 'both'.");
+        if (top is < 1 or > 1000)
+            throw new LabException("resource_limit", "Option '--top' must be 1..1000.");
+
+        string captureId;
+        if (int.TryParse(targetOrCapture, NumberStyles.None, CultureInfo.InvariantCulture, out int pid))
+        {
+            var target = service.Discover().SingleOrDefault(t => t.Identity.ProcessId == pid)?.Identity
+                ?? throw new LabException("target_gone", "Diagnostic target is not accessible.");
+            var grant = service.IssueGrant(target.Id, Permission.Observe, Math.Clamp(seconds + 60, 60, 3600), 1);
+            var capOp = await WaitOperationAsync(service, service.StartCapture(target.Id, target.Epoch, profile, seconds, grant.Id, Wire.Id("cli-hotspots-cap")));
+            if (capOp.State != OperationState.Completed || capOp.ResultId is null)
+            {
+                var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(capOp, Wire.Json),
+                    capOp.ErrorCode ?? "capture_failed", $"Capture finished in state '{capOp.State}' ({capOp.ErrorCode ?? "no_code"}).", RecoveryHints.ForCode(capOp.ErrorCode ?? "invalid_request"));
+                return (1, Wire.Serialize(err) + Environment.NewLine);
+            }
+            captureId = capOp.ResultId;
+        }
+        else
+        {
+            captureId = targetOrCapture;
+        }
+
+        var stackOp = await WaitOperationAsync(service, service.StartStackAnalysis(captureId, Wire.Id("cli-hotspots-stk")));
+        if (stackOp.State != OperationState.Completed || stackOp.ResultId is null)
+        {
+            var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(stackOp, Wire.Json),
+                stackOp.ErrorCode ?? "analysis_failed", $"Stack analysis finished in state '{stackOp.State}' ({stackOp.ErrorCode ?? "no_code"}).", RecoveryHints.ForCode(stackOp.ErrorCode ?? "invalid_request"));
+            return (1, Wire.Serialize(err) + Environment.NewLine);
+        }
+
+        var tools = new LabTools(service);
+        object? selfRows = ranking is "self" or "both" ? (await tools.Query(new QueryHotspots(stackOp.ResultId, Limit: top, Ranking: "self"))).Data : null;
+        object? inclusiveRows = ranking is "inclusive" or "both" ? (await tools.Query(new QueryHotspots(stackOp.ResultId, Limit: top, Ranking: "inclusive"))).Data : null;
+        var payload = new
+        {
+            capture_id = captureId,
+            stack_analysis_id = stackOp.ResultId,
+            self = selfRows,
+            inclusive = inclusiveRows
+        };
+        var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(payload, Wire.Json), null, null, null);
+        return (0, Wire.Serialize(ok) + Environment.NewLine);
+    }
+
+    private static async Task<(int ExitCode, string Output)> ExecuteInliningAsync(LabService service, string[] args)
+    {
+        string targetOrId = args[2];
+        int seconds = 5;
+        string? filter = null;
+        bool failuresOnly = true;
+        int top = 50;
+
+        for (int i = 3; i < args.Length; i++)
+        {
+            string flag = args[i];
+            string Next() => i + 1 < args.Length ? args[++i] : throw new LabException("invalid_request", $"Option '{flag}' requires a value.");
+            switch (flag)
+            {
+                case "--seconds": seconds = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--filter": filter = Next(); break;
+                case "--all": failuresOnly = false; break;
+                case "--top": top = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                default:
+                    throw new LabException("invalid_request",
+                        "Usage: dotnetlab inlining <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--all] [--top <n>]");
+            }
+        }
+        if (top is < 1 or > 1000)
+            throw new LabException("resource_limit", "Option '--top' must be 1..1000.");
+
+        string? captureId = null;
+        string analysisId;
+        if (int.TryParse(targetOrId, NumberStyles.None, CultureInfo.InvariantCulture, out int pid))
+        {
+            var target = service.Discover().SingleOrDefault(t => t.Identity.ProcessId == pid)?.Identity
+                ?? throw new LabException("target_gone", "Diagnostic target is not accessible.");
+            var grant = service.IssueGrant(target.Id, Permission.Observe, Math.Clamp(seconds + 60, 60, 3600), 1);
+            var capOp = await WaitOperationAsync(service, service.StartCapture(target.Id, target.Epoch, "jit-and-contention-diagnostic", seconds, grant.Id, Wire.Id("cli-inline-cap")));
+            if (capOp.State != OperationState.Completed || capOp.ResultId is null)
+            {
+                var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(capOp, Wire.Json),
+                    capOp.ErrorCode ?? "capture_failed", $"Capture finished in state '{capOp.State}' ({capOp.ErrorCode ?? "no_code"}).", RecoveryHints.ForCode(capOp.ErrorCode ?? "invalid_request"));
+                return (1, Wire.Serialize(err) + Environment.NewLine);
+            }
+            captureId = capOp.ResultId;
+            var traceOp = await WaitOperationAsync(service, service.StartTraceAnalysis(captureId, Wire.Id("cli-inline-trc")));
+            if (traceOp.State != OperationState.Completed || traceOp.ResultId is null)
+            {
+                var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(traceOp, Wire.Json),
+                    traceOp.ErrorCode ?? "analysis_failed", $"Trace analysis finished in state '{traceOp.State}' ({traceOp.ErrorCode ?? "no_code"}).", RecoveryHints.ForCode(traceOp.ErrorCode ?? "invalid_request"));
+                return (1, Wire.Serialize(err) + Environment.NewLine);
+            }
+            analysisId = traceOp.ResultId;
+        }
+        else
+        {
+            var record = service.Catalog.Get(targetOrId);
+            if (record.Kind == "capture")
+            {
+                captureId = targetOrId;
+                var traceOp = await WaitOperationAsync(service, service.StartTraceAnalysis(captureId, Wire.Id("cli-inline-trc")));
+                if (traceOp.State != OperationState.Completed || traceOp.ResultId is null)
+                {
+                    var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(traceOp, Wire.Json),
+                        traceOp.ErrorCode ?? "analysis_failed", $"Trace analysis finished in state '{traceOp.State}' ({traceOp.ErrorCode ?? "no_code"}).", RecoveryHints.ForCode(traceOp.ErrorCode ?? "invalid_request"));
+                    return (1, Wire.Serialize(err) + Environment.NewLine);
+                }
+                analysisId = traceOp.ResultId;
+            }
+            else
+            {
+                analysisId = targetOrId;
+            }
+        }
+
+        var tools = new LabTools(service);
+        var inlining = (await tools.Query(new QueryJitInlining(analysisId, Filter: filter, FailuresOnly: failuresOnly, Limit: top))).Data;
+        var contentions = (await tools.Query(new QueryContentions(analysisId, Limit: top))).Data;
+        var payload = new
+        {
+            capture_id = captureId,
+            analysis_id = analysisId,
+            jit_inlining = inlining,
+            contentions
+        };
+        var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(payload, Wire.Json), null, null, null);
+        return (0, Wire.Serialize(ok) + Environment.NewLine);
     }
 
     public static async Task<CliForwardReply> ExecuteCapturedAsync(LabService service, string[] args, string? stdIn)

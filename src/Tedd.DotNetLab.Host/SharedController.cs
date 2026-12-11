@@ -47,9 +47,25 @@ public static class SharedController
         }
     }
 
+    public const int MaxConcurrentMcpSessions = 256;
+
+    private static bool IsControllerLockHeld(string workspace)
+    {
+        string lockPath=Path.Combine(Path.GetFullPath(workspace),"controller.lock");
+        if(!File.Exists(lockPath)) return false;
+        try
+        {
+            using var probe=new FileStream(lockPath,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+            return false;
+        }
+        catch(IOException) { return true; }
+        catch(UnauthorizedAccessException) { return false; }
+    }
+
     private static async Task<NamedPipeClientStream> ConnectControllerAsync(string workspace,CancellationToken cancellation)
     {
-        string name=PipeName(workspace);
+        string fullWorkspace=Path.GetFullPath(workspace);
+        string name=PipeName(fullWorkspace);
         using var startup=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         startup.CancelAfter(TimeSpan.FromSeconds(15));
         NamedPipeClientStream pipe;
@@ -61,11 +77,26 @@ public static class SharedController
             try { await pipe.ConnectAsync(150,startup.Token); }
             catch(TimeoutException)
             {
+                if(IsControllerLockHeld(fullWorkspace))
+                {
+                    pipe.Dispose(); pipe=Client(name);
+                    try
+                    {
+                        await pipe.ConnectAsync(5000,startup.Token);
+                        return pipe;
+                    }
+                    catch(TimeoutException) when(IsControllerLockHeld(fullWorkspace))
+                    {
+                        pipe.Dispose();
+                        throw new LabException("controller_unavailable","Workspace catalog lock is held by an active controller that is not accepting shared pipe connections.");
+                    }
+                    catch { pipe.Dispose(); throw; }
+                }
                 ConnectionLog.Event("controller_start_required");
                 pipe.Dispose(); pipe=Client(name);
                 var start=RuntimeSupport.ControllerStartInfo();
                 start.ArgumentList.Add(typeof(SharedController).Assembly.Location);
-                start.ArgumentList.Add("--shared-bootstrap"); start.ArgumentList.Add(Path.GetFullPath(workspace));
+                start.ArgumentList.Add("--shared-bootstrap"); start.ArgumentList.Add(fullWorkspace);
                 start.RedirectStandardInput=true; start.RedirectStandardOutput=true; start.RedirectStandardError=true;
                 IsolateStandardHandles();
                 using var controller=Process.Start(start)??throw new LabException("controller_unavailable","Shared controller could not start.");
@@ -94,14 +125,15 @@ public static class SharedController
         return pipe;
     }
 
-    public static async Task ConnectAsync(string workspace,bool nativeExtension,CancellationToken cancellation=default)
+    public static async Task ConnectAsync(string workspace,bool nativeExtension,bool underscoreTools=false,CancellationToken cancellation=default)
     {
-        ConnectionLog.Event("connector_starting",new { pipe=PipeName(workspace),native_extension=nativeExtension });
+        ConnectionLog.Event("connector_starting",new { pipe=PipeName(workspace),native_extension=nativeExtension,underscore_tools=underscoreTools });
         using var pipe=await ConnectControllerAsync(workspace,cancellation);
         using(var connection=CancellationTokenSource.CreateLinkedTokenSource(cancellation))
         {
             ConnectionLog.Event("connector_connected",new { controller_process_id=ConnectionLog.Peer(pipe.SafePipeHandle,true) });
-            await pipe.WriteAsync(new byte[]{nativeExtension?(byte)1:(byte)0},connection.Token);
+            byte modeByte=underscoreTools?(nativeExtension?(byte)4:(byte)3):(nativeExtension?(byte)1:(byte)0);
+            await pipe.WriteAsync(new byte[]{modeByte},connection.Token);
             var incoming=CopyAsync(Console.OpenStandardInput(),pipe,"client_input",connection.Token);
             var outgoing=CopyAsync(pipe,Console.OpenStandardOutput(),"controller_output",connection.Token);
             var finished=await Task.WhenAny(incoming,outgoing);
@@ -160,13 +192,17 @@ public static class SharedController
         }
     }
 
-    public static async Task RunAsync(string workspace,CancellationToken cancellation=default)
+    public static async Task RunAsync(string workspace,CancellationToken cancellation=default)=>
+        await RunCoreAsync(workspace,MaxConcurrentMcpSessions,cancellation);
+
+    internal static async Task RunCoreAsync(string workspace,int maxMcpSessions,CancellationToken cancellation=default)
     {
         ConnectionLog.Event("controller_starting",new { pipe=PipeName(workspace) });
         await using var service=new LabService(workspace);
         ConnectionLog.Event("controller_started",new { workspace_id=service.Workspace.Workspace.Id });
         string name=PipeName(workspace);
         var sessions=new List<Task>();
+        int[] activeMcpSessions=[0];
         long lastHeartbeat=Stopwatch.GetTimestamp();
         try
         {
@@ -174,15 +210,11 @@ public static class SharedController
             {
                 if(Stopwatch.GetElapsedTime(lastHeartbeat)>=TimeSpan.FromSeconds(30))
                 {
-                    ConnectionLog.Event("controller_heartbeat",new { sessions=sessions.Count(task=>!task.IsCompleted),active_operations=service.HasActiveOperations });
+                    sessions.RemoveAll(task=>task.IsCompleted);
+                    ConnectionLog.Event("controller_heartbeat",new { sessions=Volatile.Read(ref activeMcpSessions[0]),active_operations=service.HasActiveOperations });
                     lastHeartbeat=Stopwatch.GetTimestamp();
                 }
-                if(sessions.Count>=31)
-                {
-                    await Task.WhenAny(sessions).WaitAsync(cancellation);
-                    sessions.RemoveAll(task=>task.IsCompleted);
-                }
-                var pipe=new NamedPipeServerStream(name,PipeDirection.InOut,32,PipeTransmissionMode.Byte,
+                var pipe=new NamedPipeServerStream(name,PipeDirection.InOut,NamedPipeServerStream.MaxAllowedServerInstances,PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
                 using var idle=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 idle.CancelAfter(TimeSpan.FromSeconds(5));
@@ -198,21 +230,22 @@ public static class SharedController
                 }
                 catch { pipe.Dispose(); throw; }
                 sessions.RemoveAll(task=>task.IsCompleted);
-                sessions.Add(ServeAsync(pipe,service,cancellation));
+                sessions.Add(ServeAsync(pipe,service,activeMcpSessions,maxMcpSessions,cancellation));
             }
         }
         catch(Exception error) { ConnectionLog.Event("controller_failed",error:error); throw; }
         finally
         {
-            ConnectionLog.Event("controller_draining",new { sessions=sessions.Count(task=>!task.IsCompleted),active_operations=service.HasActiveOperations });
+            ConnectionLog.Event("controller_draining",new { sessions=Volatile.Read(ref activeMcpSessions[0]),active_operations=service.HasActiveOperations });
             await Task.WhenAll(sessions);
             ConnectionLog.Event("controller_stopped");
         }
     }
 
-    private static async Task ServeAsync(NamedPipeServerStream pipe,LabService service,CancellationToken cancellation)
+    private static async Task ServeAsync(NamedPipeServerStream pipe,LabService service,int[] activeMcpSessions,int maxMcpSessions,CancellationToken cancellation)
     {
         string session=Guid.NewGuid().ToString("N"),stage="handshake";
+        bool countedMcpSession=false;
         ConnectionLog.Event("session_accepted",new { session_id=session,connector_process_id=ConnectionLog.Peer(pipe.SafePipeHandle,false) });
         using(pipe)
         {
@@ -231,18 +264,26 @@ public static class SharedController
                     await Frames.WriteAsync(pipe,cliReply,cancellation);
                     return;
                 }
-                if(mode[0]>1)
+                if(mode[0]>4)
                 {
                     ConnectionLog.Event("session_rejected",new { session_id=session,reason="invalid_mode" }); return;
                 }
-                ConnectionLog.Event("session_started",new { session_id=session,native_extension=mode[0]==1 });
+                bool nativeExtension=mode[0] is 1 or 4;
+                bool underscoreTools=mode[0] is 3 or 4;
+                int active=Interlocked.Increment(ref activeMcpSessions[0]);
+                countedMcpSession=true;
+                if(active>maxMcpSessions)
+                {
+                    ConnectionLog.Event("session_rejected",new { session_id=session,reason="session_limit_exceeded",max_sessions=maxMcpSessions });
+                    return;
+                }
+                ConnectionLog.Event("session_started",new { session_id=session,native_extension=nativeExtension,underscore_tools=underscoreTools });
                 stage="mcp";
                 var services=new ServiceCollection();
                 services.AddLogging(logging=>logging.AddProvider(new ConnectionLog.Provider(session)));
                 services.AddSingleton(service); services.AddSingleton<LabTools>();
                 var release=await ReleaseUpdates.GetAsync();
-                var builder=services.AddMcpServer(options=>ReleaseUpdates.Configure(options,release)).WithTools<McpTools>(McpCatalog.Json).WithResources<LabTools>();
-                if(mode[0]==1) builder.WithTools<McpPatchTools>(McpCatalog.Json);
+                var builder=services.AddMcpServer(options=>ReleaseUpdates.Configure(options,release)).WithLabTools(nativeExtension,underscoreTools).WithResources<LabTools>();
                 await using var provider=services.BuildServiceProvider();
                 await using var server=McpServer.Create(new StreamServerTransport(pipe,pipe),
                     provider.GetRequiredService<IOptions<McpServerOptions>>().Value,serviceProvider:provider);
@@ -254,7 +295,11 @@ public static class SharedController
             { ConnectionLog.Event("session_disconnected",new { session_id=session,stage,cancellation_requested=cancellation.IsCancellationRequested },error); }
             catch(Exception error)
             { ConnectionLog.Event("session_failed",new { session_id=session,stage },error); throw; }
-            finally { ConnectionLog.Event("session_closed",new { session_id=session }); }
+            finally
+            {
+                if(countedMcpSession) Interlocked.Decrement(ref activeMcpSessions[0]);
+                ConnectionLog.Event("session_closed",new { session_id=session });
+            }
         }
     }
 
@@ -268,12 +313,12 @@ public static class SharedController
     internal static async Task<CliForwardReply?> TryForwardCliAsync(string workspace,string[] args,string? standardInput,CancellationToken cancellation=default)
     {
         string fullWorkspace=Path.GetFullPath(workspace);
-        if(!Directory.Exists(fullWorkspace)||!File.Exists(Path.Combine(fullWorkspace,"controller.lock")))
+        if(!Directory.Exists(fullWorkspace)||!IsControllerLockHeld(fullWorkspace))
             return null;
         using var pipe=Client(PipeName(fullWorkspace));
         try
         {
-            await pipe.ConnectAsync(150,cancellation);
+            await pipe.ConnectAsync(1000,cancellation);
         }
         catch(Exception e) when(e is TimeoutException or IOException or OperationCanceledException)
         {

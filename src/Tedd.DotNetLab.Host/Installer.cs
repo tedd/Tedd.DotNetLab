@@ -53,6 +53,7 @@ public static class Installer
         string? cursorHome = null;
         string? antigravityHome = null;
         bool enableNative = false;
+        bool underscoreTools = false;
         bool dryRun = false;
 
         int index = 1;
@@ -88,6 +89,7 @@ public static class Installer
                 case "--cursor-home": cursorHome = RequireValue(); break;
                 case "--antigravity-home": antigravityHome = RequireValue(); break;
                 case "--enable-native-extension": enableNative = true; break;
+                case "--underscore-tools": underscoreTools = true; break;
                 case "--dry-run": dryRun = true; break;
                 case "--help" or "-h":
                     throw new LabException("invalid_request", UsageText);
@@ -124,9 +126,10 @@ public static class Installer
             await using var service = new LabService(resolvedWorkspace);
         }
 
-        string[] mcpArgs = enableNative
-            ? ["--roll-forward", "Major", resolvedHost, "connect", resolvedWorkspace, "--enable-native-extension"]
-            : ["--roll-forward", "Major", resolvedHost, "connect", resolvedWorkspace];
+        var mcpArgList = new List<string> { "--roll-forward", "Major", resolvedHost, "connect", resolvedWorkspace };
+        if (enableNative) mcpArgList.Add("--enable-native-extension");
+        if (underscoreTools) mcpArgList.Add("--underscore-tools");
+        string[] mcpArgs = mcpArgList.ToArray();
 
         var mcpEnv = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -233,15 +236,22 @@ public static class Installer
                 : Path.GetFullPath(antigravityHome ?? Path.Combine(userHome, ".gemini", "config"));
             string agySkillDir = Path.Combine(resolvedAgyHome, "skills", serverName);
             string agyMcpPath = Path.Combine(resolvedAgyHome, "mcp_config.json");
+            string? agyProjectPluginDir = scope == "project"
+                ? Path.Combine(resolvedAgyHome, "plugins", serverName)
+                : null;
 
             VerifyNoReparsePoints(agySkillDir);
             VerifyNoReparsePoints(agyMcpPath);
+            if (agyProjectPluginDir is not null)
+                VerifyNoReparsePoints(agyProjectPluginDir);
 
             if (!dryRun)
             {
                 if (uninstall)
                 {
                     RemoveJsonMcpServer(agyMcpPath, serverName);
+                    if (agyProjectPluginDir is not null)
+                        RemoveSkillDirectoryIfExists(agyProjectPluginDir);
                     bool keepSharedAgentsSkill = scope == "project" &&
                         !selectedClients.Contains("codex") &&
                         HasCodexMcpServer(Path.Combine(resolvedProjectDir, ".codex", "config.toml"), serverName);
@@ -252,9 +262,14 @@ public static class Installer
                 {
                     CopySkillDirectory(resolvedSkillSource, agySkillDir);
                     UpsertJsonMcpServer(agyMcpPath, serverName, resolvedDotnet, mcpArgs, mcpEnv, includeStdioType: false);
+                    if (agyProjectPluginDir is not null)
+                    {
+                        UpsertAntigravityProjectPlugin(agyProjectPluginDir, serverName, resolvedDotnet, mcpArgs, mcpEnv);
+                    }
                 }
             }
-            summaries.Add(new("antigravity", scope, serverName, agySkillDir, agyMcpPath, dryRun));
+            summaries.Add(new("antigravity", scope, serverName, agySkillDir,
+                agyProjectPluginDir is not null ? Path.Combine(agyProjectPluginDir, "mcp_config.json") : agyMcpPath, dryRun));
         }
 
         string grantExample = $"\"{resolvedDotnet}\" \"{resolvedHost}\" grant \"{resolvedWorkspace}\" <pid> observe 300 5";
@@ -272,7 +287,7 @@ public static class Installer
     }
 
     public const string UsageText =
-        "Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [--workspace <path>] [--scope user|project] [--project-dir <path>] [--enable-native-extension] [--server-name <name>] [--dotnet <executable>] [--dry-run]";
+        "Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [--workspace <path>] [--scope user|project] [--project-dir <path>] [--enable-native-extension] [--underscore-tools] [--server-name <name>] [--dotnet <executable>] [--dry-run]";
 
     private static HashSet<string> ParseClients(string spec)
     {
@@ -548,6 +563,28 @@ public static class Installer
         return JsonNode.Parse(raw) is JsonObject root &&
                root["mcpServers"] is JsonObject servers &&
                servers.ContainsKey(serverName);
+    }
+
+    private static void UpsertAntigravityProjectPlugin(
+        string pluginDir,
+        string serverName,
+        string command,
+        IReadOnlyList<string> args,
+        IReadOnlyDictionary<string, string>? env)
+    {
+        VerifyNoReparsePoints(pluginDir);
+        Directory.CreateDirectory(pluginDir);
+        var manifest = new JsonObject
+        {
+            ["name"] = serverName.ToLowerInvariant(),
+            ["displayName"] = "Tedd.DotNetLab",
+            ["description"] = "Scientific .NET performance engineering MCP server for EventPipe profiling, JIT disassembly, controlled experiments, and statistical comparison.",
+            ["homepage"] = "https://tedd.no/Tedd.DotNetLab/",
+            ["repository"] = "https://github.com/tedd/Tedd.DotNetLab"
+        };
+        string manifestJson = manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine;
+        WriteFileAtomically(Path.Combine(pluginDir, "plugin.json"), manifestJson);
+        UpsertJsonMcpServer(Path.Combine(pluginDir, "mcp_config.json"), serverName, command, args, env, includeStdioType: false);
     }
 
     private static void WriteFileAtomically(string destinationPath, string content)

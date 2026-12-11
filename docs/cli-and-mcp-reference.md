@@ -25,6 +25,7 @@ Copies the bundled `dotnetlab` agent skill and registers the `dotnetlab` MCP ser
 | `--scope <user\|project>` | Install into user-wide config (`~/.codex`, `~/.claude`, `~/.cursor`, `~/.gemini/config`) or project-scoped config (`.codex/config.toml`, `.agents/skills`, `.agents/mcp_config.json`, `.claude/skills`, `.mcp.json`, `.cursor/skills`, `.cursor/mcp.json`). Default: `user`. |
 | `--project-dir <path>` | Target repository directory when `--scope project` is selected (default: current directory). |
 | `--enable-native-extension` | Appends `--enable-native-extension` to the registered MCP server arguments so `lab.patch` is available. |
+| `--underscore-tools` | Exposes MCP tool names with underscores (`lab_discover`, `lab_run`, …) instead of dots (`lab.discover`, …) for strict MCP hosts. |
 | `--server-name <name>` | MCP server key and skill folder name (default: `dotnetlab`). |
 | `--dotnet <executable>` | Explicit `dotnet` host path to record in MCP client configuration. |
 | `--codex-home` / `--claude-home` / `--claude-config` / `--cursor-home` / `--antigravity-home` | Override user-scope client config directories/files (useful for custom home layouts or CI testing). |
@@ -40,8 +41,11 @@ Copies the bundled `dotnetlab` agent skill and registers the `dotnetlab` MCP ser
 | `dotnetlab compatibility` | Prints build pins, controller runtime state, dependency hashes, and platform feature matrix without opening a workspace. |
 | `dotnetlab profiles` | Lists built-in diagnostic/capture profiles (`quiet-validation`, `baseline-context`, `cpu-diagnostic`, `allocation-diagnostic`, `runtime-metrics-context`, `targeted-probes`). |
 | `dotnetlab schema <name>` | Prints a versioned JSON Schema (`measurement`, `plan`, `comparison`, `capabilities`, `error`, etc.) without opening a workspace. |
-| `dotnetlab call <workspace> <tool>` | Invokes any MCP tool (`lab.discover`, `lab.inspect`, `lab.experiment`, `lab.run`, `lab.query`, `lab.compare`, `lab.patch`) from CLI, reading the JSON request object from `stdin`. |
+| `dotnetlab call <workspace> <tool> [--request <json>\|--request-file <path>] [--wait]` | Invokes any MCP tool (`lab.discover`/`lab_discover`, `lab.inspect`, `lab.experiment`, `lab.run`, `lab.query`, `lab.compare`, `lab.patch`) from CLI via `--request`, `--request-file`, or `stdin`, optionally polling accepted operations to terminal completion with `--wait`. |
 | `dotnetlab capture <workspace> <pid> <profile> <seconds>` | Convenience command: issues a one-shot `observe` grant and captures an EventPipe trace from `<pid>`. |
+| `dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self\|inclusive\|both] [--top <n>]` | One-shot CPU/allocation hotspot analysis: captures (if given a PID), runs stack analysis, and prints top `self`/`inclusive` hotspots. |
+| `dotnetlab inlining <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--all] [--top <n>]` | One-shot JIT inlining `FailReason` and lock-contention analysis (`jit-and-contention-diagnostic`). |
+| `dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--method <substr>] [--tier <tier>]` | One-shot Tier 1 x64 JIT disassembly (`capture_jit_disasm`): issues a 1-op scoped grant, warms Tiered PGO, and prints codegen counters (`bounds_check_count`, `simd_instruction_count`, `stack_alloc_bytes`) plus assembly. |
 | `dotnetlab import <workspace> <path> <media-type>` | Imports a local file (such as a `.dll`, `.json`, `.diff`, or `.nettrace`) into the content-addressed workspace store and prints its `Artifact` record. |
 | `dotnetlab backup <workspace>` | Creates a verified consistent SQLite backup of the workspace catalog. |
 | `dotnetlab checkpoint <workspace> [--truncate]` | Checkpoints the SQLite WAL journal (optionally truncating the WAL file). |

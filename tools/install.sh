@@ -20,6 +20,7 @@ CURSOR_HOME_OPT="${DOTNETLAB_CURSOR_HOME:-}"
 ANTIGRAVITY_HOME_OPT="${DOTNETLAB_ANTIGRAVITY_HOME:-}"
 FROM_SOURCE="${DOTNETLAB_FROM_SOURCE:-0}"
 ENABLE_NATIVE="${DOTNETLAB_ENABLE_NATIVE:-0}"
+UNDERSCORE_TOOLS="${DOTNETLAB_UNDERSCORE_TOOLS:-0}"
 SKIP_SYMLINK="${DOTNETLAB_SKIP_PATH:-0}"
 
 while [[ $# -gt 0 ]]; do
@@ -38,6 +39,7 @@ while [[ $# -gt 0 ]]; do
         --antigravity-home) ANTIGRAVITY_HOME_OPT="$2"; shift 2 ;;
         --from-source) FROM_SOURCE=1; shift ;;
         --enable-native-extension) ENABLE_NATIVE=1; shift ;;
+        --underscore-tools) UNDERSCORE_TOOLS=1; shift ;;
         --skip-path) SKIP_SYMLINK=1; shift ;;
         -h|--help)
             cat <<'EOF'
@@ -50,6 +52,7 @@ Usage: install.sh [options]
   --version <tag|latest>                               GitHub Release tag (default: latest)
   --from-source                                        Build from local checkout or shallow git clone
   --enable-native-extension                            Expose optional lab.patch MCP tool
+  --underscore-tools                                   Expose underscore tool names (lab_discover, ...) instead of dots
   --skip-path                                          Do not create ~/.local/bin/dotnetlab symlink
 EOF
             exit 0 ;;
@@ -228,6 +231,7 @@ if [[ "$CLIENT" != "none" ]]; then
     [[ -n "$CURSOR_HOME_OPT" ]] && INSTALL_ARGS+=("--cursor-home" "$CURSOR_HOME_OPT")
     [[ -n "$ANTIGRAVITY_HOME_OPT" ]] && INSTALL_ARGS+=("--antigravity-home" "$ANTIGRAVITY_HOME_OPT")
     [[ "$ENABLE_NATIVE" == "1" || "$ENABLE_NATIVE" == "true" ]] && INSTALL_ARGS+=("--enable-native-extension")
+    [[ "$UNDERSCORE_TOOLS" == "1" || "$UNDERSCORE_TOOLS" == "true" ]] && INSTALL_ARGS+=("--underscore-tools")
 
     DOTNET_ROLL_FORWARD_TO_PRERELEASE=1 "$DOTNET_EXE" "${INSTALL_ARGS[@]}"
 fi

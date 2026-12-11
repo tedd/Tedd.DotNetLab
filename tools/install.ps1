@@ -53,6 +53,7 @@ param(
     [string]$AntigravityHome = $(if ($env:DOTNETLAB_ANTIGRAVITY_HOME) { $env:DOTNETLAB_ANTIGRAVITY_HOME } else { '' }),
     [switch]$FromSource = ($env:DOTNETLAB_FROM_SOURCE -eq '1' -or $env:DOTNETLAB_FROM_SOURCE -eq 'true'),
     [switch]$EnableNativeExtension = ($env:DOTNETLAB_ENABLE_NATIVE -eq '1' -or $env:DOTNETLAB_ENABLE_NATIVE -eq 'true'),
+    [switch]$UnderscoreTools = ($env:DOTNETLAB_UNDERSCORE_TOOLS -eq '1' -or $env:DOTNETLAB_UNDERSCORE_TOOLS -eq 'true'),
     [switch]$SkipPath = ($env:DOTNETLAB_SKIP_PATH -eq '1' -or $env:DOTNETLAB_SKIP_PATH -eq 'true')
 )
 
@@ -263,6 +264,7 @@ if ($Client -ne 'none') {
     if ($CursorHome) { $installArgs += @('--cursor-home', $CursorHome) }
     if ($AntigravityHome) { $installArgs += @('--antigravity-home', $AntigravityHome) }
     if ($EnableNativeExtension) { $installArgs += '--enable-native-extension' }
+    if ($UnderscoreTools) { $installArgs += '--underscore-tools' }
 
     $prevRollPre = $env:DOTNET_ROLL_FORWARD_TO_PRERELEASE
     try {

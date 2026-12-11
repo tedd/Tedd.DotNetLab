@@ -35,11 +35,14 @@ public sealed class McpTests
         Assert.Throws<JsonException>(()=>Wire.Deserialize<InspectRequest>("{\"id\":\"missing\",\"extra\":true,\"action\":\"record\"}"));
         Assert.Throws<JsonException>(()=>Wire.Deserialize<InspectRequest>("{\"action\":\"record\",\"id\":\"missing\",\"action\":\"record\"}"));
     }
-    private static async Task<McpClient> Connect(string workspace,CancellationToken cancellation,bool nativeExtension=false,bool shared=false)
+    private static async Task<McpClient> Connect(string workspace,CancellationToken cancellation,bool nativeExtension=false,bool shared=false,bool underscoreTools=false)
     {
         string host=Path.Combine(Path.Combine(TestWorkspace.TaskRoot,"bin","Tedd.DotNetLab.Host","Release","net10.0"),"Tedd.DotNetLab.Host.dll");
+        var args=new List<string>{"exec","--fx-version",RuntimeSupport.Current,host,shared?"connect":"serve",workspace};
+        if(nativeExtension) args.Add("--enable-native-extension");
+        if(underscoreTools) args.Add("--underscore-tools");
         var transport=new StdioClientTransport(new StdioClientTransportOptions
-        { Name="Tedd.DotNetLab test",Command=RuntimeSupport.StartInfo(RuntimeSupport.Current).FileName,Arguments=nativeExtension?["exec","--fx-version",RuntimeSupport.Current,host,shared?"connect":"serve",workspace,"--enable-native-extension"]:["exec","--fx-version",RuntimeSupport.Current,host,shared?"connect":"serve",workspace],ShutdownTimeout=TimeSpan.FromSeconds(10) });
+        { Name="Tedd.DotNetLab test",Command=RuntimeSupport.StartInfo(RuntimeSupport.Current).FileName,Arguments=args,ShutdownTimeout=TimeSpan.FromSeconds(10) });
         return await McpClient.CreateAsync(transport,cancellationToken:cancellation);
     }
     [Fact,Case("IT-MCP-SHARED-001","FR-060,FR-061,FR-070","M7","Integration")]
@@ -359,5 +362,237 @@ public sealed class McpTests
         Assert.Equal("resource_limit",oversized.Code);
         var missing=await tools.Inspect(new InspectNative("x","y","0","g"));
         Assert.Equal("record_not_found",missing.Code);
+    }
+
+    [Fact, Case("CT-MCP-PORTABLE-001", "FR-060,FR-061,FR-074", "M7", "Contract")]
+    public async Task Stdio_AllToolSchemasArePortableAndReturnFieldLevelMismatchDiagnostics()
+    {
+        using var workspace = new TestWorkspace();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var client = await Connect(workspace.Root, timeout.Token, nativeExtension: true);
+        var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
+        Assert.Equal(7, tools.Count);
+
+        foreach (var tool in tools)
+        {
+            Assert.Null(tool.ReturnJsonSchema);
+            string raw = tool.JsonSchema.GetRawText();
+            Assert.DoesNotContain("\"$ref\"", raw);
+            Assert.DoesNotContain("\"$defs\"", raw);
+            Assert.DoesNotContain("\"const\"", raw);
+            Assert.DoesNotContain("\"type\":[", raw);
+            Assert.DoesNotContain("\"required\":[]", raw);
+            AssertNoBooleanPropertyOrBranchSchemas(tool.JsonSchema);
+            Assert.Equal("object", tool.JsonSchema.GetProperty("type").GetString());
+            Assert.True(tool.JsonSchema.GetProperty("properties").TryGetProperty("request", out _));
+        }
+
+        // Malformed polymorphic call over stdio returns structured field-level diagnostics instead of generic SDK error.
+        using var badPayload = JsonDocument.Parse("{\"action\":\"create_hypothesis\",\"mechanism\":\"test\",\"unexpected_field\":123}");
+        var badResult = await client.CallToolAsync("lab.experiment", new Dictionary<string, object?> { ["request"] = badPayload.RootElement }, cancellationToken: timeout.Token);
+        Assert.True(badResult.IsError);
+        var envelope = Wire.Deserialize<LabResponse>(Assert.Single(badResult.Content.OfType<TextContentBlock>()).Text);
+        Assert.Equal("error", envelope.Status);
+        Assert.Equal("invalid_request", envelope.Code);
+        Assert.Contains("create_hypothesis", envelope.Message);
+        Assert.Contains("unexpected_field", envelope.Message);
+        Assert.Contains("prediction", envelope.Message);
+    }
+
+    [Fact, Case("IT-MCP-SHARED-035", "FR-060,FR-061,FR-070", "M7", "Integration")]
+    public async Task SharedController_HandlesOver32ConcurrentSessionsAndForwardsCliWithoutDeadlock()
+    {
+        using var workspace = new TestWorkspace();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var clients = new List<McpClient>(35);
+        try
+        {
+            // Connect first client to warm the shared controller, then fan out 34 more (35 total > former 31 limit), including underscore mode.
+            clients.Add(await Connect(workspace.Root, timeout.Token, shared: true));
+            for (int batch = 0; batch < 34; batch += 6)
+            {
+                int count = Math.Min(6, 34 - batch);
+                var batchClients = await Task.WhenAll(Enumerable.Range(0, count).Select(i =>
+                    Connect(workspace.Root, timeout.Token, shared: true, underscoreTools: (batch + i) == 33)));
+                clients.AddRange(batchClients);
+            }
+            Assert.Equal(35, clients.Count);
+
+            var underscoreTools = await clients[^1].ListToolsAsync(cancellationToken: timeout.Token);
+            Assert.Equal(new[] { "lab_compare", "lab_discover", "lab_experiment", "lab_inspect", "lab_query", "lab_run" },
+                underscoreTools.Select(t => t.Name).Order());
+            var wsReply = await Call(clients[^1], "lab_discover", new { action = "workspace" }, timeout.Token);
+            Assert.Equal(workspace.Root, wsReply.GetProperty("workspace").GetProperty("root").GetString());
+
+            // 36th connection: CLI call --request forwarded over the live shared controller pipe while 35 MCP sessions remain open.
+            string host = Path.Combine(TestWorkspace.TaskRoot, "bin", "Tedd.DotNetLab.Host", "Release", "net10.0", "Tedd.DotNetLab.Host.dll");
+            var cliStart = RuntimeSupport.ControllerStartInfo();
+            cliStart.UseShellExecute = false;
+            cliStart.RedirectStandardOutput = true;
+            cliStart.RedirectStandardError = true;
+            cliStart.ArgumentList.Add(host);
+            cliStart.ArgumentList.Add("call");
+            cliStart.ArgumentList.Add(workspace.Root);
+            cliStart.ArgumentList.Add("lab_discover");
+            cliStart.ArgumentList.Add("--request");
+            cliStart.ArgumentList.Add("{\"action\":\"profiles\"}");
+            using var cli = Process.Start(cliStart)!;
+            string stdout = await cli.StandardOutput.ReadToEndAsync(timeout.Token);
+            string stderr = await cli.StandardError.ReadToEndAsync(timeout.Token);
+            await cli.WaitForExitAsync(timeout.Token);
+            Assert.True(cli.ExitCode == 0, stderr);
+            var cliEnvelope = Wire.Deserialize<LabResponse>(stdout);
+            Assert.Equal("ok", cliEnvelope.Status);
+        }
+        finally
+        {
+            await Task.WhenAll(clients.Select(async c =>
+            {
+                try { await c.DisposeAsync(); } catch { }
+            }));
+            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            while (File.Exists(Path.Combine(workspace.Root, "controller.lock")))
+            {
+                try { using var unlocked = new FileStream(Path.Combine(workspace.Root, "controller.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None); break; }
+                catch (IOException) { await Task.Delay(50, shutdown.Token); }
+            }
+        }
+    }
+
+    [Fact, Case("IT-CLI-ONESHOT-001", "FR-060,FR-070", "M7", "Integration")]
+    public async Task OneShotCliDisasmAndCallWait_ExecuteEndToEndWithoutStdinPipe()
+    {
+        using var workspace = new TestWorkspace();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        string scratchDir = Path.Combine(workspace.Root, "oneshot-bench");
+        var scaffold = ScaffoldService.Create(scratchDir, "scratch-bench", overwrite: true);
+
+        var buildPsi = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = scratchDir,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        buildPsi.Environment["TEMP"] = workspace.Root;
+        buildPsi.Environment["TMP"] = workspace.Root;
+        foreach (string arg in new[] { "build", scaffold.ProjectPath, "-c", "Release", "-nologo", "-v", "q" })
+            buildPsi.ArgumentList.Add(arg);
+        using (var build = Process.Start(buildPsi)!)
+        {
+            string buildOut = await build.StandardOutput.ReadToEndAsync(timeout.Token);
+            string buildErr = await build.StandardError.ReadToEndAsync(timeout.Token);
+            await build.WaitForExitAsync(timeout.Token);
+            Assert.True(build.ExitCode == 0, buildErr + "\n" + buildOut);
+        }
+
+        string dllPath = Path.Combine(scratchDir, "bin", "Release", "net10.0", "ScratchBench.dll");
+        string host = Path.Combine(TestWorkspace.TaskRoot, "bin", "Tedd.DotNetLab.Host", "Release", "net10.0", "Tedd.DotNetLab.Host.dll");
+
+        // 1. One-shot `dotnetlab disasm` (issues scoped 1-op grant + runs capture_jit_disasm + queries Tier1 asm in one command)
+        var disasmPsi = RuntimeSupport.ControllerStartInfo();
+        disasmPsi.UseShellExecute = false;
+        disasmPsi.RedirectStandardOutput = true;
+        disasmPsi.RedirectStandardError = true;
+        foreach (string arg in new[] { host, "disasm", workspace.Root, dllPath, "*Execute*", "--scenario", "scratch-bench", "--variant", "candidate", "--operations", "100", "--warmup", "2" })
+            disasmPsi.ArgumentList.Add(arg);
+        using (var disasmProc = Process.Start(disasmPsi)!)
+        {
+            string disasmOut = await disasmProc.StandardOutput.ReadToEndAsync(timeout.Token);
+            string disasmErr = await disasmProc.StandardError.ReadToEndAsync(timeout.Token);
+            await disasmProc.WaitForExitAsync(timeout.Token);
+            Assert.True(disasmProc.ExitCode == 0, disasmErr + "\n" + disasmOut);
+            var reply = Wire.Deserialize<LabResponse>(disasmOut);
+            Assert.Equal("ok", reply.Status);
+            Assert.True(reply.Data!.Value.GetProperty("matched_methods").GetInt32() > 0);
+        }
+
+        // 2. `dotnetlab call ... --request ... --wait` + `lab.query` `view="operation"`
+        try
+        {
+            string grantId;
+            await using (var svc = new LabService(workspace.Root))
+                grantId = svc.IssueScratchGrant(scratchDir, Permission.ExecuteRegisteredScenario, 120, 2).Id;
+
+            string reqJson = Wire.Serialize(new
+            {
+                action = "capture_jit_disasm",
+                method_filter = "*Execute*",
+                scenario_id = "scratch-bench",
+                variant = "baseline",
+                executable_path = dllPath,
+                grant_id = grantId,
+                idempotency_key = "cli-wait-1",
+                operations = 100,
+                warmup_batches = 2
+            });
+            var callPsi = RuntimeSupport.ControllerStartInfo();
+            callPsi.UseShellExecute = false;
+            callPsi.RedirectStandardOutput = true;
+            callPsi.RedirectStandardError = true;
+            foreach (string arg in new[] { host, "call", workspace.Root, "lab.run", "--request", reqJson, "--wait" })
+                callPsi.ArgumentList.Add(arg);
+            string opId;
+            using (var callProc = Process.Start(callPsi)!)
+            {
+                string callOut = await callProc.StandardOutput.ReadToEndAsync(timeout.Token);
+                string callErr = await callProc.StandardError.ReadToEndAsync(timeout.Token);
+                await callProc.WaitForExitAsync(timeout.Token);
+                Assert.True(callProc.ExitCode == 0, callErr + "\n" + callOut);
+                var opReply = Wire.Deserialize<LabResponse>(callOut);
+                Assert.Equal("ok", opReply.Status);
+                Assert.Equal("completed", opReply.Data!.Value.GetProperty("state").GetString());
+                opId = opReply.Data!.Value.GetProperty("id").GetString()!;
+            }
+
+            // Read operation status through read-only `lab.query` `view="operation"`
+            var queryPsi = RuntimeSupport.ControllerStartInfo();
+            queryPsi.UseShellExecute = false;
+            queryPsi.RedirectStandardOutput = true;
+            queryPsi.RedirectStandardError = true;
+            foreach (string arg in new[] { host, "call", workspace.Root, "lab.query", "--request", Wire.Serialize(new { view = "operation", operation_id = opId }) })
+                queryPsi.ArgumentList.Add(arg);
+            using (var queryProc = Process.Start(queryPsi)!)
+            {
+                string qOut = await queryProc.StandardOutput.ReadToEndAsync(timeout.Token);
+                string qErr = await queryProc.StandardError.ReadToEndAsync(timeout.Token);
+                await queryProc.WaitForExitAsync(timeout.Token);
+                Assert.True(queryProc.ExitCode == 0, qErr + "\n" + qOut);
+                var qReply = Wire.Deserialize<LabResponse>(qOut);
+                Assert.Equal("ok", qReply.Status);
+                Assert.Equal("completed", qReply.Data!.Value.GetProperty("state").GetString());
+            }
+        }
+        finally
+        {
+            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            while (File.Exists(Path.Combine(workspace.Root, "controller.lock")))
+            {
+                try { using var unlocked = new FileStream(Path.Combine(workspace.Root, "controller.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None); break; }
+                catch (IOException) { await Task.Delay(50, shutdown.Token); }
+            }
+        }
+    }
+
+    private static void AssertNoBooleanPropertyOrBranchSchemas(JsonElement node)
+    {
+        Assert.Equal(JsonValueKind.Object, node.ValueKind);
+        if (node.TryGetProperty("properties", out var props))
+        {
+            Assert.Equal(JsonValueKind.Object, props.ValueKind);
+            foreach (var prop in props.EnumerateObject())
+                AssertNoBooleanPropertyOrBranchSchemas(prop.Value);
+        }
+        if (node.TryGetProperty("items", out var items))
+            AssertNoBooleanPropertyOrBranchSchemas(items);
+        foreach (string combinator in new[] { "anyOf", "oneOf", "allOf" })
+        {
+            if (node.TryGetProperty(combinator, out var arr))
+            {
+                Assert.Equal(JsonValueKind.Array, arr.ValueKind);
+                foreach (var branch in arr.EnumerateArray())
+                    AssertNoBooleanPropertyOrBranchSchemas(branch);
+            }
+        }
     }
 }

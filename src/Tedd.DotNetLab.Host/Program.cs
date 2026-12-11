@@ -28,9 +28,9 @@ try
     }
     if(args.Length>0&&args[0]=="connect")
     {
-        if(args.Length is not (2 or 3)||args.Length==3&&args[2]!="--enable-native-extension")
-            throw new LabException("invalid_request","Usage: dotnetlab connect <workspace> [--enable-native-extension]");
-        await SharedController.ConnectAsync(args[1],args.Length==3); return;
+        if(!ConnectionLog.TryParseMcpFlags(args,out bool connectNative,out bool connectUnderscore))
+            throw new LabException("invalid_request","Usage: dotnetlab connect <workspace> [--enable-native-extension] [--underscore-tools]");
+        await SharedController.ConnectAsync(args[1],connectNative,connectUnderscore); return;
     }
     if(args.Length==1&&args[0]=="--profiler-attach-worker")
     {
@@ -90,9 +90,10 @@ try
         Console.WriteLine(Wire.Serialize(ScaffoldService.Create(outputDir,scenarioId,force,engine)));
         return;
     }
-    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force] | compatibility | profiles | schema <name> | <init|serve|connect|call|backup|checkpoint|grant|grant-scratch|grant-build|grant-profiler-attach|grant-cil|grant-confirmation|grant-export|grant-deletion|grant-release|capture|import> <workspace> [arguments]");
-    if(args[0]=="serve"&&(args.Length is not (2 or 3)||args.Length==3&&args[2]!="--enable-native-extension"))
-        throw new LabException("invalid_request","Usage: dotnetlab serve <workspace> [--enable-native-extension]");
+    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force] | compatibility | profiles | schema <name> | <init|serve|connect|call|disasm|hotspots|inlining|capture|backup|checkpoint|grant|grant-scratch|grant-build|grant-profiler-attach|grant-cil|grant-confirmation|grant-export|grant-deletion|grant-release|import> <workspace> [arguments]");
+    bool serveNative=false,serveUnderscore=false;
+    if(args[0]=="serve"&&!ConnectionLog.TryParseMcpFlags(args,out serveNative,out serveUnderscore))
+        throw new LabException("invalid_request","Usage: dotnetlab serve <workspace> [--enable-native-extension] [--underscore-tools]");
     string command=args[0],workspace=args[1];
     if(command=="serve")
     {
@@ -103,30 +104,26 @@ try
         builder.Logging.AddProvider(new ConnectionLog.Provider());
         builder.Services.AddSingleton(serveService); builder.Services.AddSingleton<LabTools>();
         var release=await ReleaseUpdates.GetAsync();
-        var server=builder.Services.AddMcpServer(options=>ReleaseUpdates.Configure(options,release)).WithStdioServerTransport().WithTools<McpTools>(McpCatalog.Json).WithResources<LabTools>();
-        if(args.Length==3) server.WithTools<McpPatchTools>(McpCatalog.Json);
+        var server=builder.Services.AddMcpServer(options=>ReleaseUpdates.Configure(options,release)).WithStdioServerTransport().WithLabTools(serveNative,serveUnderscore).WithResources<LabTools>();
         using var host=builder.Build();
         ConnectionLog.Event("stdio_server_started");
         await host.RunAsync();
         ConnectionLog.Event("stdio_server_stopped");
         return;
     }
+    string[] effectiveArgs=(string[])args.Clone();
+    if(command is "disasm" or "import"&&effectiveArgs.Length>=3&&File.Exists(effectiveArgs[2]))
+        effectiveArgs[2]=Path.GetFullPath(effectiveArgs[2]);
+    else if(command=="grant-scratch"&&effectiveArgs.Length>=3&&Directory.Exists(effectiveArgs[2]))
+        effectiveArgs[2]=Path.GetFullPath(effectiveArgs[2]);
     string? stdIn=null;
-    if(command=="call"&&args.Length==3)
+    if(command=="call"&&effectiveArgs.Length>=3)
     {
-        var input=new StringBuilder();
-        char[] buffer=new char[4096];
-        int read;
-        while((read=await Console.In.ReadAsync(buffer))>0)
-        {
-            input.Append(buffer,0,read);
-            if(input.Length>1048576) throw new LabException("resource_limit","CLI request exceeds 1 MiB.");
-        }
-        stdIn=input.ToString();
+        stdIn=await CliCommands.ReadCallBodyAsync(effectiveArgs);
     }
-    var forwarded=command=="call"&&args.Length==3
-        ?await SharedController.ForwardCliAsync(workspace,args,stdIn)
-        :await SharedController.TryForwardCliAsync(workspace,args,stdIn);
+    var forwarded=command=="call"&&effectiveArgs.Length>=3
+        ?await SharedController.ForwardCliAsync(workspace,CliCommands.NormalizeCallArgsForForward(effectiveArgs),stdIn)
+        :await SharedController.TryForwardCliAsync(workspace,effectiveArgs,stdIn);
     if(forwarded is not null)
     {
         if(forwarded.StandardOutput.Length>0) Console.Out.Write(forwarded.StandardOutput);
@@ -135,7 +132,7 @@ try
         return;
     }
     await using var service=new LabService(workspace);
-    var (exitCode,output)=await CliCommands.ExecuteAsync(service,args,stdIn);
+    var (exitCode,output)=await CliCommands.ExecuteAsync(service,effectiveArgs,stdIn);
     if(output.Length>0) Console.Out.Write(output);
     Environment.ExitCode=exitCode;
     return;

@@ -239,12 +239,15 @@ public sealed class InstallerTests
         Assert.True(File.Exists(Path.Combine(projectDir, ".cursor", "skills", "dotnetlab", "SKILL.md")));
         Assert.True(File.Exists(Path.Combine(projectDir, ".cursor", "mcp.json")));
         Assert.True(File.Exists(Path.Combine(projectDir, ".agents", "mcp_config.json")));
+        Assert.True(File.Exists(Path.Combine(projectDir, ".agents", "plugins", "dotnetlab", "plugin.json")));
+        Assert.True(File.Exists(Path.Combine(projectDir, ".agents", "plugins", "dotnetlab", "mcp_config.json")));
 
         // Uninstalling codex in project scope keeps shared .agents/skills/dotnetlab while Antigravity remains configured.
         await Installer.RunAsync(["uninstall", "codex", "--scope", "project", "--project-dir", projectDir]);
         Assert.True(File.Exists(Path.Combine(projectDir, ".agents", "skills", "dotnetlab", "SKILL.md")));
         await Installer.RunAsync(["uninstall", "agy", "--scope", "project", "--project-dir", projectDir]);
         Assert.False(Directory.Exists(Path.Combine(projectDir, ".agents", "skills", "dotnetlab")));
+        Assert.False(Directory.Exists(Path.Combine(projectDir, ".agents", "plugins", "dotnetlab")));
         Assert.True(File.Exists(Path.Combine(labWorkspace, "catalog.sqlite")));
     }
 

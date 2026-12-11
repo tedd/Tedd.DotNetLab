@@ -29,10 +29,23 @@ internal sealed class ConnectionLog : IDisposable
         PathName=Path.Combine(Path.GetFullPath(workspace),"logs",$"{role}-{Environment.ProcessId}-{started}.jsonl");
     }
 
+    internal static bool TryParseMcpFlags(string[] args,out bool nativeExtension,out bool underscoreTools)
+    {
+        nativeExtension=false; underscoreTools=false;
+        if(args.Length<2||args[0] is not ("connect" or "serve")) return false;
+        for(int i=2;i<args.Length;i++)
+        {
+            if(args[i]=="--enable-native-extension"&&!nativeExtension) nativeExtension=true;
+            else if(args[i]=="--underscore-tools"&&!underscoreTools) underscoreTools=true;
+            else return false;
+        }
+        return true;
+    }
+
     internal static void Start(string[] args)
     {
         if(args.Length<2||args[0] is not ("connect" or "serve" or "--shared-controller" or "--shared-bootstrap")) return;
-        if(args[0] is "connect" or "serve"&&(args.Length>3||args.Length==3&&args[2]!="--enable-native-extension")) return;
+        if(args[0] is "connect" or "serve"&&!TryParseMcpFlags(args,out _,out _)) return;
         if(args[0] is "--shared-controller" or "--shared-bootstrap"&&args.Length!=2) return;
         try
         {

@@ -18,7 +18,7 @@ Same-process harness blocks and live CIL ReJIT trials share process history (Tie
    ```text
    <host> import <workspace> <path-to-file.dll> application/vnd.microsoft.portable-executable
    <host> import <workspace> <path-to-file.json> application/json
-   <host> import <workspace> <path-to-diff.patch> text/plain
+   <host> import <workspace> <path-to-diff.patch> text/x-diff
    ```
 2. **Register Normal Builds (`lab.experiment`):**
    ```json
@@ -38,7 +38,7 @@ Same-process harness blocks and live CIL ReJIT trials share process history (Tie
    ```
    Poll `status` until all fresh baseline/candidate processes join and complete validation.
 5. **Evaluate & Record Decision:**
-   - Call `lab.compare`: `{"request":{"execution_id":"exe_...","normal_build_confirmation":true,"include_objectives":true}}`.
+   - Call `lab.compare`: `{"request":{"execution_id":"exe_...","normal_build_confirmation":true}}` (note: `normal_build_confirmation`, `include_objectives`, and `include_factorial` are mutually exclusive modes; run a separate `{"request":{"execution_id":"exe_...","include_objectives":true}}` call if you also want the objective vector breakdown).
    - Promotion eligibility requires a **useful primary improvement** AND passing **every mandatory guardrail**.
    - Record manual adoption or rejection via `lab.experiment`:
      `{"request":{"action":"record_decision","comparison_id":"cmp_...","decision":"adopt","rationale":"..."}}`. (Never relabel a failed performance gate as a "simplification win" inside the performance verdict; record pure simplifications separately.)
@@ -62,15 +62,26 @@ Aggregate batch means (`ExecuteBatch(N)`) hide tail spikes and cannot establish 
 3. **Execute & Register All Pairs:** Run every declared cluster in the returned randomized arm order (one process session per cluster; matching epoch/process within a paired block, distinct PIDs across clusters; no native-profiler taint). Register **every** run via `register_quantile_harness_runs` (never drop slow sessions or substitute failed slots) -> `lab.run` `compare_quantiles` (`dataset_id`, `idempotency_key`).
 4. **Interpretation:** Whole paired clusters are resampled together to preserve within-session correlation. Fewer than 10 independent clusters yields descriptive-only output. Quantile comparisons remain exploratory with respect to `normal_build_confirmation` promotion gates.
 
-## 3. CLI Driver Fallback (`dotnetlab call`)
+## 3. CLI Driver Fallback (`dotnetlab disasm`, `hotspots`, `inlining`, `call --wait`)
 
-When MCP stdio is unavailable or an outer host lock must wrap a multi-step measurement script, invoke `LabTools` directly over CLI stdin. **Note:** CLI stdin takes the **inner** JSON object directly (do **not** wrap in `{"request":...}`):
+When MCP stdio is unavailable or an outer host lock wraps a multi-step measurement script, use the synchronous one-shot CLI diagnostics and `call` flags (no shell pipes or custom polling wrappers required):
 
 ```powershell
-'{"action":"profiles"}' | dotnet $HostDll call $Workspace lab.discover
+# 1. One-shot CPU stack hotspots (self & inclusive) on a live PID or retained capture_id:
+dotnet $HostDll hotspots $Workspace <pid-or-capture-id> --seconds 5 --top 20
+
+# 2. One-shot JIT inlining FailReason + lock contention check:
+dotnet $HostDll inlining $Workspace <pid-or-capture-or-analysis-id> --seconds 5 --filter HotMethod
+
+# 3. One-shot Tier 1 x64 JIT disassembly + codegen counters (bounds checks, SIMD ops, stack size):
+dotnet $HostDll disasm $Workspace <dll-or-build-id> "MyType:HotMethod*" --scenario <id> --variant candidate
+
+# 4. Invoke any MCP tool directly with inline JSON or file (do NOT wrap in {"request":...}) and auto-poll async jobs:
+dotnet $HostDll call $Workspace lab.discover --request '{"action":"profiles"}'
+dotnet $HostDll call $Workspace lab.run --request-file D:\Workspaces\AI\run.json --wait
 ```
 
-CLI `call` enforces the exact same scoped grants, schemas, idempotency keys, and safety contracts as MCP.
+CLI verbs enforce the exact same scoped grants, schemas, idempotency keys, and safety contracts as MCP (and accept both `lab.*` and `lab_*` tool names).
 
 ## 4. Error Handling, Idempotency & Catalog Maintenance
 

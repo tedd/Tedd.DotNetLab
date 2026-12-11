@@ -75,11 +75,11 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
    ```json
    {"request":{"action":"start_capture","target_id":"tgt_...","expected_target_epoch":"0","profile":"cpu-diagnostic","duration_seconds":5,"grant_id":"grt_observe","idempotency_key":"cap-baseline-1"}}
    ```
-2. **Poll to Completion** (`lab.run`):
+2. **Poll to Completion** (`lab.query` read-only `operation` view, or `lab.run` `status`):
    ```json
-   {"request":{"action":"status","operation_id":"op_..."}}
+   {"request":{"view":"operation","operation_id":"op_..."}}
    ```
-   Completed `result_id` is a `capture_id`. Check `lab.query` `{"request":{"view":"available_evidence","capture_id":"cap_..."}}`. (Use `stop_capture` or `cancel` only when explicitly terminating early, and still poll until terminal cleanup.)
+   Completed `result_id` is a `capture_id`. Check `lab.query` `{"request":{"view":"available_evidence","capture_id":"cap_..."}}`. (Use `lab.run` `stop_capture` or `cancel` only when explicitly terminating early, and still poll until terminal cleanup.)
 3. **Stack Hotspots** (`lab.run` -> `lab.query`):
    - Submit `{"request":{"action":"analyze_stacks","capture_id":"cap_...","idempotency_key":"stk-1"}}` -> poll `status` -> `result_id` is `stack_analysis_id`.
    - Query exclusive (`self`) and call-tree (`inclusive`) hotspots:
@@ -111,13 +111,13 @@ Controlled A/B experiments execute scenarios registered in the target process vi
 ### Hypothesis, Work-Item & Candidate Notebook (`lab.experiment`)
 
 ```json
-{"request":{"action":"create_hypothesis","mechanism":"Dictionary<string,int> lookup allocates Substring per token in ParseLine.","prediction":"Using GetAlternateLookup<ReadOnlySpan<char>>() eliminates token string allocation and lowers scenario.ns_per_operation.","evidence_ids":["stk_..."]}}
+{"request":{"action":"create_hypothesis","mechanism":"[ALG-10] Dictionary<string,int> lookup allocates Substring per token in ParseLine.","prediction":"Using GetAlternateLookup<ReadOnlySpan<char>>() eliminates token string allocation and lowers scenario.ns_per_operation.","evidence_ids":["stk_..."]}}
 ```
 
 - **Server States:**
   - Hypotheses (`revise_hypothesis`): `proposed` -> `planned` -> `testing` -> `supported` | `not_supported` | `inconclusive` | `superseded` | `abandoned`. (`supported` records statistical/evidence support, not automatic code adoption.)
   - Work items (`create_work_item` / `revise_work_item`): `todo` | `active` | `done` | `blocked` | `abandoned`.
-  - Candidate metadata (`create_candidate`): `{"request":{"action":"create_candidate","name":"span-alternate-lookup","build_identity":"git-sha-or-hash","components":["Parser.ParseLine"]}}` (metadata record; pair with actual registered variant or build).
+  - Candidate metadata (`create_candidate`): `{"request":{"action":"create_candidate","name":"span-alternate-lookup","build_identity":"git-sha-or-hash","components":[]}}` (`components` holds constituent candidate record IDs for composite/factorial arms; use `[]` for a single candidate).
   - Baselines (`create_baseline`, `set_baseline_alias`): group completed quiescent `run_ids` for historical tracking, but **never** substitute a historical baseline for a fresh matched control arm in the same experiment.
 
 ## 6. Freezing Experiment Plans, Running & Comparing
@@ -131,7 +131,7 @@ Freeze `create_plan` (`lab.experiment`) **before** executing candidate runs:
     "scenario_id": "parser.bench",
     "scenario_version": "1.0",
     "input_hash": "discovered-input-hash",
-    "variants": ["baseline", "span-lookup"],
+    "variants": ["baseline", "candidate"],
     "blocks": 12,
     "operations_per_run": 2000,
     "warmup_batches": 2,
@@ -140,8 +140,24 @@ Freeze `create_plan` (`lab.experiment`) **before** executing candidate runs:
     "independent_blocks": false,
     "confirmatory": false,
     "maximum_duration_seconds": 90,
+    "analysis": { "family_size": 2 },
     "primary_metric": "scenario.ns_per_operation",
-    "guardrail_metrics": ["gc.allocated_bytes_per_operation"]
+    "guardrail_metrics": ["scenario.process_allocation_bytes_per_operation"],
+    "guardrail_policies": [
+      {
+        "metric": "scenario.process_allocation_bytes_per_operation",
+        "unit": "bytes/operation",
+        "observation_kind": "batch_normalized_allocation_delta",
+        "direction": "lower_is_better",
+        "scale": "absolute_difference",
+        "equivalence_lower": -1.0,
+        "equivalence_upper": 1.0,
+        "useful_improvement": -8.0,
+        "meaningful_regression": 8.0,
+        "minimum_blocks": 10,
+        "descriptive_only": false
+      }
+    ]
   }
 }
 ```

@@ -212,6 +212,7 @@ public sealed class LabTools(LabService service)
         QueryCounterWindow counter=>await service.CounterWindowAsync(counter.AnalysisId,counter.Name,counter.StartMilliseconds,counter.EndMilliseconds,counter.Kind,counter.Source,counter.Series),
         QueryAvailability availability=>Available(availability.CaptureId),
         QueryArtifact artifact=>Wire.Deserialize<JsonElement>(await service.ArtifactSliceAsync(artifact.ArtifactId,Integer(artifact.Offset),artifact.Count)),
+        QueryOperation operation=>service.Status(operation.OperationId),
         _=>throw new LabException("invalid_request","Invalid query view.")
     });
     private object TargetPage(DiscoverTargets request)
@@ -330,22 +331,60 @@ public sealed class LabTools(LabService service)
     [McpServerResource(UriTemplate="dotnetlab://artifacts/{id}/{offset}/{count}",Name="artifact_slice",MimeType="application/json")]
     public Task<string> ReadArtifact(string id,string offset,int count)=>service.ArtifactSliceAsync(id,Integer(offset),count);
 
-    public Task<LabResponse> InvokeAsync(string tool,string json)
+    public Task<LabResponse> InvokeAsync(string tool,string json)=>InvokeCoreAsync(tool,json,mcpSurface:false);
+
+    public Task<LabResponse> InvokeMcpAsync(string tool,JsonElement request)=>
+        InvokeCoreAsync(tool,request.GetRawText(),mcpSurface:true);
+
+    private Task<LabResponse> InvokeCoreAsync(string tool,string json,bool mcpSurface)
     {
+        var options=mcpSurface?McpCatalog.Json:Wire.Json;
+        string normalized=NormalizeToolName(tool);
+        Type? targetType=normalized switch
+        {
+            "lab.discover"=>typeof(DiscoverRequest),
+            "lab.inspect"=>typeof(InspectRequest),
+            "lab.experiment"=>typeof(ExperimentRequest),
+            "lab.run"=>typeof(RunRequest),
+            "lab.query"=>typeof(QueryRequest),
+            "lab.compare"=>typeof(CompareRequest),
+            "lab.patch"=>typeof(PatchRequest),
+            _=>null
+        };
+        if(targetType is null)
+            return Task.FromResult(Error("invalid_request","Unknown tool."));
         try
         {
-            return tool switch
+            return normalized switch
             {
-                "lab.discover"=>Discover(Wire.Deserialize<DiscoverRequest>(json)),
-                "lab.inspect"=>Inspect(Wire.Deserialize<InspectRequest>(json)),
-                "lab.experiment"=>Experiment(Wire.Deserialize<ExperimentRequest>(json)),
-                "lab.run"=>Run(Wire.Deserialize<RunRequest>(json)),
-                "lab.query"=>Query(Wire.Deserialize<QueryRequest>(json)),
-                "lab.compare"=>Compare(Wire.Deserialize<CompareRequest>(json)),
-                "lab.patch"=>Patch(Wire.Deserialize<PatchRequest>(json)),
+                "lab.discover"=>Discover(DeserializeRequired<DiscoverRequest>(json,options)),
+                "lab.inspect"=>Inspect(DeserializeRequired<InspectRequest>(json,options)),
+                "lab.experiment"=>Experiment(DeserializeRequired<ExperimentRequest>(json,options)),
+                "lab.run"=>Run(DeserializeRequired<RunRequest>(json,options)),
+                "lab.query"=>Query(DeserializeRequired<QueryRequest>(json,options)),
+                "lab.compare"=>Compare(DeserializeRequired<CompareRequest>(json,options)),
+                "lab.patch"=>Patch(DeserializeRequired<PatchRequest>(json,options)),
                 _=>Task.FromResult(Error("invalid_request","Unknown tool."))
             };
         }
-        catch(JsonException) { return Task.FromResult(Error("invalid_request","Request does not match the action schema.")); }
+        catch(JsonException)
+        {
+            return Task.FromResult(Error("invalid_request",McpCatalog.DescribeSchemaMismatch(targetType,json,mcpSurface)));
+        }
     }
+
+    public static string NormalizeToolName(string tool)=>tool switch
+    {
+        "lab_discover"=>"lab.discover",
+        "lab_inspect"=>"lab.inspect",
+        "lab_experiment"=>"lab.experiment",
+        "lab_run"=>"lab.run",
+        "lab_query"=>"lab.query",
+        "lab_compare"=>"lab.compare",
+        "lab_patch"=>"lab.patch",
+        _=>tool
+    };
+
+    private static T DeserializeRequired<T>(string json,JsonSerializerOptions options)=>
+        JsonSerializer.Deserialize<T>(json,options)??throw new JsonException("Null request.");
 }
