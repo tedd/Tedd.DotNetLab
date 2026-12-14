@@ -13,6 +13,80 @@ internal record CliForwardReply(string SchemaVersion, int ExitCode, string Stand
 
 internal static class CliCommands
 {
+    public static bool TryGetHelpText(string[] args, out string helpText)
+    {
+        if (args.Length == 0 || args[0] is "--help" or "-h")
+        {
+            helpText = GeneralHelp();
+            return true;
+        }
+        if (args[0] == "help")
+        {
+            helpText = args.Length >= 2 ? CommandHelp(args[1]) : GeneralHelp();
+            return true;
+        }
+        if (args.Length >= 2 && args[1] is "--help" or "-h")
+        {
+            helpText = CommandHelp(args[0]);
+            return true;
+        }
+        if (args[0] != "call" && args.Any(a => a is "--help" or "-h"))
+        {
+            helpText = CommandHelp(args[0]);
+            return true;
+        }
+        helpText = "";
+        return false;
+    }
+
+    private static string GeneralHelp() =>
+        """
+        Tedd.DotNetLab CLI
+
+        Usage:
+          dotnetlab <command> [arguments]
+
+        Commands:
+          version | --version               Print installed version info
+          compatibility                     Check runtime and profiler compatibility
+          profiles                          List available EventPipe capture profiles
+          schema <name>                     Print wire JSON schema
+          scaffold <output-dir> [options]   Create a scratch benchmark harness project
+          init <workspace>                  Initialize a DotNetLab workspace
+          serve <workspace> [options]       Run MCP stdio server
+          connect <workspace> [options]     Connect to shared controller MCP stdio
+          call <workspace> <tool> [options] Invoke an MCP tool via CLI
+          disasm <workspace> <dll-or-build-id> <method-filter> [options]
+          hotspots <workspace> <pid-or-capture-id> [options]
+          allocations <workspace> <pid-or-capture-or-analysis-id> [options]
+          inlining <workspace> <pid-or-capture-or-analysis-id> [options]
+          capture <workspace> <pid> <profile> <seconds>
+          grant / grant-scratch / grant-build / grant-profiler-attach / ...
+
+        Run 'dotnetlab <command> --help' for command-specific options.
+        """;
+
+    private static string CommandHelp(string command) => command switch
+    {
+        "disasm" =>
+            "Usage: dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--method <substr>] [--tier <tier>] [--operations <n>] [--warmup <n>] [--no-pgo] [--duration <sec>] [--max-asm-chars <n>]",
+        "hotspots" =>
+            "Usage: dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self|inclusive|both] [--top <n>] [--exclude-idle] [--exclude-framework] [--exclude <pattern>]",
+        "allocations" =>
+            "Usage: dotnetlab allocations <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--top <n>] [--no-stacks]",
+        "inlining" =>
+            "Usage: dotnetlab inlining <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--all] [--top <n>]",
+        "call" =>
+            "Usage: dotnetlab call <workspace> <tool> [--request <json>|--request-file <path>] [--wait]",
+        "scaffold" =>
+            "Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force]",
+        "grant-scratch" =>
+            "Usage: dotnetlab grant-scratch <workspace> <scratch-dir> [observe|execute_registered_scenario] <seconds> <maximum-operations>",
+        "capture" =>
+            "Usage: dotnetlab capture <workspace> <pid> <profile> <seconds>",
+        _ => GeneralHelp()
+    };
+
     public static async Task<(int ExitCode, string Output)> ExecuteAsync(LabService service, string[] args, string? stdIn)
     {
         if(args.Length<2||!Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[1])).Equals(
@@ -179,9 +253,13 @@ internal static class CliCommands
         {
             return await ExecuteInliningAsync(service, args);
         }
+        if (command == "allocations" && args.Length >= 3)
+        {
+            return await ExecuteAllocationsAsync(service, args);
+        }
 
         throw new LabException("invalid_request",
-            "Usage: dotnetlab compatibility | profiles | scaffold <output-dir> [--scenario <id>] [--force] | init <workspace> | connect <workspace> | serve <workspace> | call <workspace> <tool> [--request <json>|--request-file <path>] [--wait] | disasm <workspace> <dll-or-build-id> <method-filter> [options] | hotspots <workspace> <pid-or-capture-id> [options] | inlining <workspace> <pid-or-capture-or-analysis-id> [options] | grant <workspace> <pid> <permission> <seconds> <maximum-operations> | grant-scratch <workspace> <scratch-dir> [permission] <seconds> <maximum-operations> | grant-build <workspace> <build-id> <seconds> <maximum-operations> | grant-profiler-attach <workspace> <plan-id> <seconds> 1 | capture <workspace> <pid> <profile> <seconds>");
+            "Usage: dotnetlab compatibility | profiles | scaffold <output-dir> [--scenario <id>] [--force] | init <workspace> | connect <workspace> | serve <workspace> | call <workspace> <tool> [--request <json>|--request-file <path>] [--wait] | disasm <workspace> <dll-or-build-id> <method-filter> [options] | hotspots <workspace> <pid-or-capture-id> [options] | allocations <workspace> <pid-or-capture-or-analysis-id> [options] | inlining <workspace> <pid-or-capture-or-analysis-id> [options] | grant <workspace> <pid> <permission> <seconds> <maximum-operations> | grant-scratch <workspace> <scratch-dir> [permission] <seconds> <maximum-operations> | grant-build <workspace> <build-id> <seconds> <maximum-operations> | grant-profiler-attach <workspace> <plan-id> <seconds> 1 | capture <workspace> <pid> <profile> <seconds>");
     }
 
     internal static async Task<string?> ReadCallBodyAsync(string[] args)
@@ -344,6 +422,9 @@ internal static class CliCommands
         int seconds = 5;
         string ranking = "both";
         int top = 20;
+        bool excludeIdle = false;
+        bool excludeFramework = false;
+        var excludePatterns = new List<string>();
 
         for (int i = 3; i < args.Length; i++)
         {
@@ -355,9 +436,12 @@ internal static class CliCommands
                 case "--seconds": seconds = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--ranking": ranking = Next().ToLowerInvariant(); break;
                 case "--top": top = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--exclude-idle": excludeIdle = true; break;
+                case "--exclude-framework": excludeFramework = true; break;
+                case "--exclude": excludePatterns.Add(Next()); break;
                 default:
                     throw new LabException("invalid_request",
-                        "Usage: dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self|inclusive|both] [--top <n>]");
+                        "Usage: dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self|inclusive|both] [--top <n>] [--exclude-idle] [--exclude-framework] [--exclude <pattern>]");
             }
         }
         if (ranking is not ("self" or "inclusive" or "both"))
@@ -394,8 +478,9 @@ internal static class CliCommands
         }
 
         var tools = new LabTools(service);
-        object? selfRows = ranking is "self" or "both" ? (await tools.Query(new QueryHotspots(stackOp.ResultId, Limit: top, Ranking: "self"))).Data : null;
-        object? inclusiveRows = ranking is "inclusive" or "both" ? (await tools.Query(new QueryHotspots(stackOp.ResultId, Limit: top, Ranking: "inclusive"))).Data : null;
+        IReadOnlyList<string>? patterns = excludePatterns.Count > 0 ? excludePatterns : null;
+        object? selfRows = ranking is "self" or "both" ? (await tools.Query(new QueryHotspots(stackOp.ResultId, Limit: top, Ranking: "self", ExcludeIdle: excludeIdle, ExcludeFramework: excludeFramework, ExcludePatterns: patterns))).Data : null;
+        object? inclusiveRows = ranking is "inclusive" or "both" ? (await tools.Query(new QueryHotspots(stackOp.ResultId, Limit: top, Ranking: "inclusive", ExcludeIdle: excludeIdle, ExcludeFramework: excludeFramework, ExcludePatterns: patterns))).Data : null;
         var payload = new
         {
             capture_id = captureId,
@@ -487,6 +572,86 @@ internal static class CliCommands
             analysis_id = analysisId,
             jit_inlining = inlining,
             contentions
+        };
+        var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(payload, Wire.Json), null, null, null);
+        return (0, Wire.Serialize(ok) + Environment.NewLine);
+    }
+
+    private static async Task<(int ExitCode, string Output)> ExecuteAllocationsAsync(LabService service, string[] args)
+    {
+        string targetOrId = args[2];
+        int seconds = 5;
+        string? filter = null;
+        int top = 30;
+        bool includeStacks = true;
+
+        for (int i = 3; i < args.Length; i++)
+        {
+            string flag = args[i];
+            string Next() => i + 1 < args.Length ? args[++i] : throw new LabException("invalid_request", $"Option '{flag}' requires a value.");
+            switch (flag)
+            {
+                case "--seconds": seconds = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--filter": filter = Next(); break;
+                case "--top": top = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--no-stacks": includeStacks = false; break;
+                default:
+                    throw new LabException("invalid_request",
+                        "Usage: dotnetlab allocations <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--top <n>] [--no-stacks]");
+            }
+        }
+        if (top is < 1 or > 1000)
+            throw new LabException("resource_limit", "Option '--top' must be 1..1000.");
+
+        string? captureId = null;
+        string? analysisId = null;
+        string? stackResultId = null;
+
+        if (int.TryParse(targetOrId, NumberStyles.None, CultureInfo.InvariantCulture, out int pid))
+        {
+            var target = service.Discover().SingleOrDefault(t => t.Identity.ProcessId == pid)?.Identity
+                ?? throw new LabException("target_gone", "Diagnostic target is not accessible.");
+            var grant = service.IssueGrant(target.Id, Permission.Observe, Math.Clamp(seconds + 60, 60, 3600), 1);
+            var capOp = await WaitOperationAsync(service, service.StartCapture(target.Id, target.Epoch, "allocation-diagnostic", seconds, grant.Id, Wire.Id("cli-alloc-cap")));
+            if (capOp.State != OperationState.Completed || capOp.ResultId is null)
+            {
+                var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(capOp, Wire.Json),
+                    capOp.ErrorCode ?? "capture_failed", $"Capture finished in state '{capOp.State}' ({capOp.ErrorCode ?? "no_code"}).", RecoveryHints.ForCode(capOp.ErrorCode ?? "invalid_request"));
+                return (1, Wire.Serialize(err) + Environment.NewLine);
+            }
+            captureId = capOp.ResultId;
+        }
+        else
+        {
+            var record = service.Catalog.Get(targetOrId);
+            if (record.Kind == "capture") captureId = targetOrId;
+            else if (record.Kind == "stack_analysis") stackResultId = targetOrId;
+            else analysisId = targetOrId;
+        }
+
+        if (captureId is not null)
+        {
+            var traceOp = await WaitOperationAsync(service, service.StartTraceAnalysis(captureId, Wire.Id("cli-alloc-trc")));
+            if (traceOp.State == OperationState.Completed && traceOp.ResultId is not null)
+                analysisId = traceOp.ResultId;
+            if (includeStacks)
+            {
+                var stackOp = await WaitOperationAsync(service, service.StartStackAnalysis(captureId, Wire.Id("cli-alloc-stk")));
+                if (stackOp.State == OperationState.Completed && stackOp.ResultId is not null)
+                    stackResultId = stackOp.ResultId;
+            }
+        }
+
+        var tools = new LabTools(service);
+        object? typesView = analysisId is not null ? (await tools.Query(new QueryAllocations(analysisId, Filter: filter, Limit: top))).Data : null;
+        object? stacksView = stackResultId is not null ? (await tools.Query(new QueryAllocationStacks(stackResultId, TypeFilter: filter, Limit: Math.Min(top, 50)))).Data : null;
+        var payload = new
+        {
+            capture_id = captureId,
+            analysis_id = analysisId,
+            stack_analysis_id = stackResultId,
+            allocations = typesView,
+            allocation_stacks = stacksView
         };
         var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(payload, Wire.Json), null, null, null);
         return (0, Wire.Serialize(ok) + Environment.NewLine);

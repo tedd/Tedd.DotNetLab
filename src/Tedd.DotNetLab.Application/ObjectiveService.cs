@@ -93,6 +93,8 @@ public sealed partial class LabService
     {
         var execution=Record<ExecutionRecord>(executionId,"execution");
         var plan=Record<ExperimentPlan>(execution.PlanId,"plan"); Policies.Validate(plan);
+        if(plan.Variants.Count<2)
+            throw new LabException("not_comparable","Single-variant plans cannot be statistically compared; query their runs or diagnostic capture instead.");
         if(execution.State!="completed"||execution.PlanHash!=Wire.Hash(plan)||execution.RunIds.Count!=plan.Blocks*plan.Variants.Count||
             execution.RunIds.Distinct().Count()!=execution.RunIds.Count)
             throw new LabException("not_comparable","Execution must complete its exact frozen objective budget.");

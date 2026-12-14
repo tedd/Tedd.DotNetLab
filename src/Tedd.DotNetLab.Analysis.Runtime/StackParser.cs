@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Tedd.DotNetLab.Contracts;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Etlx;
@@ -18,7 +19,9 @@ public record StackParserPolicy(int MaximumEvents=250000,int MaximumSamples=1000
     }
 }
 public record StackParserResult(string CaptureId,string TraceArtifactId,string ProfileHash,string ParserVersion,
-    StackParserPolicy Policy,StackEvidence Evidence,EvidenceQuality Quality,long OtherProcessSamples,IReadOnlyDictionary<string,long> IndexedEventCounts);
+    StackParserPolicy Policy,StackEvidence Evidence,EvidenceQuality Quality,long OtherProcessSamples,IReadOnlyDictionary<string,long> IndexedEventCounts,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] AllocationStackEvidence? AllocationEvidence=null,
+    string SourceKind="cpu_samples");
 
 public static class StackParser
 {
@@ -26,7 +29,10 @@ public static class StackParser
     public static StackParserResult Analyze(string raw,string scratch,Capture capture,Artifact artifact,StackParserPolicy policy,CancellationToken cancellation)
     {
         policy.Validate(); Directory.CreateDirectory(scratch);
-        var accumulator=new StackAccumulator(policy.MaximumMethods,policy.MaximumDepth); var warnings=new HashSet<string>(); long other=0;
+        bool isAllocation=!capture.Profile.DataClasses.Contains("samples")&&capture.Profile.DataClasses.Contains("allocation_samples");
+        var accumulator=new StackAccumulator(policy.MaximumMethods,policy.MaximumDepth);
+        var allocationAccumulator=isAllocation?new AllocationStackAccumulator():null;
+        var warnings=new HashSet<string>(); long other=0;
         var indexedCounts=new Dictionary<string,long>(); string etlx=Path.Combine(scratch,"trace.etlx");
         var options=new TraceLogOptions { MaxEventCount=policy.MaximumEvents,ShouldResolveSymbols=_=>false,LocalSymbolsOnly=true,
             AlwaysResolveSymbols=false,ConversionLogName=Path.Combine(scratch,"conversion.log"),ContinueOnError=false,
@@ -49,7 +55,14 @@ public static class StackParser
             cancellation.ThrowIfCancellationRequested();
             string eventKey=data.ProviderName+"/"+data.EventName;
             if(indexedCounts.Count<64||indexedCounts.ContainsKey(eventKey)) indexedCounts[eventKey]=indexedCounts.GetValueOrDefault(eventKey)+1;
-            if(data.ProviderName!="Microsoft-DotNETCore-SampleProfiler"||data.EventName is not ("ThreadSample" or "Thread/Sample")) continue;
+            if(isAllocation)
+            {
+                if(data.ProviderName!="Microsoft-Windows-DotNETRuntime"||data.EventName!="GC/AllocationTick") continue;
+            }
+            else
+            {
+                if(data.ProviderName!="Microsoft-DotNETCore-SampleProfiler"||data.EventName is not ("ThreadSample" or "Thread/Sample")) continue;
+            }
             if(data.ProcessID!=capture.Target.ProcessId) { other++; continue; }
             if(policy.StartMilliseconds.HasValue&&(data.TimeStampRelativeMSec<policy.StartMilliseconds||data.TimeStampRelativeMSec>=policy.EndMilliseconds)) continue;
             if(accumulator.ObservedSamples>=policy.MaximumSamples) { warnings.Add("stack_sample_cap"); break; }
@@ -65,13 +78,43 @@ public static class StackParser
                 frames.Add(new(id,named?method!.FullMethodName:null,module,named?"managed_rundown":"unresolved",code.Address,named?method!.MethodToken:null));
             }
             accumulator.Add(frames,current is not null);
+            if(allocationAccumulator is not null)
+            {
+                long amount=ReadAllocationBytes(data);
+                string typeName=ReadAllocationTypeName(data);
+                allocationAccumulator.Add(typeName,amount,frames);
+            }
         }
         var evidence=accumulator.Snapshot(); foreach(string warning in evidence.Warnings) warnings.Add(warning);
+        var allocationEvidence=allocationAccumulator?.Snapshot();
+        if(allocationEvidence is not null) foreach(string warning in allocationEvidence.Warnings) warnings.Add(warning);
         if(evidence.ObservedSamples==0) warnings.Add("no_observed_stack_samples");
         if(capture.State!=CaptureState.Sealed) warnings.Add("capture_incomplete");
         if(other>0) warnings.Add("other_process_samples_excluded");
         if(capture.Quality?.LossStatus is null or "unknown") warnings.Add("stack_loss_status_unknown");
         var quality=new EvidenceQuality(warnings.Count>0?"partial":"sampled_capture",capture.Quality?.LossStatus??"unknown",Version,warnings.Order().ToArray(),evidence.SymbolCoverage);
-        return new(capture.Id,artifact.Id,capture.Profile.Hash,Version,policy,evidence,quality,other,indexedCounts);
+        return new(capture.Id,artifact.Id,capture.Profile.Hash,Version,policy,evidence,quality,other,indexedCounts,
+            AllocationEvidence:allocationEvidence,SourceKind:isAllocation?"allocation_samples":"cpu_samples");
+    }
+
+    private static long ReadAllocationBytes(TraceEvent data)
+    {
+        try
+        {
+            if(data.PayloadByName("AllocationAmount64") is { } a64) return Convert.ToInt64(a64);
+            if(data.PayloadByName("AllocationAmount") is { } a32) return Convert.ToInt64(a32);
+        }
+        catch(Exception e) when(e is not OutOfMemoryException) { }
+        return 0;
+    }
+
+    private static string ReadAllocationTypeName(TraceEvent data)
+    {
+        try
+        {
+            if(data.PayloadByName("TypeName") is string name && !string.IsNullOrWhiteSpace(name)) return name;
+        }
+        catch(Exception e) when(e is not OutOfMemoryException) { }
+        return "unresolved";
     }
 }

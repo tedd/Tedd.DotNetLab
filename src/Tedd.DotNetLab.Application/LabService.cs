@@ -147,6 +147,8 @@ public sealed partial class LabService : IAsyncDisposable
         plan=FreezeDiagnosticWindows(plan);
         plan=FreezeCompilationControl(plan,compilationControlId);
         Policies.Validate(plan);
+        if(plan.Variants.Count==1&&(baselineId is not null||baselineAliasId is not null))
+            throw new LabException("invalid_plan","Single-variant plans cannot be bound to a baseline.");
         plan=FreezeBaseline(plan,baselineId,baselineAliasId);
         if(plan.Factorial is { } factorial)
         {
@@ -470,6 +472,7 @@ public sealed partial class LabService : IAsyncDisposable
     {
         var execution=Catalog.Get<ExecutionRecord>(executionId);
         var plan=Catalog.Get<ExperimentPlan>(execution.PlanId);
+        if(plan.Variants.Count<2) throw new LabException("not_comparable","Single-variant plans cannot be statistically compared; query their runs or diagnostic capture instead.");
         if(execution.State!="completed") throw new LabException("not_comparable","Execution did not complete its frozen sample budget.");
         if(execution.PlanHash!=Wire.Hash(plan)||execution.RunIds.Count!=plan.Blocks*plan.Variants.Count)
             throw new LabException("not_comparable","Execution/plan integrity or sample budget differs.");
@@ -509,7 +512,7 @@ public sealed partial class LabService : IAsyncDisposable
     }
     public async Task<string> ArtifactSliceAsync(string artifactId,long offset,int count)
     {
-        if(offset<0||count is <1 or >32768) throw new LabException("resource_limit","Artifact read budget is invalid.");
+        if(offset<0||count is <1 or >48128) throw new LabException("resource_limit","Artifact read budget is invalid.");
         var artifact=Catalog.Get<Artifact>(artifactId);
         if(offset>artifact.Length) throw new LabException("invalid_cursor","Offset exceeds immutable artifact length.");
         await using var file=new FileStream(await Artifacts.VerifiedPathAsync(artifact),FileMode.Open,FileAccess.Read,FileShare.Read);

@@ -17,11 +17,13 @@ public static class Policies
     {
         if(plan.TargetRuntimeVersion is { } version&&!RuntimeSupport.IsSelectableManagedVersion(version))
             throw new LabException("invalid_plan","Target runtime requires an exact .NET version of 10.0.0 or later, including any preview suffix.");
-        if (plan.Variants.Count is not (2 or 4) || plan.Variants.Distinct().Count() != plan.Variants.Count ||
+        if (plan.Variants.Count is not (1 or 2 or 4) || plan.Variants.Distinct().Count() != plan.Variants.Count ||
             plan.Blocks is < 1 or > 10000 || plan.OperationsPerRun is < 1 or > 100000000 ||
             plan.WarmupBatches is < 0 or > 1000 || plan.MaximumDurationSeconds is < 1 or > 600 ||
             string.IsNullOrWhiteSpace(plan.ScenarioId) || string.IsNullOrWhiteSpace(plan.InputHash))
             throw new LabException("invalid_plan", "Invalid scenario, variants, sample budget, or limits.");
+        if (plan.Variants.Count == 1 && (plan.Confirmatory || plan.Factorial is not null || plan.Baseline is not null))
+            throw new LabException("invalid_plan", "Single-variant plans cannot be confirmatory, factorial, or bound to a baseline.");
         Validate(plan.Analysis);
         Validate(Metrics.Primary(plan));
         if(plan.DiagnosticWindows is { } windows&&(!double.IsFinite(windows.ResidualToleranceMilliseconds)||windows.ResidualToleranceMilliseconds is <=0 or >10||
@@ -47,7 +49,7 @@ public static class Policies
                 if(!Enum.IsDefined(pair.Value)||pair.Value==ContrastScale.Log&&Metrics.Define(pair.Key).Scale!=EffectScale.PositiveRatio)
                     throw new LabException("invalid_plan","Log interactions require a positive-cost metric; allocation interactions use an absolute scale.");
         }
-        int comparisons=(plan.Factorial is null?plan.Variants.Count-1:6)*(1+guardrails.Count(p=>!p.DescriptiveOnly));
+        int comparisons=(plan.Factorial is null?Math.Max(0,plan.Variants.Count-1):6)*(1+guardrails.Count(p=>!p.DescriptiveOnly));
         if(plan.Analysis.FamilySize<comparisons)
             throw new LabException("invalid_plan","Comparison family must cover every inferential arm and metric.");
         if (plan.IndependentBlocks && string.IsNullOrWhiteSpace(plan.IndependenceJustification))
@@ -134,7 +136,8 @@ public static class Profiles
             32, true, ["gc", "suspension", "counters", "markers", "jit", "inlining", "contention"]);
         var providers = new List<ProviderSpec>
         {
-            new("Microsoft-Windows-DotNETRuntime", 1, name == "allocation-diagnostic" ? 5 : 4, new Dictionary<string,string>()),
+            new("Microsoft-Windows-DotNETRuntime", name is "cpu-diagnostic" or "allocation-diagnostic" ? 1 | 0x10 | 0x8 : 1,
+                name == "allocation-diagnostic" ? 5 : 4, new Dictionary<string,string>()),
             new("Tedd.DotNetLab-Harness", -1, 4, new Dictionary<string,string>()),
             new("System.Runtime", 0, 4, new Dictionary<string,string> { ["EventCounterIntervalSec"] = "1" })
         };
@@ -142,10 +145,9 @@ public static class Profiles
         if (name == "allocation-diagnostic") classes.Add("allocation_samples");
         if (name == "cpu-diagnostic")
         {
-            providers[0] = providers[0] with { Keywords = 1 | 0x10 | 0x8 };
             providers.Add(new("Microsoft-DotNETCore-SampleProfiler", 0, 4, new Dictionary<string,string>()));
             classes.Add("samples");
         }
-        return new(name, "net10/1", providers, 32, name == "cpu-diagnostic", classes);
+        return new(name, "net10/1", providers, 32, name is "cpu-diagnostic" or "allocation-diagnostic", classes);
     }
 }

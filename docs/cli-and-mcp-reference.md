@@ -43,7 +43,8 @@ Copies the bundled `dotnetlab` agent skill and registers the `dotnetlab` MCP ser
 | `dotnetlab schema <name>` | Prints a versioned JSON Schema (`measurement`, `plan`, `comparison`, `capabilities`, `error`, etc.) without opening a workspace. |
 | `dotnetlab call <workspace> <tool> [--request <json>\|--request-file <path>] [--wait]` | Invokes any MCP tool (`lab.discover`/`lab_discover`, `lab.inspect`, `lab.experiment`, `lab.run`, `lab.query`, `lab.compare`, `lab.patch`) from CLI via `--request`, `--request-file`, or `stdin`, optionally polling accepted operations to terminal completion with `--wait`. |
 | `dotnetlab capture <workspace> <pid> <profile> <seconds>` | Convenience command: issues a one-shot `observe` grant and captures an EventPipe trace from `<pid>`. |
-| `dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self\|inclusive\|both] [--top <n>]` | One-shot CPU/allocation hotspot analysis: captures (if given a PID), runs stack analysis, and prints top `self`/`inclusive` hotspots. |
+| `dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self\|inclusive\|both] [--top <n>] [--exclude-idle] [--exclude-framework] [--exclude <pattern>]` | One-shot CPU/allocation hotspot analysis: captures (if given a PID), runs stack analysis, and prints top `self`/`inclusive` hotspots (optionally excluding idle/wait frames, `.NET` framework frames, or custom substrings). |
+| `dotnetlab allocations <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--top <n>] [--no-stacks]` | One-shot allocation type & call-stack analysis (`allocation-diagnostic`): captures (if given a PID), aggregates top allocated types, and runs symbolized allocation stack analysis. |
 | `dotnetlab inlining <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--all] [--top <n>]` | One-shot JIT inlining `FailReason` and lock-contention analysis (`jit-and-contention-diagnostic`). |
 | `dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--method <substr>] [--tier <tier>]` | One-shot Tier 1 x64 JIT disassembly (`capture_jit_disasm`): issues a 1-op scoped grant, warms Tiered PGO, and prints codegen counters (`bounds_check_count`, `simd_instruction_count`, `stack_alloc_bytes`) plus assembly. |
 | `dotnetlab import <workspace> <path> <media-type>` | Imports a local file (such as a `.dll`, `.json`, `.diff`, or `.nettrace`) into the content-addressed workspace store and prints its `Artifact` record. |
@@ -106,7 +107,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 | `profiles` | Lists diagnostic/capture profiles, EventPipe provider configurations, and data classes. |
 | `targets` | Discovers local `.NET` processes with accessible diagnostic pipes and binds `(target_id, pid, start_time_utc_ticks)`. |
 | `capabilities` | Evaluates live capabilities (`eventpipe`, `registered_scenarios`, `native_inspection`, `rejit`, `timing_probes`) on `target_id`. |
-| `scenarios` | Performs a cooperative harness handshake with `target_id`, returning registered scenario IDs, versions, input hashes, variants, and runtime footprint. |
+| `scenarios` | Performs a cooperative harness handshake with `target_id`, returning registered scenario IDs, versions, input hashes, variants, and runtime footprint (supports optional `filter`, `limit`, and `cursor`). |
 | `profiler` | Queries the loaded CoreCLR native profiler handshake (`ICorProfilerInfo12`, startup vs. attach, inliner handling, active epoch). |
 
 ### 2. `lab.inspect` — Records, Stored Assemblies, and Live Disassembly
@@ -128,7 +129,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 | `create_work_item` / `revise_work_item` | Tracks investigation questions and DAG dependencies (rejecting cycles). |
 | `record_investigation` | Claims or revises an area and approach, with notes, evidence references, and a pull request link. |
 | `create_candidate` / `record_decision` | Registers optimization candidates and records evidence-backed adoption/rejection decisions. |
-| `create_plan` | Freezes a randomized complete block experiment plan (2-arm A/B, multi-variant, or $2 \times 2$ `FactorialDesign`, primary metric, guardrails, warmup, seed, and optional `target_runtime_version`). |
+| `create_plan` | Freezes an experiment plan (1-variant non-confirmatory diagnostic/exploratory runs, 2-arm A/B, multi-variant, or $2 \times 2$ `FactorialDesign`, primary metric, guardrails, warmup, seed, and optional `target_runtime_version`). |
 | `create_quantile_plan` | Freezes a cluster-bootstrapped tail-latency quantile plan (e.g., p50, p95, p99) over paired runs or observation sets. |
 | `create_individual_latency_plan` | Freezes a per-operation individual latency capture plan. |
 | `create_baseline` / `set_baseline_alias` | Seals control runs into an immutable baseline fingerprint and binds named baseline aliases. |
@@ -156,7 +157,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 ### 5. `lab.query` — Evidence Views and Bounded Slice Retrieval
 
 Supported `view` values:
-- **Hotspots & Traces:** `hotspots` (inclusive/exclusive rankings), `sampled_method`, `metric`, `gc_timeline`, `suspensions`, `counters`, `counter_window`, `run_window`, `available_evidence`.
+- **Hotspots & Traces:** `hotspots` (inclusive/exclusive rankings, with optional `exclude_idle`, `exclude_framework`, and `exclude_patterns`), `sampled_method` (exact or automatic substring matching with `top_callers` and `top_callees`), `allocations` (top allocated types with optional time-window slicing and filter), `allocation_stacks` (symbolized per-type allocation call stacks from `analyze_stacks`), `metric`, `gc_timeline`, `suspensions`, `counters`, `counter_window`, `run_window`, `available_evidence`.
 - **Latencies & Native:** `individual_latency_slice`, `verify_native_trial`, `native_series_comparison`.
 - **Catalog & Chunks:** `investigations` (exact target keys, area, or area and approach), `record`, `history`, `artifact_slice` (reads chunked oversized MCP responses or artifacts), `controller_resources`, `operation_policy`.
 

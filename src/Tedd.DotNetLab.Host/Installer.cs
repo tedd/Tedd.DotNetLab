@@ -260,11 +260,14 @@ public static class Installer
                 }
                 else
                 {
+                    string[] agyArgs = mcpArgs.Contains("--underscore-tools", StringComparer.Ordinal)
+                        ? mcpArgs
+                        : [.. mcpArgs, "--underscore-tools"];
                     CopySkillDirectory(resolvedSkillSource, agySkillDir);
-                    UpsertJsonMcpServer(agyMcpPath, serverName, resolvedDotnet, mcpArgs, mcpEnv, includeStdioType: false);
+                    UpsertJsonMcpServer(agyMcpPath, serverName, resolvedDotnet, agyArgs, mcpEnv, includeStdioType: false, setEnabledFlag: true);
                     if (agyProjectPluginDir is not null)
                     {
-                        UpsertAntigravityProjectPlugin(agyProjectPluginDir, serverName, resolvedDotnet, mcpArgs, mcpEnv);
+                        UpsertAntigravityProjectPlugin(agyProjectPluginDir, serverName, resolvedDotnet, agyArgs, mcpEnv);
                     }
                 }
             }
@@ -490,7 +493,8 @@ public static class Installer
         string command,
         IReadOnlyList<string> args,
         IReadOnlyDictionary<string, string>? env = null,
-        bool includeStdioType = true)
+        bool includeStdioType = true,
+        bool setEnabledFlag = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(jsonPath)!);
         JsonObject root;
@@ -530,6 +534,8 @@ public static class Installer
                 envObj[pair.Key] = pair.Value;
             entry["env"] = envObj;
         }
+        if (setEnabledFlag)
+            entry["disabled"] = false;
 
         servers[serverName] = entry;
 
@@ -584,7 +590,7 @@ public static class Installer
         };
         string manifestJson = manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine;
         WriteFileAtomically(Path.Combine(pluginDir, "plugin.json"), manifestJson);
-        UpsertJsonMcpServer(Path.Combine(pluginDir, "mcp_config.json"), serverName, command, args, env, includeStdioType: false);
+        UpsertJsonMcpServer(Path.Combine(pluginDir, "mcp_config.json"), serverName, command, args, env, includeStdioType: false, setEnabledFlag: true);
     }
 
     private static void WriteFileAtomically(string destinationPath, string content)

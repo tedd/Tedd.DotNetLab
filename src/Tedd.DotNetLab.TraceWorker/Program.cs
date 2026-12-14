@@ -39,7 +39,8 @@ try
     if(request.Kind=="stacks")
     {
         request.StackPolicy!.Validate();
-        if(request.StackPolicy.MaximumEvents>request.Policy.MaximumEvents||request.StackPolicy.MaximumRawBytes>request.Policy.MaximumInputBytes||!request.Capture.Profile.DataClasses.Contains("samples"))
+        if(request.StackPolicy.MaximumEvents>request.Policy.MaximumEvents||request.StackPolicy.MaximumRawBytes>request.Policy.MaximumInputBytes||
+            !(request.Capture.Profile.DataClasses.Contains("samples")||request.Capture.Profile.DataClasses.Contains("allocation_samples")))
             throw new LabException("invalid_plan","Stack parser request exceeds its resource or provider qualification.");
         string scratch=Path.Combine(Path.GetDirectoryName(output)!,"stack-conversion-"+Path.GetFileNameWithoutExtension(output));
         Verify(scratch,"incoming");

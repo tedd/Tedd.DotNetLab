@@ -46,6 +46,49 @@ public static class JitDisasmParser
     private static readonly Regex CodeBytesRegex = new(@";\s*Total bytes of code:?\s*([0-9]+)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex SimdRegRegex = new(@"\b(?:[xyz]mm(?:[0-9]|[12][0-9]|3[01]))\b", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
+    public static string NormalizeJitMethodFilter(string filter)
+    {
+        var tokens = filter.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var expanded = new List<string>(tokens.Length * 2);
+        foreach (string token in tokens)
+        {
+            int colon = token.IndexOf(':');
+            if (colon > 0)
+            {
+                string typePart = token[..colon];
+                if (!typePart.Contains('.') && !typePart.Contains('*'))
+                {
+                    expanded.Add(token);
+                    expanded.Add("*." + token);
+                    continue;
+                }
+            }
+            expanded.Add(token);
+        }
+        return string.Join(' ', expanded);
+    }
+
+    public static string StripSummaryLines(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        if (!text.Contains("JIT compiled ", StringComparison.Ordinal) && !text.Contains("Total methods ", StringComparison.Ordinal))
+            return text;
+        var sb = new StringBuilder(text.Length);
+        using var reader = new StringReader(text);
+        string? line;
+        bool first = true;
+        while ((line = reader.ReadLine()) is not null)
+        {
+            if (line.StartsWith("JIT compiled ", StringComparison.Ordinal) ||
+                line.StartsWith("Total methods ", StringComparison.Ordinal))
+                continue;
+            if (!first) sb.Append('\n');
+            sb.Append(line);
+            first = false;
+        }
+        return sb.ToString();
+    }
+
     public static IReadOnlyList<JitDisasmMethodSummary> Parse(string text)
     {
         if (string.IsNullOrEmpty(text)) return [];
@@ -252,8 +295,8 @@ public sealed partial class LabService
                 start.Environment["CORECLR_ENABLE_PROFILING"] = "0";
                 start.Environment["DOTNET_ENABLE_PROFILING"] = "0";
                 start.Environment["DOTNET_MULTILEVEL_LOOKUP"] = "0";
-                start.Environment["DOTNET_JitDisasm"] = methodFilter;
-                start.Environment["DOTNET_JitDisasmSummary"] = "1";
+                start.Environment["DOTNET_JitDisasm"] = JitDisasmParser.NormalizeJitMethodFilter(methodFilter);
+                start.Environment["DOTNET_JitDisasmSummary"] = "0";
                 start.Environment["DOTNET_JitStdOutFile"] = disasmFile;
                 start.Environment["DOTNET_TieredCompilation"] = "1";
                 start.Environment["DOTNET_TieredPGO"] = tieredPgo ? "1" : "0";
@@ -323,6 +366,7 @@ public sealed partial class LabService
                 }
                 if (string.IsNullOrWhiteSpace(disasmText) && fallbackStdout.Length > 0)
                     disasmText = fallbackStdout.ToString();
+                disasmText = JitDisasmParser.StripSummaryLines(disasmText);
 
                 string incoming = Artifacts.CreateIncoming(op.Id);
                 await File.WriteAllTextAsync(incoming, disasmText, new UTF8Encoding(false), deadline.Token);
@@ -379,7 +423,7 @@ public sealed partial class LabService
                 else
                 {
                     int take = Math.Min(m.TextLength, remainingChars);
-                    asm = fullText.Substring(m.TextOffset, take);
+                    asm = JitDisasmParser.StripSummaryLines(fullText.Substring(m.TextOffset, take));
                     truncated = take < m.TextLength;
                     remainingChars -= take;
                 }

@@ -14,6 +14,10 @@ using Microsoft.Extensions.Logging;
 try
 {
     ConnectionLog.Start(args);
+    if(CliCommands.TryGetHelpText(args,out string helpText))
+    {
+        Console.WriteLine(helpText); return;
+    }
     if(args.Length==1&&args[0] is "version" or "--version")
     {
         Console.WriteLine(Wire.Serialize(await ReleaseUpdates.GetAsync())); return;
@@ -90,11 +94,13 @@ try
         Console.WriteLine(Wire.Serialize(ScaffoldService.Create(outputDir,scenarioId,force,engine)));
         return;
     }
-    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force] | compatibility | profiles | schema <name> | <init|serve|connect|call|disasm|hotspots|inlining|capture|backup|checkpoint|grant|grant-scratch|grant-build|grant-profiler-attach|grant-cil|grant-confirmation|grant-export|grant-deletion|grant-release|import> <workspace> [arguments]");
+    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force] | compatibility | profiles | schema <name> | <init|serve|connect|call|disasm|hotspots|allocations|inlining|capture|backup|checkpoint|grant|grant-scratch|grant-build|grant-profiler-attach|grant-cil|grant-confirmation|grant-export|grant-deletion|grant-release|import> <workspace> [arguments]");
     bool serveNative=false,serveUnderscore=false;
     if(args[0]=="serve"&&!ConnectionLog.TryParseMcpFlags(args,out serveNative,out serveUnderscore))
         throw new LabException("invalid_request","Usage: dotnetlab serve <workspace> [--enable-native-extension] [--underscore-tools]");
     string command=args[0],workspace=args[1];
+    if(workspace.StartsWith("-",StringComparison.Ordinal))
+        throw new LabException("invalid_request",$"Workspace path '{workspace}' looks like an option flag. Pass a workspace directory path before options, or run 'dotnetlab {command} --help' for usage.");
     if(command=="serve")
     {
         await using var serveService=new LabService(workspace);

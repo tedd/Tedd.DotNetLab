@@ -27,9 +27,9 @@ public sealed class ProfileContractTests
     public void AllocationAndSamplingProfilesHaveDistinctQualifiedManifests()
     {
         var allocation=Profiles.Resolve("allocation-diagnostic"); var cpu=Profiles.Resolve("cpu-diagnostic");
-        Assert.Equal(1,allocation.Providers[0].Keywords); Assert.Equal(5,allocation.Providers[0].Level);
+        Assert.Equal(0x19,allocation.Providers[0].Keywords); Assert.Equal(5,allocation.Providers[0].Level);
         Assert.Contains("allocation_samples",allocation.DataClasses); Assert.DoesNotContain("samples",allocation.DataClasses);
-        Assert.False(allocation.Rundown); Assert.DoesNotContain(allocation.Providers,p=>p.Name=="Microsoft-DotNETCore-SampleProfiler");
+        Assert.True(allocation.Rundown); Assert.DoesNotContain(allocation.Providers,p=>p.Name=="Microsoft-DotNETCore-SampleProfiler");
         Assert.Equal(0x19,cpu.Providers[0].Keywords); Assert.Equal(4,cpu.Providers[0].Level); Assert.True(cpu.Rundown);
         var sampler=Assert.Single(cpu.Providers,p=>p.Name=="Microsoft-DotNETCore-SampleProfiler");
         Assert.Equal(0,sampler.Keywords); Assert.Equal(4,sampler.Level); Assert.Empty(sampler.Arguments);

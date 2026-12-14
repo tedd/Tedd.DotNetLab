@@ -253,8 +253,13 @@ public static class McpCatalog
                 obj["items"] = new JsonObject { ["type"] = "object" };
         }
 
-        if (obj.TryGetPropertyValue("additionalProperties", out var addPropsNode) && addPropsNode is JsonObject addPropsObj)
-            NormalizePortableObject(addPropsObj);
+        if (obj.TryGetPropertyValue("additionalProperties", out var addPropsNode))
+        {
+            if (addPropsNode is JsonObject addPropsObj)
+                NormalizePortableObject(addPropsObj);
+            else
+                obj.Remove("additionalProperties");
+        }
 
         foreach (string combinator in new[] { "anyOf", "oneOf", "allOf" })
         {

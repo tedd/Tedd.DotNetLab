@@ -16,7 +16,7 @@ namespace Tedd.DotNetLab.Mcp;
 public abstract record DiscoverRequest;
 public record DiscoverTargets(int Limit=100,string? Cursor=null) : DiscoverRequest;
 public record DiscoverProfiles : DiscoverRequest;
-public record DiscoverScenarios(string TargetId) : DiscoverRequest;
+public record DiscoverScenarios(string TargetId,string? Filter=null,int? Limit=null,string? Cursor=null) : DiscoverRequest;
 public record DiscoverCapabilities(string TargetId) : DiscoverRequest;
 public record DiscoverProfiler(string TargetId) : DiscoverRequest;
 public record DiscoverWorkspace : DiscoverRequest;
@@ -188,6 +188,8 @@ public record RegisterNativeSeriesResults(string PlanId,IReadOnlyList<string> Re
 [JsonDerivedType(typeof(QueryArtifactReferences),"artifact_references")]
 [JsonDerivedType(typeof(QueryHotspots),"hotspots")]
 [JsonDerivedType(typeof(QuerySampledMethod),"sampled_method")]
+[JsonDerivedType(typeof(QueryAllocations),"allocations")]
+[JsonDerivedType(typeof(QueryAllocationStacks),"allocation_stacks")]
 [JsonDerivedType(typeof(QueryIndividualLatencies),"individual_latency_slice")]
 [JsonDerivedType(typeof(QueryNativeTrial),"verify_native_trial")]
 [JsonDerivedType(typeof(QueryNativeSeries),"native_series_comparison")]
@@ -209,7 +211,7 @@ public record QueryGc(string AnalysisId,int Limit=100,string? Cursor=null) : Que
 public record QueryCounters(string AnalysisId,int Limit=100,string? Cursor=null) : QueryRequest;
 public record QueryCounterWindow(string AnalysisId,string Name,double StartMilliseconds,double EndMilliseconds,string? Kind=null,string? Source=null,string? Series=null) : QueryRequest;
 public record QueryAvailability(string CaptureId) : QueryRequest;
-public record QueryArtifact(string ArtifactId,string Offset="0",int Count=16384) : QueryRequest;
+public record QueryArtifact(string ArtifactId,string Offset="0",int Count=48128) : QueryRequest;
 public record QueryRunWindow(string AnalysisId,string RunId,double ResidualToleranceMilliseconds=1) : QueryRequest;
 public record QuerySuspensions(string AnalysisId,int Limit=100,string? Cursor=null) : QueryRequest;
 public record QueryExport(string ResultId) : QueryRequest;
@@ -221,8 +223,11 @@ public record QueryRetention(string ArtifactId) : QueryRequest;
 public record QueryArtifactRecovery(string ResultId,int Limit=100,string? Cursor=null) : QueryRequest;
 public record QueryCatalogBackup(string BackupId) : QueryRequest;
 public record QueryArtifactReferences(string ArtifactId,int Limit=100,string? Cursor=null) : QueryRequest;
-public record QueryHotspots(string ResultId,int Limit=100,string? Cursor=null,string Ranking="inclusive") : QueryRequest;
-public record QuerySampledMethod(string ResultId,string Selector) : QueryRequest;
+public record QueryHotspots(string ResultId,int Limit=100,string? Cursor=null,string Ranking="inclusive",
+    bool ExcludeIdle=false,bool ExcludeFramework=false,IReadOnlyList<string>? ExcludePatterns=null) : QueryRequest;
+public record QuerySampledMethod(string ResultId,string Selector,string MatchMode="auto",int TopCallers=15,int TopCallees=15) : QueryRequest;
+public record QueryAllocations(string AnalysisId,string? Filter=null,double? StartMilliseconds=null,double? EndMilliseconds=null,int Limit=100,string? Cursor=null) : QueryRequest;
+public record QueryAllocationStacks(string ResultId,string? TypeFilter=null,int Limit=50,string? Cursor=null) : QueryRequest;
 public record QueryIndividualLatencies(string RunId,int Offset=0,int Count=100) : QueryRequest;
 public record QueryNativeTrial(string ResultId) : QueryRequest;
 public record QueryNativeSeries(string ResultId) : QueryRequest;

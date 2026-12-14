@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Tedd.DotNetLab.Analysis.Runtime;
 using Tedd.DotNetLab.Application;
 using Tedd.DotNetLab.Contracts;
 using Tedd.DotNetLab.Domain;
@@ -51,12 +52,13 @@ public sealed class LabTools(LabService service)
     private async Task<JsonElement> ArtifactReference(byte[] bytes,string resultKind)
     {
         var artifact=await service.RetainBoundedResultAsync(bytes);
+        int sliceCount=Math.Clamp(((service.Limits.InlineBytes-512)*3)/4,1,48128);
         return JsonSerializer.SerializeToElement(new
         {
             representation="artifact",result_kind=resultKind,truncated=true,artifact_id=artifact.Id,
             artifact_hash=artifact.Hash,artifact_length=artifact.Length,content_type=artifact.MediaType,
-            resource_uri=$"dotnetlab://artifacts/{artifact.Id}/0/{Math.Max(1,(service.Limits.InlineBytes-512)/4)}",
-            read=new { tool="lab.query",request=new { view="artifact_slice",artifact_id=artifact.Id,offset="0",count=Math.Max(1,(service.Limits.InlineBytes-512)/4) } }
+            resource_uri=$"dotnetlab://artifacts/{artifact.Id}/0/{sliceCount}",
+            read=new { tool="lab.query",request=new { view="artifact_slice",artifact_id=artifact.Id,offset="0",count=sliceCount } }
         },Wire.Json);
     }
 
@@ -66,7 +68,7 @@ public sealed class LabTools(LabService service)
         DiscoverTargets targets=>TargetPage(targets),
         DiscoverProfiles=>Profiles.Names.Select(name=>new { name,capability=name=="targeted-probes"?"requires_verified_probe_plan":"managed",
             manifest=Profiles.Resolve(name) }).ToArray(),
-        DiscoverScenarios scenarios=>await service.ScenariosAsync(scenarios.TargetId,CancellationToken.None),
+        DiscoverScenarios scenarios=>await ScenarioDiscoveryAsync(scenarios),
         DiscoverCapabilities capabilities=>service.Target(capabilities.TargetId),
         DiscoverProfiler profiler=>await service.ProfilerAsync(profiler.TargetId,CancellationToken.None),
         DiscoverWorkspace=>service.Workspace,
@@ -198,7 +200,9 @@ public sealed class LabTools(LabService service)
         QueryCatalogBackup backup=>service.VerifyCatalogBackup(backup.BackupId),
         QueryArtifactReferences references=>service.Catalog.References(service.Catalog.Get<Artifact>(references.ArtifactId).Id,references.Limit,references.Cursor),
         QueryHotspots hotspots=>await Hotspots(hotspots),
-        QuerySampledMethod method=>await service.SampledMethodAsync(method.ResultId,method.Selector),
+        QuerySampledMethod method=>await service.SampledMethodAsync(method.ResultId,method.Selector,method.MatchMode,method.TopCallers,method.TopCallees),
+        QueryAllocations allocations=>await Allocations(allocations),
+        QueryAllocationStacks allocationStacks=>await AllocationStacks(allocationStacks),
         QueryIndividualLatencies latency=>await service.IndividualLatencySliceAsync(latency.RunId,latency.Offset,latency.Count),
         QueryNativeTrial trial=>await service.VerifyNativeTrialAsync(trial.ResultId),
         QueryLiveBenchmarkSummary live=>await service.AggregateLiveBenchmarksAsync(live.ResultIds),
@@ -215,6 +219,31 @@ public sealed class LabTools(LabService service)
         QueryOperation operation=>service.Status(operation.OperationId),
         _=>throw new LabException("invalid_request","Invalid query view.")
     });
+    private async Task<object> ScenarioDiscoveryAsync(DiscoverScenarios request)
+    {
+        var handshake=await service.ScenariosAsync(request.TargetId,CancellationToken.None);
+        if(request.Filter is null&&request.Limit is null&&request.Cursor is null)
+            return handshake;
+        var filtered=handshake.Scenarios
+            .Where(s=>string.IsNullOrEmpty(request.Filter)||
+                s.Id.Contains(request.Filter,StringComparison.OrdinalIgnoreCase)||
+                s.CompletedWorkDefinition.Contains(request.Filter,StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        string viewKey="scenarios"+(string.IsNullOrEmpty(request.Filter)?"":"-"+Wire.Hash(request.Filter)[..8]);
+        var page=Slice(filtered,handshake.Target.Id,viewKey,request.Limit??100,request.Cursor);
+        return new
+        {
+            target=handshake.Target,
+            tainted=handshake.Tainted,
+            runtime=handshake.Runtime,
+            probe_helper=handshake.ProbeHelper,
+            total_scenarios=handshake.Scenarios.Count,
+            matched_scenarios=filtered.Length,
+            scenarios=page.Rows,
+            truncated=page.Truncated,
+            next_cursor=page.NextCursor
+        };
+    }
     private object TargetPage(DiscoverTargets request)
     {
         string snapshotId;
@@ -240,10 +269,123 @@ public sealed class LabTools(LabService service)
     private async Task<object> Hotspots(QueryHotspots request)
     {
         if(request.Ranking is not ("self" or "inclusive")) throw new LabException("invalid_request","Hotspot ranking must be self or inclusive.");
+        if(request.ExcludePatterns is { Count:>32 }||request.ExcludePatterns?.Any(p=>p is not null&&p.Length>256)==true)
+            throw new LabException("resource_limit","exclude_patterns supports at most 32 entries of up to 256 characters each.");
         var report=await service.StackAnalysisAsync(request.ResultId);
-        var rows=report.Evidence.Methods.OrderByDescending(m=>request.Ranking=="self"?m.SelfCount:m.InclusiveCount)
+        bool hasFilters=request.ExcludeIdle||request.ExcludeFramework||request.ExcludePatterns is { Count:>0 };
+        if(!hasFilters)
+        {
+            var rows=report.Evidence.Methods.OrderByDescending(m=>request.Ranking=="self"?m.SelfCount:m.InclusiveCount)
+                .ThenBy(m=>m.Frame.Id,StringComparer.Ordinal).ToArray();
+            return Slice(rows,request.ResultId,"hotspots-"+request.Ranking,request.Limit,request.Cursor);
+        }
+        int excludedIdleFrames=0,excludedFrameworkFrames=0,excludedPatternFrames=0;
+        long excludedIdleSelfSamples=0;
+        if(request.ExcludeIdle)
+        {
+            foreach(var m in report.Evidence.Methods)
+            {
+                if(StackFrameClassifier.IsIdleFrame(m.Frame))
+                {
+                    excludedIdleFrames++;
+                    excludedIdleSelfSamples+=m.SelfCount;
+                }
+            }
+        }
+        long observed=report.Evidence.ObservedSamples;
+        long activeSamples=request.ExcludeIdle?Math.Max(0,observed-excludedIdleSelfSamples):observed;
+        var filtered=new List<SampledMethod>(report.Evidence.Methods.Count);
+        foreach(var m in report.Evidence.Methods)
+        {
+            if(request.ExcludeIdle&&StackFrameClassifier.IsIdleFrame(m.Frame)) continue;
+            if(request.ExcludeFramework&&StackFrameClassifier.IsFrameworkFrame(m.Frame)) { excludedFrameworkFrames++; continue; }
+            if(StackFrameClassifier.MatchesAnyPattern(m.Frame,request.ExcludePatterns)) { excludedPatternFrames++; continue; }
+            var adjusted=request.ExcludeIdle
+                ?m with { SelfShare=activeSamples>0?(double)m.SelfCount/activeSamples:0,InclusiveShare=activeSamples>0?(double)m.InclusiveCount/activeSamples:0 }
+                :m;
+            filtered.Add(adjusted);
+        }
+        var ordered=filtered.OrderByDescending(m=>request.Ranking=="self"?m.SelfCount:m.InclusiveCount)
             .ThenBy(m=>m.Frame.Id,StringComparer.Ordinal).ToArray();
-        return Slice(rows,request.ResultId,"hotspots-"+request.Ranking,request.Limit,request.Cursor);
+        string filterKey=Wire.Hash(new { request.ExcludeIdle,request.ExcludeFramework,request.ExcludePatterns })[..8];
+        var page=Slice(ordered,request.ResultId,"hotspots-"+request.Ranking+"-"+filterKey,request.Limit,request.Cursor);
+        return new
+        {
+            rows=page.Rows,
+            truncated=page.Truncated,
+            next_cursor=page.NextCursor,
+            observed_samples=observed,
+            active_samples=activeSamples,
+            excluded_idle_frames=excludedIdleFrames,
+            excluded_idle_self_samples=excludedIdleSelfSamples,
+            excluded_framework_frames=excludedFrameworkFrames,
+            excluded_pattern_frames=excludedPatternFrames
+        };
+    }
+    private async Task<object> Allocations(QueryAllocations request)
+    {
+        if(request.StartMilliseconds is double s&&(!double.IsFinite(s)||s<0))
+            throw new LabException("invalid_request","start_milliseconds must be a finite nonnegative number.");
+        if(request.EndMilliseconds is double e&&(!double.IsFinite(e)||e<0))
+            throw new LabException("invalid_request","end_milliseconds must be a finite nonnegative number.");
+        if(request.StartMilliseconds.HasValue&&request.EndMilliseconds.HasValue&&request.EndMilliseconds<=request.StartMilliseconds)
+            throw new LabException("invalid_request","end_milliseconds must be greater than start_milliseconds.");
+        var summary=await service.AnalysisAsync(request.AnalysisId);
+        var windowed=summary.Allocations.Where(a=>
+            (!request.StartMilliseconds.HasValue||a.TimeMilliseconds>=request.StartMilliseconds.Value)&&
+            (!request.EndMilliseconds.HasValue||a.TimeMilliseconds<request.EndMilliseconds.Value)).ToArray();
+        long windowBytes=windowed.Sum(a=>Math.Max(0,a.Amount));
+        long windowTicks=windowed.Length;
+        var grouped=windowed
+            .GroupBy(a=>string.IsNullOrWhiteSpace(a.TypeName)?"unresolved":a.TypeName,StringComparer.Ordinal)
+            .Select(g=>
+            {
+                long bytes=g.Sum(a=>Math.Max(0,a.Amount));
+                long ticks=g.LongCount();
+                return new
+                {
+                    type_name=g.Key,
+                    sampled_bytes=bytes,
+                    tick_count=ticks,
+                    byte_share=windowBytes>0?(double)bytes/windowBytes:0,
+                    average_bytes_per_tick=ticks>0?(double)bytes/ticks:0
+                };
+            })
+            .Where(t=>string.IsNullOrEmpty(request.Filter)||t.type_name.Contains(request.Filter,StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(t=>t.sampled_bytes).ThenByDescending(t=>t.tick_count).ThenBy(t=>t.type_name,StringComparer.Ordinal)
+            .ToArray();
+        string viewKey="allocations-"+Wire.Hash(new { request.Filter,request.StartMilliseconds,request.EndMilliseconds })[..8];
+        return new
+        {
+            analysis_id=request.AnalysisId,
+            capture_id=summary.CaptureId,
+            total_sampled_bytes=windowBytes,
+            total_ticks=windowTicks,
+            distinct_types=grouped.Length,
+            semantics="sampled_trigger_type_not_exact_ledger",
+            page=Slice(grouped,request.AnalysisId,viewKey,request.Limit,request.Cursor)
+        };
+    }
+    private async Task<object> AllocationStacks(QueryAllocationStacks request)
+    {
+        var report=await service.StackAnalysisAsync(request.ResultId);
+        if(report.AllocationEvidence is null)
+            throw new LabException("not_collected","Stack analysis report does not contain allocation stack evidence; run analyze_stacks on an allocation-diagnostic capture.");
+        var filtered=report.AllocationEvidence.Types
+            .Where(t=>string.IsNullOrEmpty(request.TypeFilter)||t.TypeName.Contains(request.TypeFilter,StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        string viewKey="allocation-stacks"+(string.IsNullOrEmpty(request.TypeFilter)?"":"-"+Wire.Hash(request.TypeFilter)[..8]);
+        return new
+        {
+            result_id=report.Id,
+            capture_id=report.CaptureId,
+            total_sampled_bytes=report.AllocationEvidence.TotalSampledBytes,
+            total_ticks=report.AllocationEvidence.TotalTicks,
+            distinct_types=filtered.Length,
+            semantics=report.AllocationEvidence.Semantics,
+            warnings=report.AllocationEvidence.Warnings,
+            page=Slice(filtered,request.ResultId,viewKey,request.Limit,request.Cursor)
+        };
     }
     private async Task<object> JitInlining(QueryJitInlining request)
     {
