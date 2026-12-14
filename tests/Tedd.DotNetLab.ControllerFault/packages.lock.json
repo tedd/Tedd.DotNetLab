@@ -27,61 +27,61 @@
       },
       "Tedd.SQLite3": {
         "type": "Transitive",
-        "resolved": "0.2.38-preview",
-        "contentHash": "AlVIKt4hmC0es4iQf/IFUjpkpRoAHwhlF94Zkn471JXFwjpd+KeNvqU4HJJTEesAYK900RhrEo0RuehBz0ZMng=="
+        "resolved": "0.2.40-preview",
+        "contentHash": "TYnPKh2U1W0svMXGjYc+/jIGCWFHHC6Di+IUn1jdp+LrRL1dPXP7g8gxRw84gisXTDZXa3F90LpjqCyi4d/1Ng=="
       },
       "tedd.dotnetlab.analysis.native": {
         "type": "Project",
         "dependencies": {
           "Iced": "[1.21.0, )",
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.analysis.runtime": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Diagnostics.Tracing.TraceEvent": "[3.2.5, )",
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Domain": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Domain": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.analysis.statistics": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Domain": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Domain": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.application": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Analysis.Native": "[1.0.0, )",
-          "Tedd.DotNetLab.Analysis.Runtime": "[1.0.0, )",
-          "Tedd.DotNetLab.Analysis.Statistics": "[1.0.0, )",
-          "Tedd.DotNetLab.Artifacts": "[1.0.0, )",
-          "Tedd.DotNetLab.Collector.EventPipe": "[1.0.0, )",
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Domain": "[1.0.0, )",
-          "Tedd.DotNetLab.Harness": "[1.0.0, )",
-          "Tedd.DotNetLab.Probes": "[1.0.0, )",
-          "Tedd.DotNetLab.Storage": "[1.0.0, )",
-          "Tedd.DotNetLab.TraceWorker": "[1.0.0, )"
+          "Tedd.DotNetLab.Analysis.Native": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Analysis.Runtime": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Analysis.Statistics": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Artifacts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Collector.EventPipe": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Domain": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Harness": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Probes": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Storage": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.TraceWorker": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.artifacts": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.collector.eventpipe": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Diagnostics.NETCore.Client": "[0.2.661903, )",
-          "Tedd.DotNetLab.Artifacts": "[1.0.0, )",
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Domain": "[1.0.0, )",
-          "Tedd.DotNetLab.Storage": "[1.0.0, )"
+          "Tedd.DotNetLab.Artifacts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Domain": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Storage": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.contracts": {
@@ -90,42 +90,42 @@
       "tedd.dotnetlab.domain": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.harness": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Transport.Local": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Transport.Local": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.probes": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Harness": "[1.0.0, )"
+          "Tedd.DotNetLab.Harness": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.storage": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Data.Sqlite.Core": "[10.0.12, )",
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Domain": "[1.0.0, )",
-          "Tedd.SQLite3.PCLRaw": "[0.2.38-preview, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Domain": "[1.0.0-dev, )",
+          "Tedd.SQLite3.PCLRaw": "[0.2.40-preview, )"
         }
       },
       "tedd.dotnetlab.traceworker": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Analysis.Runtime": "[1.0.0, )",
-          "Tedd.DotNetLab.Transport.Local": "[1.0.0, )"
+          "Tedd.DotNetLab.Analysis.Runtime": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Transport.Local": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.transport.local": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       },
       "Iced": {
@@ -164,12 +164,12 @@
       },
       "Tedd.SQLite3.PCLRaw": {
         "type": "CentralTransitive",
-        "requested": "[0.2.38-preview, )",
-        "resolved": "0.2.38-preview",
-        "contentHash": "vk5PbnsiJPXovypcQpkhlPDUh0ng+tnGV4Zys9c7pP3K/G/St0IOXtJmpqw3+YRjfkbT3j+6G1gMD+9IlRaNig==",
+        "requested": "[0.2.40-preview, )",
+        "resolved": "0.2.40-preview",
+        "contentHash": "7c4NaNf0OA5VBJ8oG9sx8sDGg5Un5RXQeK8A600ey60qE5OCkmLbVBRSc1Ch01Hj8G2oeXRll0VOcpOB5n/uSQ==",
         "dependencies": {
           "SQLitePCLRaw.core": "2.1.13",
-          "Tedd.SQLite3": "0.2.38-preview"
+          "Tedd.SQLite3": "0.2.40-preview"
         }
       }
     }

@@ -5,8 +5,8 @@
       "tedd.dotnetlab.analysis.statistics": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Domain": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Domain": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.contracts": {
@@ -15,7 +15,7 @@
       "tedd.dotnetlab.domain": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       }
     }

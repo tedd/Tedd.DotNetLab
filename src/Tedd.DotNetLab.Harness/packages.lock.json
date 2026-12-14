@@ -8,7 +8,7 @@
       "tedd.dotnetlab.transport.local": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       }
     }

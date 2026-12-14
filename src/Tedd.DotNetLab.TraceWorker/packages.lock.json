@@ -54,8 +54,8 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Diagnostics.Tracing.TraceEvent": "[3.2.5, )",
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Domain": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Domain": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.contracts": {
@@ -64,13 +64,13 @@
       "tedd.dotnetlab.domain": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.transport.local": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       },
       "Microsoft.Diagnostics.NETCore.Client": {

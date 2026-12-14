@@ -31,13 +31,13 @@
       },
       "Tedd.SQLite3": {
         "type": "Transitive",
-        "resolved": "0.2.38-preview",
-        "contentHash": "AlVIKt4hmC0es4iQf/IFUjpkpRoAHwhlF94Zkn471JXFwjpd+KeNvqU4HJJTEesAYK900RhrEo0RuehBz0ZMng=="
+        "resolved": "0.2.40-preview",
+        "contentHash": "TYnPKh2U1W0svMXGjYc+/jIGCWFHHC6Di+IUn1jdp+LrRL1dPXP7g8gxRw84gisXTDZXa3F90LpjqCyi4d/1Ng=="
       },
       "tedd.dotnetlab.artifacts": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.contracts": {
@@ -46,16 +46,16 @@
       "tedd.dotnetlab.domain": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.storage": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Data.Sqlite.Core": "[10.0.12, )",
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Domain": "[1.0.0, )",
-          "Tedd.SQLite3.PCLRaw": "[0.2.38-preview, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Domain": "[1.0.0-dev, )",
+          "Tedd.SQLite3.PCLRaw": "[0.2.40-preview, )"
         }
       },
       "Microsoft.Data.Sqlite.Core": {
@@ -69,12 +69,12 @@
       },
       "Tedd.SQLite3.PCLRaw": {
         "type": "CentralTransitive",
-        "requested": "[0.2.38-preview, )",
-        "resolved": "0.2.38-preview",
-        "contentHash": "vk5PbnsiJPXovypcQpkhlPDUh0ng+tnGV4Zys9c7pP3K/G/St0IOXtJmpqw3+YRjfkbT3j+6G1gMD+9IlRaNig==",
+        "requested": "[0.2.40-preview, )",
+        "resolved": "0.2.40-preview",
+        "contentHash": "7c4NaNf0OA5VBJ8oG9sx8sDGg5Un5RXQeK8A600ey60qE5OCkmLbVBRSc1Ch01Hj8G2oeXRll0VOcpOB5n/uSQ==",
         "dependencies": {
           "SQLitePCLRaw.core": "2.1.13",
-          "Tedd.SQLite3": "0.2.38-preview"
+          "Tedd.SQLite3": "0.2.40-preview"
         }
       }
     }

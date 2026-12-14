@@ -8,20 +8,20 @@
       "tedd.dotnetlab.harness": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )",
-          "Tedd.DotNetLab.Transport.Local": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
+          "Tedd.DotNetLab.Transport.Local": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.probes": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Harness": "[1.0.0, )"
+          "Tedd.DotNetLab.Harness": "[1.0.0-dev, )"
         }
       },
       "tedd.dotnetlab.transport.local": {
         "type": "Project",
         "dependencies": {
-          "Tedd.DotNetLab.Contracts": "[1.0.0, )"
+          "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )"
         }
       }
     }
