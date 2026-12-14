@@ -3,6 +3,7 @@
 <ItemGroup>
 <ProjectReference Include="..\Tedd.DotNetLab.Contracts\Tedd.DotNetLab.Contracts.csproj" />
 <ProjectReference Include="..\Tedd.DotNetLab.Domain\Tedd.DotNetLab.Domain.csproj" />
-<PackageReference Include="Microsoft.Data.Sqlite" />
+<PackageReference Include="Microsoft.Data.Sqlite.Core" />
+<PackageReference Include="Tedd.SQLite3.PCLRaw" />
 <EmbeddedResource Include="Migrations\*.sql" />
 </ItemGroup></Project>

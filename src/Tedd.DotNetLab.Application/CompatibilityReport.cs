@@ -50,7 +50,7 @@ public static class CompatibilityReports
         return new(Wire.Version,Revision,pins,Controller(pins,os,RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(),RuntimeSupport.Current,RuntimeInformation.FrameworkDescription,RuntimeEngine()),
             [Platform("windows"),Platform("linux"),Platform("windows",RuntimeSupport.Net10Patch),Platform("windows",RuntimeSupport.Net11),DevelopmentPlatform()],Restrictions(),
             [Dependency(typeof(Microsoft.Diagnostics.NETCore.Client.DiagnosticsClient).Assembly),Dependency(typeof(Microsoft.Diagnostics.Tracing.TraceEvent).Assembly),
-                Dependency(typeof(Microsoft.Data.Sqlite.SqliteConnection).Assembly),Dependency(typeof(Iced.Intel.Decoder).Assembly)],
+                Dependency(typeof(Microsoft.Data.Sqlite.SqliteConnection).Assembly),Dependency(typeof(Tedd.SQLite3.PCLRaw.SQLite3Provider).Assembly),Dependency(typeof(Iced.Intel.Decoder).Assembly)],
             NativeBinary(approvedProfilerPath),retainedTarget is null?null:new(retainedTarget.Identity,retainedTarget.Capabilities,
                 "retained_catalog_observation; discovery/handshake age and process liveness are not revalidated by this report",false,false),
             ManagedRuntimeSelection:new("target_runtime_version","exact major.minor.patch with any preview/RC/build suffix",

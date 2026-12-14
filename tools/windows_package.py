@@ -25,7 +25,7 @@ REQUIRED = {
     "Tedd.DotNetLab.Host.dll", "Tedd.DotNetLab.Host.deps.json", "Tedd.DotNetLab.Host.runtimeconfig.json",
     "Tedd.DotNetLab.TraceWorker.dll", "Tedd.DotNetLab.TraceWorker.deps.json",
     "Tedd.DotNetLab.TraceWorker.runtimeconfig.json", "Tedd.DotNetLab.Profiler.dll",
-    "runtimes/win-x64/native/e_sqlite3.dll", "LICENSE", "THIRD-PARTY-NOTICES.json",
+    "Tedd.SQLite3.dll", "Tedd.SQLite3.PCLRaw.dll", "LICENSE", "THIRD-PARTY-NOTICES.json",
     "locks/host-packages.lock.json", "global.json",
 }
 
@@ -120,7 +120,6 @@ def check_runtime(files):
     ) or not isinstance(sdk_cfg.get("allowPrerelease"), bool):
         raise ValueError("Package SDK configuration differs from the supported SDK contract")
     amd64_native(files["Tedd.DotNetLab.Profiler.dll"])
-    amd64_native(files["runtimes/win-x64/native/e_sqlite3.dll"])
 
 
 def check_signing(signing, binaries):

@@ -40,7 +40,7 @@ class WindowsPackageTests(unittest.TestCase):
         for name in package.REQUIRED:
             if name in ("LICENSE", "THIRD-PARTY-NOTICES.json", "locks/host-packages.lock.json", "global.json"):
                 continue
-            data = runtime if name.endswith("runtimeconfig.json") else bytes(pe) if name in ("Tedd.DotNetLab.Profiler.dll", "runtimes/win-x64/native/e_sqlite3.dll") else b"test-payload"
+            data = runtime if name.endswith("runtimeconfig.json") else bytes(pe) if name == "Tedd.DotNetLab.Profiler.dll" else b"test-payload"
             if name == "Tedd.DotNetLab.Host.runtimeconfig.json":
                 configuration = package.load(data)
                 configuration["runtimeOptions"]["rollForward"] = "Major"

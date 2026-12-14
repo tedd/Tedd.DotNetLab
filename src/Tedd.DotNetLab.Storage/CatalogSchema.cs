@@ -60,9 +60,15 @@ public sealed partial class Catalog
     private SqliteConnection OpenReadOnly()
     {
         EnsureSafeCatalogFiles();
-        var settings=new SqliteConnectionStringBuilder(connectionString) { Mode=SqliteOpenMode.ReadOnly };
+        var settings=new SqliteConnectionStringBuilder(connectionString) { Mode=SqliteOpenMode.ReadWrite };
         var db=new SqliteConnection(settings.ToString());
-        try { db.Open(); return db; } catch { db.Dispose(); throw; }
+        try
+        {
+            db.Open();
+            using var readOnly=db.CreateCommand(); readOnly.CommandText="PRAGMA query_only=ON"; readOnly.ExecuteNonQuery();
+            return db;
+        }
+        catch { db.Dispose(); throw; }
     }
     private static Dictionary<string,string> SchemaObjects(SqliteConnection db,SqliteTransaction? tx)
     {
