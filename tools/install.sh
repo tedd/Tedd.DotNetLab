@@ -22,6 +22,7 @@ FROM_SOURCE="${DOTNETLAB_FROM_SOURCE:-0}"
 ENABLE_NATIVE="${DOTNETLAB_ENABLE_NATIVE:-0}"
 UNDERSCORE_TOOLS="${DOTNETLAB_UNDERSCORE_TOOLS:-0}"
 SKIP_SYMLINK="${DOTNETLAB_SKIP_PATH:-0}"
+STOP_RUNNING="${DOTNETLAB_STOP_RUNNING:-0}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -41,6 +42,7 @@ while [[ $# -gt 0 ]]; do
         --enable-native-extension) ENABLE_NATIVE=1; shift ;;
         --underscore-tools) UNDERSCORE_TOOLS=1; shift ;;
         --skip-path) SKIP_SYMLINK=1; shift ;;
+        --stop-running) STOP_RUNNING=1; shift ;;
         -h|--help)
             cat <<'EOF'
 Usage: install.sh [options]
@@ -54,6 +56,7 @@ Usage: install.sh [options]
   --enable-native-extension                            Expose optional lab.patch MCP tool
   --underscore-tools                                   Expose underscore tool names (lab_discover, ...) instead of dots
   --skip-path                                          Do not create ~/.local/bin/dotnetlab symlink
+  --stop-running                                       Stop running Tedd.DotNetLab processes under install-dir before overwriting
 EOF
             exit 0 ;;
         *) echo "[Tedd.DotNetLab] Unknown argument: $1" >&2; exit 1 ;;
@@ -84,6 +87,31 @@ if [[ -z "$INSTALL_DIR" ]]; then
 fi
 mkdir -p "$INSTALL_DIR"
 INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd)"
+
+handle_running_instances() {
+    local matches
+    matches="$(ps -eo pid=,args= 2>/dev/null | grep -F "$INSTALL_DIR" | grep -E 'Tedd\.DotNetLab\.(Host|TraceWorker)\.dll' | grep -v grep || true)"
+    if [[ -z "$matches" ]]; then
+        return 0
+    fi
+    if [[ "$STOP_RUNNING" != "1" && "$STOP_RUNNING" != "true" ]]; then
+        echo "[Tedd.DotNetLab] Cannot overwrite '$INSTALL_DIR' because running Tedd.DotNetLab process(es) are using files there:" >&2
+        echo "$matches" >&2
+        echo "[Tedd.DotNetLab] Re-run with --stop-running (or set DOTNETLAB_STOP_RUNNING=1) to stop them automatically, or close the connected AI client(s) first." >&2
+        exit 1
+    fi
+    log "Stopping running Tedd.DotNetLab process(es) under '$INSTALL_DIR'..."
+    local pid
+    while read -r pid _; do
+        [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+    done <<< "$matches"
+    sleep 0.5
+    while read -r pid _; do
+        [[ -n "$pid" ]] && kill -9 "$pid" 2>/dev/null || true
+    done <<< "$matches"
+}
+
+handle_running_instances
 
 make_scratch() {
     mktemp -d "$(dirname "$INSTALL_DIR")/.dotnetlab-install.XXXXXX"
@@ -145,6 +173,7 @@ install_from_release() (
     else
         unzip -q "$scratch/$asset_name" -d "$scratch/extracted"
     fi
+    handle_running_instances
     cp -Rf "$scratch/extracted/." "$INSTALL_DIR/"
     return 0
 )
@@ -190,6 +219,7 @@ install_from_source() (
     log "Restoring and publishing Tedd.DotNetLab.Host..."
     "$DOTNET_EXE" restore "$host_proj" --locked-mode "-p:DotNetLabBuildRoot=$build_root"
     "$DOTNET_EXE" publish "$host_proj" -c Release --no-restore --output "$publish_dir" "-p:DotNetLabBuildRoot=$build_root" -p:UseAppHost=false -p:SelfContained=false -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishReadyToRun=false
+    handle_running_instances
     cp -Rf "$publish_dir/." "$INSTALL_DIR/"
 )
 

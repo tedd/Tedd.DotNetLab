@@ -36,6 +36,9 @@
 
 .PARAMETER SkipPath
     Do not add the install directory (containing dotnetlab.cmd) to the user PATH.
+
+.PARAMETER StopRunning
+    Stop running Tedd.DotNetLab processes hosted from InstallDir before overwriting binaries. If not set and running instances are detected, the installer reports them and exits without modifying files.
 #>
 param(
     [string]$Client = $(if ($env:DOTNETLAB_CLIENT) { $env:DOTNETLAB_CLIENT } else { 'all' }),
@@ -54,7 +57,8 @@ param(
     [switch]$FromSource = ($env:DOTNETLAB_FROM_SOURCE -eq '1' -or $env:DOTNETLAB_FROM_SOURCE -eq 'true'),
     [switch]$EnableNativeExtension = ($env:DOTNETLAB_ENABLE_NATIVE -eq '1' -or $env:DOTNETLAB_ENABLE_NATIVE -eq 'true'),
     [switch]$UnderscoreTools = ($env:DOTNETLAB_UNDERSCORE_TOOLS -eq '1' -or $env:DOTNETLAB_UNDERSCORE_TOOLS -eq 'true'),
-    [switch]$SkipPath = ($env:DOTNETLAB_SKIP_PATH -eq '1' -or $env:DOTNETLAB_SKIP_PATH -eq 'true')
+    [switch]$SkipPath = ($env:DOTNETLAB_SKIP_PATH -eq '1' -or $env:DOTNETLAB_SKIP_PATH -eq 'true'),
+    [switch]$StopRunning = ($env:DOTNETLAB_STOP_RUNNING -eq '1' -or $env:DOTNETLAB_STOP_RUNNING -eq 'true')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -95,6 +99,54 @@ if (-not $InstallDir) {
 }
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+
+function Get-RunningDotNetLabProcesses {
+    $normInstall = $InstallDir.TrimEnd('\', '/')
+    $slashInstall = $normInstall.Replace('\', '/')
+    try {
+        $procs = Get-CimInstance Win32_Process -Filter "Name='dotnet.exe'" -ErrorAction SilentlyContinue
+    } catch {
+        return @()
+    }
+    $matches = @()
+    foreach ($p in $procs) {
+        $cmd = $p.CommandLine
+        if (-not $cmd) { continue }
+        $isDotNetLab = ($cmd -like '*Tedd.DotNetLab.Host.dll*') -or ($cmd -like '*Tedd.DotNetLab.TraceWorker.dll*')
+        if (-not $isDotNetLab) { continue }
+        $cmdSlash = $cmd.Replace('\', '/')
+        if ($cmdSlash.IndexOf($slashInstall, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $matches += $p
+        }
+    }
+    return $matches
+}
+
+function Ensure-NoRunningDotNetLabProcesses {
+    $running = @(Get-RunningDotNetLabProcesses)
+    if ($running.Count -eq 0) { return }
+
+    if (-not $StopRunning) {
+        $details = ($running | ForEach-Object { "  PID $($_.ProcessId): $($_.CommandLine)" }) -join [Environment]::NewLine
+        throw ("Cannot overwrite '$InstallDir' because $($running.Count) running Tedd.DotNetLab process(es) are using files there:" +
+            [Environment]::NewLine + $details + [Environment]::NewLine +
+            "Re-run with -StopRunning (or set `$env:DOTNETLAB_STOP_RUNNING='1') to stop them automatically, or close the connected AI client(s) first.")
+    }
+
+    Write-Step "Stopping $($running.Count) running Tedd.DotNetLab process(es) under '$InstallDir'..."
+    foreach ($p in $running) {
+        Write-Host "  Stopping PID $($p.ProcessId)..." -ForegroundColor Yellow
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $remaining = @(Get-RunningDotNetLabProcesses)
+        if ($remaining.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 150
+    }
+}
+
+Ensure-NoRunningDotNetLabProcesses
 
 function Get-ScratchRoot {
     $dir = Join-Path ([System.IO.Path]::GetDirectoryName($InstallDir)) ('.install-staging-' + [Guid]::NewGuid().ToString('N'))
@@ -154,6 +206,7 @@ function Install-FromRelease {
 
         $extractDir = Join-Path $scratch 'extracted'
         Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+        Ensure-NoRunningDotNetLabProcesses
         Copy-Item -Path (Join-Path $extractDir '*') -Destination $InstallDir -Recurse -Force
         return $true
     } finally {
@@ -218,6 +271,7 @@ function Install-FromSourceBuild {
         & $dotnetExe publish $hostProj -c Release --no-restore --output $publishStaging "-p:DotNetLabBuildRoot=$buildRoot" -p:UseAppHost=false -p:SelfContained=false -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishReadyToRun=false
         if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed.' }
 
+        Ensure-NoRunningDotNetLabProcesses
         Copy-Item -Path (Join-Path $publishStaging '*') -Destination $InstallDir -Recurse -Force
     } finally {
         if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
