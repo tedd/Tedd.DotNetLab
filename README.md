@@ -1,136 +1,24 @@
 # Tedd.DotNetLab
 
-**A .NET performance laboratory that helps your AI coding agent make your application faster.**
+**A .NET performance laboratory for your AI coding agent.**
 
-Give your agent a performance goal. DotNetLab equips it to **find bottlenecks, implement optimizations, and verify the gains** with runtime profiling, C# optimization guidance, and the scientific method.
+DotNetLab gives your coding agent an **MCP server**, CLI, and C# optimization skill to **profile your app, find bottlenecks, implement optimizations, and verify real gains** using the scientific method. Works with **Codex, Claude Code, Cursor, and Google Antigravity** on Windows and Linux x64 for **.NET 6+ CoreCLR** applications (Apache-2.0).
 
-For **Codex, Claude Code, Cursor, and Google Antigravity**. Windows and Linux x64 · .NET 6+ CoreCLR applications · Apache-2.0.
-
-[Get started](#installation) · [Measured result](#measured-result) · [Scientific method](#scientific-method) · [Technical capabilities](#technical-capabilities) · [Example prompts](#example-prompts-to-give-your-ai) · [Website](https://tedd.no/Tedd.DotNetLab/)
-
-After installation, open your application's repository and ask your agent:
+Ask your agent:
 
 ```text
-Use DotNetLab to improve this application's performance.
-Find the largest bottlenecks, implement candidate optimizations,
-and retain changes supported by measurements and correctness checks.
+Use @DotNetLab to optimize fluid calculations. Aim for 100x improvement.
 ```
 
-Your coding agent writes the C# changes. DotNetLab supplies the **Model Context Protocol (MCP) server**, CLI, and companion **`dotnetlab` skill** that guide profiling, experimentation, and interpretation. Bring an application, service, library, or batch job and a representative workload.
+**Run it multiple times for progressive improvements.** Every optimization shifts the bottleneck and unlocks deeper layers—algorithms, memory layout, JIT/ILP, SIMD, and parallelism. DotNetLab tracks hypotheses and evidence across sessions, so each pass compounds on the last while verifying correctness and confirming gains in fresh builds.
 
-Initial profiling attaches to an accessible running process without application code changes. For controlled comparisons and fresh-build confirmation, your agent integrates the [cooperative harness](docs/harness-integration.md) with repeatable inputs and correctness checks.
-
-## Measured result
-
-**66.4% less time per matching call** in the dense-16384 scenario of Tedd.WildcardMatch. The change tracks how far a newline check has scanned, so rejected literal anchors no longer cause the same prefix to be scanned repeatedly.
-
-| Matching workload | Original ns/call | Optimized ns/call | Result |
-| --- | ---: | ---: | --- |
-| Dense, 4,096-character prefix | 654,963.0 | 475,514.9 | 27.4% less time |
-| Dense, 16,384-character prefix | 8,259,676.3 | 2,771,530.9 | 66.4% less time |
-| Ordinary | 84.9 | 84.7 | Equivalent within ±5% |
-| Newline | 155,255.8 | 127,016.4 | 18.2% less time |
-
-Measured on Windows x64, CoreCLR 10.0.12, and an AMD Ryzen 9 5950X on 15 October 2026. Each scenario used ten randomized paired blocks with fresh baseline and candidate processes. Values are geometric means of batch means; correctness checks passed in all 80 confirmation sessions.
-
-The study covers one pattern and four synthetic input distributions. Host load, CPU affinity, frequency, and thermal state were uncontrolled; these results describe the matching calls. The [measurement data](site/evidence/wildcard-validation.json) records the protocol, uncertainty intervals, and scope. Inspect the [measured source change](site/evidence/wildcard-candidate.patch) or the [reproduction driver](tests/wildcard-validation/README.md).
-
-## Scientific method
-
-The companion skill turns a performance goal into a repeatable investigation:
-
-1. **Observe.** Establish a baseline and profile a representative workload. Locate CPU costs, allocations, GC pauses, and contention before choosing a change.
-2. **Hypothesize.** Explain the measured cost and predict how a focused change would reduce it. Define the primary metric, useful improvement threshold, correctness checks, and regression guardrails before collecting candidate measurements.
-3. **Experiment.** Implement the candidate, validate its outputs, and inspect generated machine code where relevant. Compare it with the baseline using a frozen randomized plan, warmup, and an explicit sample budget.
-4. **Verify and iterate.** Confirm promising source changes in fresh, diagnostics-disabled processes. Retain changes supported by the performance and correctness checks, revert unsupported candidates, and profile again as bottlenecks shift.
-
-DotNetLab retains hypotheses, plans, measurements, and decisions across sessions. Confidence intervals, equivalence tests, and declared guardrails help your agent distinguish useful improvements from noise and regressions. See the [statistical contract](docs/statistical-contract.md) for the inference rules and assumptions.
-
-## Technical capabilities
-
-### Runtime diagnostics and code inspection
-
-| Capability | What it enables |
-| --- | --- |
-| **Live CPU profiling** | EventPipe sample capture, inclusive/exclusive call-stack hotspots with idle/framework/pattern filters, caller/callee attribution, and target execution-window analysis. |
-| **Allocations, GC, and runtime events** | Per-type allocation breakdowns, symbolized allocation stacks, per-generation GC pauses, runtime counters, contention and JIT events, and GC-suspension window correlation. |
-| **JIT x64 assembly** | Managed `capture_jit_disasm` (with bounds-check, SIMD, allocation-helper, and write-barrier metrics plus parallel queuing) alongside live native-code snapshots, IL/metadata inspection, `Iced` disassembly, and instruction diffs. |
-| **Live C# method replacement** | Import a selected compiled method body and test it through CoreCLR ReJIT while retaining the process and application objects. Supported bodies include instance fields, floating-point arithmetic, arrays, spans, refs, structs, and existing SIMD calls. |
-| **Selected method probes** | Instrument supported methods for invocation counts, normal/exceptional outcomes, and optional timing, with setup validation and original-body restoration. |
-| **Runtime comparisons** | Discover installed .NET runtimes and pin an exact release or preview using `target_runtime_version`. Windows `Core_Root`/`corerun` development builds have a separate quiet-validation workflow. |
-
-Live native inspection, ReJIT, and probes use the optional C++ CoreCLR `ICorProfilerInfo12` adapter. Windows x64 supports live profiler attachment and startup instrumentation; Linux x64 supports startup instrumentation. ReJIT uses explicitly disposable targets and supported, already-compiled nongeneric methods whose signatures, type layouts, and referenced metadata match the loaded module. Cooperative application-thread boundaries coordinate installation and correctness checks. See [native qualification](docs/native-qualification.md) for method, caller, and runtime requirements.
-
-### Controlled experiments and confirmation
-
-| Capability | What it enables |
-| --- | --- |
-| **Synchronous and asynchronous harnesses** | Repeatable scenarios with preparation, reset, validation, and cleanup outside measured work; batch timing, completed-operation counts, and scoped allocation measurements. |
-| **BenchmarkDotNet microbenchmarks** | Isolated Release benchmarks with pilot calibration, overhead evaluation, adaptive warmup, repeated measurements, memory diagnostics, and retained full JSON and CSV reports. Generate a project with `scaffold --engine benchmarkdotnet` and run it through `lab.run` action `benchmarkdotnet`. |
-| **Calibrated live benchmarks & batching** | Measure registered synchronous scenarios in a running process with pilot calibration, warmup convergence checks, repeated batches, allocations, and GC/CPU telemetry. Run single scenarios or batch up to 32 scenarios sequentially under one lease (`live_benchmark_batch`) with a side-by-side summary table. See the [live measurement workflow](docs/harness-integration.md#calibrated-measurements-in-a-running-process). |
-| **A/B, multi-variant, and single-variant plans** | Preregistered, seeded randomized complete block designs with fixed inputs, warmup, budgets, primary metrics, and acceptance policies—plus single-variant diagnostic plans and top-level `baseline_mean`, `candidate_mean`, and `speedup_ratio` summaries. |
-| **Statistical inference** | Paired log-ratio t-intervals for positive costs, absolute-difference analysis for allocations, family-wise error control, and two one-sided tests (TOST) for equivalence. |
-| **Multiple objectives** | Evaluate elapsed cost, throughput, allocation, and qualified GC-overlap objectives together. Primary metrics and mandatory guardrails govern acceptance; Pareto comparisons expose tradeoffs. |
-| **Factorial experiments** | A 2 × 2 design measures each optimization, their combination, conditional effects, and interaction—for example, whether span parsing and buffer pooling reinforce each other. |
-| **Tail latency** | Retain individual-operation observations with pre-computed `min`/`p50`/`p95`/`p99`/`max`/`mean` nanosecond summaries, and compare tail quantiles using paired cluster-bootstrap inference under a declared independence model. |
-| **Fresh-build confirmation** | Build baseline and candidate bundles, then compare them in separate, diagnostics-disabled OS processes per randomized block arm. Verify build/runtime identity, correctness, and guardrails before recording an adoption decision. |
-
-The [harness guide](docs/harness-integration.md) covers `ISynchronousScenario`, `IAsynchronousScenario`, application-thread dispatch, and owned-process execution. Live ReJIT results are exploratory; source adoption requires fresh normal-build confirmation.
-
-### Optimization guidance
-
-The [agent skill](skills/dotnetlab/SKILL.md) routes each measured bottleneck to a focused C#/.NET playbook:
-
-| Area | Candidate strategies |
-| --- | --- |
-| [Algorithms and lookups](skills/dotnetlab/references/playbooks/algorithms-and-lookups.md) | Remove repeated work, reduce algorithmic complexity, fuse passes, improve lookup structures, and use `SearchValues` or frozen collections where appropriate. |
-| [Memory and data layout](skills/dotnetlab/references/playbooks/memory-and-layout.md) | Spans, buffer pooling, UTF-8 pipelines, compact representations, cache locality, and array-of-structs versus struct-of-arrays layouts. |
-| [JIT, CPU pipelines, and branches](skills/dotnetlab/references/playbooks/jit-cpu-and-bounds.md) | Inlining, bounds-check elimination, specialization, dependency chains, branch predictability, and dynamic PGO. |
-| [SIMD and hardware intrinsics](skills/dotnetlab/references/playbooks/simd-and-intrinsics.md) | Vectorized library APIs, `Vector128`/`256`/`512`, instruction-set guards, vector tails, and width tradeoffs. |
-| [Concurrency and runtime behavior](skills/dotnetlab/references/playbooks/concurrency-and-runtime.md) | Lock contention, false sharing, batching, bounded parallelism, async allocation costs, and source-generated serializers and regexes. |
-
-The agent selects candidates from measured evidence, checks their semantics and generated code, and tests whether they improve the declared workload.
-
-### MCP interface and retained evidence
-
-The server exposes six base tools and one optional native tool:
-
-| Tool | Purpose |
-| --- | --- |
-| `lab.discover` | Find processes (`name_filter`, `process_id`, `only_harness`), auto-register fresh targets for `scenarios`/`capabilities`, inspect profiles, and check/wait on the cross-platform OS measurement mutex (`lock_status`). |
-| `lab.inspect` | Inspect experiment records, stored assemblies, IL, metadata, and live native code. |
-| `lab.experiment` | Register hypotheses (with patch-style `revise_hypothesis`), candidates, baselines, and immutable experiment plans. |
-| `lab.run` | Capture traces, execute plans, run `live_benchmark` / `live_benchmark_batch` / `capture_jit_disasm`, analyze evidence, and run fresh-build confirmation—with optional `wait_ms` / `wait_seconds`, `queue_timeout_seconds`, and `error_detail` diagnostics. |
-| `lab.query` | Retrieve evidence, filtered hotspots, caller/callee attribution, per-type allocation breakdowns, JIT disasm metrics, measurement windows, notebook records, and bounded artifact slices. |
-| `lab.compare` | Evaluate statistical comparisons (with top-level mean and speedup summaries), objectives, factorial effects, and confirmation gates. |
-| `lab.patch` | Preflight and apply supported CIL replacements or probes, then restore the original; enabled with `--enable-native-extension`. |
-
-A local managed SQLite (`Tedd.SQLite3.PCLRaw`) catalog links hypotheses, baselines, immutable plans, and decisions to SHA-256 content-addressed artifacts. CLI evidence administration supports pinning, export, import, and catalog backup; retained results remain available after agent or controller restarts. Scoped CLI grants (`grant`, `grant-scratch`, `renew-grant`, `grant-build`, up to 24h TTL) bind observation, execution, builds, native changes, and evidence administration to specific targets or plans, expiry times, and operation budgets.
-
-### Recent updates
-
-- **v1.4.0 (2026-12-15)** — Multi-scenario `live_benchmark_batch` under one measurement lock; optional `wait_ms` / `wait_seconds` and `queue_timeout_seconds` on `lab.run`; `error_detail` diagnostics on failed/tainted operations; field-level plan/MCP/grant validation and grant-exhaustion budget errors; top-level `baseline_mean` / `candidate_mean` / `speedup_ratio` on `lab.compare`; pre-computed `min`/`p50`/`p95`/`p99`/`max` summaries on `individual_latency_run`; queued parallel `capture_jit_disasm` per scratch directory; on-demand target auto-registration, `name_filter`/`process_id`/`only_harness` discovery, and OS-mutex `lock_status`; compact `assembly_hashes` on MCP responses; 512-DLL assembly footprint budget + `DOTNETLAB_ASSEMBLY_FILTER`; 24-hour grant TTL + `dotnetlab renew-grant`; patch-style `revise_hypothesis`; dotted scenario IDs in `scaffold`; and `idempotency_key` release on `lease_conflict`.
-- **v1.3.0 (2026-12-14)** — Managed `Tedd.SQLite3.PCLRaw` storage backend (eliminating native `e_sqlite3`), per-type `allocations` & symbolized `allocation_stacks`, caller/callee `sampled_method` attribution, hotspot idle/framework/pattern filters, single-variant diagnostic plans, `capture_jit_disasm` summary stripping & unqualified `Type:Method` filters, Antigravity MCP compatibility fixes, and installer running-instance detection (`-StopRunning` / `--stop-running`).
-- **v1.2.0 (2026-12-12)** — Portable MCP schemas, shared-controller scalability, one-shot CLI diagnostics (`dotnetlab disasm`, `hotspots`, `allocations`, `inlining`), and compaction-proof agent skill.
-
-See the [CLI and MCP reference](docs/cli-and-mcp-reference.md), [JSON schemas](schemas/api/v1/), and [evidence guide](docs/evidence-management.md).
-
-## Prerequisites
-
-| Component | Requirement |
-| --- | --- |
-| **Platform** | Windows x64 or Linux x64, including WSL2. |
-| **DotNetLab controller and CLI** | .NET 10.0+ runtime or SDK. Major-version and prerelease roll-forward are enabled by the installer. |
-| **Target applications** | CoreCLR .NET 6.0+. Use `dotnetlab compatibility` and target capability discovery to check the available workflows. |
-| **Coding client** | [Codex](https://github.com/openai/codex), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Cursor](https://cursor.com), or [Google Antigravity](https://antigravity.google). |
-
-Linux trace parsing requires a delegated cgroup v2 subtree with `memory` and `pids` controllers. Linux/WSL catalogs must reside on a local Linux filesystem. See the [setup guide](docs/building-and-verification.md) and [runtime compatibility matrix](docs/architecture-and-runtime.md#runtime-compatibility-matrix).
+[Installation](#installation) · [Measured result](#measured-result) · [Scientific method](#scientific-method) · [Technical capabilities](#technical-capabilities) · [Example prompts](#example-prompts-to-give-your-ai) · [Website](https://tedd.no/Tedd.DotNetLab/)
 
 ---
 
 ## Installation
 
-You can install `Tedd.DotNetLab` for **Codex**, **Claude Code**, **Cursor**, **Google Antigravity**, or **all four at once**—via a one-line shell command, an AI self-install prompt, building from source, or manual configuration.
+Requires a **.NET 10+ runtime or SDK** on Windows x64 or Linux x64 (targets any **.NET 6+ CoreCLR** app; see [Prerequisites](#prerequisites)). Install `Tedd.DotNetLab` for **Codex**, **Claude Code**, **Cursor**, **Google Antigravity**, or **all four at once**:
 
 ### Option 1: One-Line Shell Installer (Recommended)
 
@@ -154,9 +42,9 @@ curl -fsSL https://raw.githubusercontent.com/tedd/Tedd.DotNetLab/main/tools/inst
 
 1. Restart your coding client so the MCP tools and companion skill load.
 2. Run `dotnetlab compatibility` in your terminal to verify the installation.
-3. Open your application's repository and give your agent the starting prompt above, along with a representative workload or instructions to reproduce it.
+3. Open your application's repository and ask your agent (for example: `Use @DotNetLab to optimize fluid calculations. Aim for 100x improvement.`). Run additional passes as bottlenecks shift for progressive improvements.
 
-The agent can begin by profiling an accessible running process. It integrates a cooperative scenario when the investigation needs controlled comparisons or fresh-build confirmation.
+Initial profiling attaches to an accessible running process without application code changes. For controlled comparisons and fresh-build confirmation, your agent integrates the [cooperative harness](docs/harness-integration.md) with repeatable inputs and correctness checks.
 
 <details>
 <summary><strong>Installer options (install from source, select specific AI clients, or enable native ReJIT tool)</strong></summary>
@@ -381,6 +269,114 @@ For a script installation, stop active experiments, close connected AI sessions,
    ```
 3. Start a new Antigravity session (or run `agy mcp list`) to verify `dotnetlab` is connected.
 </details>
+
+---
+
+## Measured result
+
+**66.4% less time per matching call** in the dense-16384 scenario of Tedd.WildcardMatch. The change tracks how far a newline check has scanned, so rejected literal anchors no longer cause the same prefix to be scanned repeatedly.
+
+| Matching workload | Original ns/call | Optimized ns/call | Result |
+| --- | ---: | ---: | --- |
+| Dense, 4,096-character prefix | 654,963.0 | 475,514.9 | 27.4% less time |
+| Dense, 16,384-character prefix | 8,259,676.3 | 2,771,530.9 | 66.4% less time |
+| Ordinary | 84.9 | 84.7 | Equivalent within ±5% |
+| Newline | 155,255.8 | 127,016.4 | 18.2% less time |
+
+Measured on Windows x64, CoreCLR 10.0.12, and an AMD Ryzen 9 5950X on 15 October 2026. Each scenario used ten randomized paired blocks with fresh baseline and candidate processes. Values are geometric means of batch means; correctness checks passed in all 80 confirmation sessions.
+
+The study covers one pattern and four synthetic input distributions. Host load, CPU affinity, frequency, and thermal state were uncontrolled; these results describe the matching calls. The [measurement data](site/evidence/wildcard-validation.json) records the protocol, uncertainty intervals, and scope. Inspect the [measured source change](site/evidence/wildcard-candidate.patch) or the [reproduction driver](tests/wildcard-validation/README.md).
+
+## Scientific method
+
+The companion skill turns a performance goal into a repeatable investigation:
+
+1. **Observe.** Establish a baseline and profile a representative workload. Locate CPU costs, allocations, GC pauses, and contention before choosing a change.
+2. **Hypothesize.** Explain the measured cost and predict how a focused change would reduce it. Define the primary metric, useful improvement threshold, correctness checks, and regression guardrails before collecting candidate measurements.
+3. **Experiment.** Implement the candidate, validate its outputs, and inspect generated machine code where relevant. Compare it with the baseline using a frozen randomized plan, warmup, and an explicit sample budget.
+4. **Verify and iterate.** Confirm promising source changes in fresh, diagnostics-disabled processes. Retain changes supported by the performance and correctness checks, revert unsupported candidates, and profile again as bottlenecks shift.
+
+DotNetLab retains hypotheses, plans, measurements, and decisions across sessions. Confidence intervals, equivalence tests, and declared guardrails help your agent distinguish useful improvements from noise and regressions. See the [statistical contract](docs/statistical-contract.md) for the inference rules and assumptions.
+
+## Technical capabilities
+
+### Runtime diagnostics and code inspection
+
+| Capability | What it enables |
+| --- | --- |
+| **Live CPU profiling** | EventPipe sample capture, inclusive/exclusive call-stack hotspots with idle/framework/pattern filters, caller/callee attribution, and target execution-window analysis. |
+| **Allocations, GC, and runtime events** | Per-type allocation breakdowns, symbolized allocation stacks, per-generation GC pauses, runtime counters, contention and JIT events, and GC-suspension window correlation. |
+| **JIT x64 assembly** | Managed `capture_jit_disasm` (with bounds-check, SIMD, allocation-helper, and write-barrier metrics plus parallel queuing) alongside live native-code snapshots, IL/metadata inspection, `Iced` disassembly, and instruction diffs. |
+| **Live C# method replacement** | Import a selected compiled method body and test it through CoreCLR ReJIT while retaining the process and application objects. Supported bodies include instance fields, floating-point arithmetic, arrays, spans, refs, structs, and existing SIMD calls. |
+| **Selected method probes** | Instrument supported methods for invocation counts, normal/exceptional outcomes, and optional timing, with setup validation and original-body restoration. |
+| **Runtime comparisons** | Discover installed .NET runtimes and pin an exact release or preview using `target_runtime_version`. Windows `Core_Root`/`corerun` development builds have a separate quiet-validation workflow. |
+
+Live native inspection, ReJIT, and probes use the optional C++ CoreCLR `ICorProfilerInfo12` adapter. Windows x64 supports live profiler attachment and startup instrumentation; Linux x64 supports startup instrumentation. ReJIT uses explicitly disposable targets and supported, already-compiled nongeneric methods whose signatures, type layouts, and referenced metadata match the loaded module. Cooperative application-thread boundaries coordinate installation and correctness checks. See [native qualification](docs/native-qualification.md) for method, caller, and runtime requirements.
+
+### Controlled experiments and confirmation
+
+| Capability | What it enables |
+| --- | --- |
+| **Synchronous and asynchronous harnesses** | Repeatable scenarios with preparation, reset, validation, and cleanup outside measured work; batch timing, completed-operation counts, and scoped allocation measurements. |
+| **BenchmarkDotNet microbenchmarks** | Isolated Release benchmarks with pilot calibration, overhead evaluation, adaptive warmup, repeated measurements, memory diagnostics, and retained full JSON and CSV reports. Generate a project with `scaffold --engine benchmarkdotnet` and run it through `lab.run` action `benchmarkdotnet`. |
+| **Calibrated live benchmarks & batching** | Measure registered synchronous scenarios in a running process with pilot calibration, warmup convergence checks, repeated batches, allocations, and GC/CPU telemetry. Run single scenarios or batch up to 32 scenarios sequentially under one lease (`live_benchmark_batch`) with a side-by-side summary table. See the [live measurement workflow](docs/harness-integration.md#calibrated-measurements-in-a-running-process). |
+| **A/B, multi-variant, and single-variant plans** | Preregistered, seeded randomized complete block designs with fixed inputs, warmup, budgets, primary metrics, and acceptance policies—plus single-variant diagnostic plans and top-level `baseline_mean`, `candidate_mean`, and `speedup_ratio` summaries. |
+| **Statistical inference** | Paired log-ratio t-intervals for positive costs, absolute-difference analysis for allocations, family-wise error control, and two one-sided tests (TOST) for equivalence. |
+| **Multiple objectives** | Evaluate elapsed cost, throughput, allocation, and qualified GC-overlap objectives together. Primary metrics and mandatory guardrails govern acceptance; Pareto comparisons expose tradeoffs. |
+| **Factorial experiments** | A 2 × 2 design measures each optimization, their combination, conditional effects, and interaction—for example, whether span parsing and buffer pooling reinforce each other. |
+| **Tail latency** | Retain individual-operation observations with pre-computed `min`/`p50`/`p95`/`p99`/`max`/`mean` nanosecond summaries, and compare tail quantiles using paired cluster-bootstrap inference under a declared independence model. |
+| **Fresh-build confirmation** | Build baseline and candidate bundles, then compare them in separate, diagnostics-disabled OS processes per randomized block arm. Verify build/runtime identity, correctness, and guardrails before recording an adoption decision. |
+
+The [harness guide](docs/harness-integration.md) covers `ISynchronousScenario`, `IAsynchronousScenario`, application-thread dispatch, and owned-process execution. Live ReJIT results are exploratory; source adoption requires fresh normal-build confirmation.
+
+### Optimization guidance
+
+The [agent skill](skills/dotnetlab/SKILL.md) routes each measured bottleneck to a focused C#/.NET playbook:
+
+| Area | Candidate strategies |
+| --- | --- |
+| [Algorithms and lookups](skills/dotnetlab/references/playbooks/algorithms-and-lookups.md) | Remove repeated work, reduce algorithmic complexity, fuse passes, improve lookup structures, and use `SearchValues` or frozen collections where appropriate. |
+| [Memory and data layout](skills/dotnetlab/references/playbooks/memory-and-layout.md) | Spans, buffer pooling, UTF-8 pipelines, compact representations, cache locality, and array-of-structs versus struct-of-arrays layouts. |
+| [JIT, CPU pipelines, and branches](skills/dotnetlab/references/playbooks/jit-cpu-and-bounds.md) | Inlining, bounds-check elimination, specialization, dependency chains, branch predictability, and dynamic PGO. |
+| [SIMD and hardware intrinsics](skills/dotnetlab/references/playbooks/simd-and-intrinsics.md) | Vectorized library APIs, `Vector128`/`256`/`512`, instruction-set guards, vector tails, and width tradeoffs. |
+| [Concurrency and runtime behavior](skills/dotnetlab/references/playbooks/concurrency-and-runtime.md) | Lock contention, false sharing, batching, bounded parallelism, async allocation costs, and source-generated serializers and regexes. |
+
+The agent selects candidates from measured evidence, checks their semantics and generated code, and tests whether they improve the declared workload.
+
+### MCP interface and retained evidence
+
+The server exposes six base tools and one optional native tool:
+
+| Tool | Purpose |
+| --- | --- |
+| `lab.discover` | Find processes (`name_filter`, `process_id`, `only_harness`), auto-register fresh targets for `scenarios`/`capabilities`, inspect profiles, and check/wait on the cross-platform OS measurement mutex (`lock_status`). |
+| `lab.inspect` | Inspect experiment records, stored assemblies, IL, metadata, and live native code. |
+| `lab.experiment` | Register hypotheses (with patch-style `revise_hypothesis`), candidates, baselines, and immutable experiment plans. |
+| `lab.run` | Capture traces, execute plans, run `live_benchmark` / `live_benchmark_batch` / `capture_jit_disasm`, analyze evidence, and run fresh-build confirmation—with optional `wait_ms` / `wait_seconds`, `queue_timeout_seconds`, and `error_detail` diagnostics. |
+| `lab.query` | Retrieve evidence, filtered hotspots, caller/callee attribution, per-type allocation breakdowns, JIT disasm metrics, measurement windows, notebook records, and bounded artifact slices. |
+| `lab.compare` | Evaluate statistical comparisons (with top-level mean and speedup summaries), objectives, factorial effects, and confirmation gates. |
+| `lab.patch` | Preflight and apply supported CIL replacements or probes, then restore the original; enabled with `--enable-native-extension`. |
+
+A local managed SQLite (`Tedd.SQLite3.PCLRaw`) catalog links hypotheses, baselines, immutable plans, and decisions to SHA-256 content-addressed artifacts. CLI evidence administration supports pinning, export, import, and catalog backup; retained results remain available after agent or controller restarts. Scoped CLI grants (`grant`, `grant-scratch`, `renew-grant`, `grant-build`, up to 24h TTL) bind observation, execution, builds, native changes, and evidence administration to specific targets or plans, expiry times, and operation budgets.
+
+### Recent updates
+
+- **v1.4.0 (2026-12-15)** — Multi-scenario `live_benchmark_batch` under one measurement lock; optional `wait_ms` / `wait_seconds` and `queue_timeout_seconds` on `lab.run`; `error_detail` diagnostics on failed/tainted operations; field-level plan/MCP/grant validation and grant-exhaustion budget errors; top-level `baseline_mean` / `candidate_mean` / `speedup_ratio` on `lab.compare`; pre-computed `min`/`p50`/`p95`/`p99`/`max` summaries on `individual_latency_run`; queued parallel `capture_jit_disasm` per scratch directory; on-demand target auto-registration, `name_filter`/`process_id`/`only_harness` discovery, and OS-mutex `lock_status`; compact `assembly_hashes` on MCP responses; 512-DLL assembly footprint budget + `DOTNETLAB_ASSEMBLY_FILTER`; 24-hour grant TTL + `dotnetlab renew-grant`; patch-style `revise_hypothesis`; dotted scenario IDs in `scaffold`; and `idempotency_key` release on `lease_conflict`.
+- **v1.3.0 (2026-12-14)** — Managed `Tedd.SQLite3.PCLRaw` storage backend (eliminating native `e_sqlite3`), per-type `allocations` & symbolized `allocation_stacks`, caller/callee `sampled_method` attribution, hotspot idle/framework/pattern filters, single-variant diagnostic plans, `capture_jit_disasm` summary stripping & unqualified `Type:Method` filters, Antigravity MCP compatibility fixes, and installer running-instance detection (`-StopRunning` / `--stop-running`).
+- **v1.2.0 (2026-12-12)** — Portable MCP schemas, shared-controller scalability, one-shot CLI diagnostics (`dotnetlab disasm`, `hotspots`, `allocations`, `inlining`), and compaction-proof agent skill.
+
+See the [CLI and MCP reference](docs/cli-and-mcp-reference.md), [JSON schemas](schemas/api/v1/), and [evidence guide](docs/evidence-management.md).
+
+## Prerequisites
+
+| Component | Requirement |
+| --- | --- |
+| **Platform** | Windows x64 or Linux x64, including WSL2. |
+| **DotNetLab controller and CLI** | .NET 10.0+ runtime or SDK. Major-version and prerelease roll-forward are enabled by the installer. |
+| **Target applications** | CoreCLR .NET 6.0+. Use `dotnetlab compatibility` and target capability discovery to check the available workflows. |
+| **Coding client** | [Codex](https://github.com/openai/codex), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Cursor](https://cursor.com), or [Google Antigravity](https://antigravity.google). |
+
+Linux trace parsing requires a delegated cgroup v2 subtree with `memory` and `pids` controllers. Linux/WSL catalogs must reside on a local Linux filesystem. See the [setup guide](docs/building-and-verification.md) and [runtime compatibility matrix](docs/architecture-and-runtime.md#runtime-compatibility-matrix).
 
 ---
 

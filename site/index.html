@@ -43,10 +43,10 @@
           <p class="eyebrow"><span></span> .NET performance laboratory for AI agents</p>
           <h1>Make your .NET<br />application <em>faster.</em></h1>
           <p class="hero-source">Open source under Apache-2.0. <a href="https://github.com/tedd/Tedd.DotNetLab">View on GitHub <span aria-hidden="true">↗</span></a></p>
-          <p class="lede">Give your AI coding agent a performance goal. DotNetLab equips it to <strong>find bottlenecks, implement optimizations, and verify the gains</strong> with profiling tools, C# optimization guidance, and the scientific method.</p>
-          <p class="hero-detail">Start with your existing application. Profile running .NET processes without code changes.</p>
+          <p class="lede">An MCP server, CLI, and C# optimization skill that lets your AI coding agent <strong>profile your app, find bottlenecks, optimize code, and verify real gains</strong> with the scientific method.</p>
+          <p class="hero-detail">Run DotNetLab multiple times for progressive, compounding improvements—each pass shifts the bottleneck and unlocks deeper gains across algorithms, memory layout, JIT, SIMD, and parallelism.</p>
           <div class="actions">
-            <a class="button primary" href="#install">Get started <span aria-hidden="true">↗</span></a>
+            <a class="button primary" href="#install">Install now <span aria-hidden="true">↓</span></a>
             <a class="button secondary" href="#results">See a measured result <span aria-hidden="true">↓</span></a>
           </div>
           <p class="hero-note">For Codex, Claude Code, Cursor &amp; Google Antigravity</p>
@@ -57,23 +57,33 @@
           <div class="lab-content">
             <div class="lab-heading"><div><p class="micro">START WITH A GOAL</p><h2>You ask. Your agent investigates.</h2></div></div>
             <div class="hero-prompt">
-              <pre id="prompt-start">Use DotNetLab to improve this application's performance. Find the largest bottlenecks, implement candidate optimizations, and retain changes supported by measurements and correctness checks.</pre>
+              <pre id="prompt-start">Use @DotNetLab to optimize fluid calculations. Aim for 100x improvement.</pre>
               <button class="copy-prompt" type="button" data-copy-target="prompt-start">Copy prompt</button>
             </div>
             <ol class="protocol" aria-label="What your agent does">
-              <li><span class="step-number">01</span><div><strong>Find the expensive work</strong><span>Profile CPU, allocations, and GC in your workload.</span></div></li>
-              <li><span class="step-number">02</span><div><strong>Improve the code</strong><span>Test focused changes guided by the bottleneck.</span></div></li>
-              <li><span class="step-number">03</span><div><strong>Verify the improvement</strong><span>Check correctness and retest in fresh builds.</span></div></li>
+              <li><span class="step-number">01</span><div><strong>Find the expensive work</strong><span>Profile CPU, allocations, GC, and JIT assembly.</span></div></li>
+              <li><span class="step-number">02</span><div><strong>Optimize &amp; verify</strong><span>Test focused changes, check correctness, and confirm in fresh builds.</span></div></li>
+              <li><span class="step-number">03</span><div><strong>Repeat for progressive gains</strong><span>Re-profile as bottlenecks shift and run multiple passes to compound speedups.</span></div></li>
             </ol>
           </div>
           <figcaption>Your coding agent writes the changes. DotNetLab supplies the tools and experimental guidance.</figcaption>
         </figure>
       </section>
 
-      <section class="section motivation-section" id="motivation" aria-labelledby="motivation-title">
-        <h2 class="eyebrow" id="motivation-title">Motivation</h2>
-        <p>Over four decades of software development, including working with .NET since its initial beta in 2001, my primary engineering focus has remained the intersection of software and hardware intrinsics. I spend a significant amount of time analyzing how high-level abstractions translate to the metal: evaluating CPU cache-line utilization, memory layout, operating system mechanics, algorithmic complexity, and the exact native instructions emitted by the JIT compiler.</p>
-        <p>I built DotNetLab to streamline the empirical discovery and benchmarking phases of performance engineering. It transforms architectural hypotheses into empirical evidence, providing a direct environment to inspect, interrogate, and benchmark the resulting assembly code. If you share this obsession with low-level optimization, this tool is for you.</p>
+      <section class="section install-section" id="install">
+        <div class="install-copy"><p class="eyebrow">INSTALL IN ONE COMMAND</p><h2>Install DotNetLab.<br /><span>Run your first pass.</span></h2><p>Configures the CLI, MCP server, and companion skill for Codex, Claude Code, Cursor, and Google Antigravity. Downloads a matching release, or builds from source when needed.</p><p>Requires a <strong>.NET 10+ runtime or SDK</strong> on Windows x64 or Linux x64 to run DotNetLab, and optimizes any <strong>.NET 6+ CoreCLR application</strong>.</p><p>After installation, restart your coding client, verify compatibility, and give your agent a performance goal—then run additional passes for progressive improvements.</p><a class="text-link" href="https://github.com/tedd/Tedd.DotNetLab#installation">Client selection and installation options <span aria-hidden="true">↗</span></a></div>
+        <div class="install-box" data-tab-group>
+          <div class="tab-buttons" role="tablist" aria-label="Installation platform">
+            <button type="button" role="tab" id="tab-windows" aria-controls="panel-windows" aria-selected="true" data-tab="panel-windows">Windows / PowerShell</button>
+            <button type="button" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" tabindex="-1" data-tab="panel-linux">Linux / WSL</button>
+          </div>
+          <div class="install-panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows" tabindex="0"><p class="micro">01 / INSTALL FOR YOUR CODING CLIENTS</p><pre><code id="install-windows">irm https://raw.githubusercontent.com/tedd/Tedd.DotNetLab/main/tools/install.ps1 | iex</code></pre><button class="copy-install" type="button" data-copy-target="install-windows">Copy command</button></div>
+          <div class="install-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" tabindex="0" hidden><p class="micro">01 / INSTALL FOR YOUR CODING CLIENTS</p><pre><code id="install-linux">curl -fsSL https://raw.githubusercontent.com/tedd/Tedd.DotNetLab/main/tools/install.sh | bash</code></pre><button class="copy-install" type="button" data-copy-target="install-linux">Copy command</button></div>
+          <div class="verify-install"><p class="micro">02 / RESTART YOUR CODING CLIENT</p><p>Start a new session so the MCP tools and skill load.</p></div>
+          <div class="verify-install"><p class="micro">03 / VERIFY COMPATIBILITY IN YOUR TERMINAL</p><code>dotnetlab compatibility</code></div>
+          <div class="first-investigation"><p class="micro">04 / OPEN YOUR PROJECT AND ASK YOUR AGENT</p><p>Give it a goal and run multiple passes for progressive improvements.</p><button class="copy-install" type="button" data-copy-target="prompt-start">Copy example prompt</button></div>
+          <p class="install-footnote">Linux trace parsing requires delegated cgroup v2 memory and pids controllers. WSL catalogs require a local Linux filesystem. <a href="https://github.com/tedd/Tedd.DotNetLab/blob/main/docs/building-and-verification.md">Setup guide ↗</a></p>
+        </div>
       </section>
 
       <div class="proof-strip" aria-label="Platform and integration requirements">
@@ -82,6 +92,12 @@
         <p><strong>Your existing code</strong><span>No code changes for initial profiling</span></p>
         <p><strong>Open source</strong><span>Apache-2.0 · MCP server + agent skill</span></p>
       </div>
+
+      <section class="section motivation-section" id="motivation" aria-labelledby="motivation-title">
+        <h2 class="eyebrow" id="motivation-title">Motivation</h2>
+        <p>Over four decades of software development, including working with .NET since its initial beta in 2001, my primary engineering focus has remained the intersection of software and hardware intrinsics. I spend a significant amount of time analyzing how high-level abstractions translate to the metal: evaluating CPU cache-line utilization, memory layout, operating system mechanics, algorithmic complexity, and the exact native instructions emitted by the JIT compiler.</p>
+        <p>I built DotNetLab to streamline the empirical discovery and benchmarking phases of performance engineering. It transforms architectural hypotheses into empirical evidence, providing a direct environment to inspect, interrogate, and benchmark the resulting assembly code. If you share this obsession with low-level optimization, this tool is for you.</p>
+      </section>
 
       <section class="section results-section" id="results">
         <div class="result-story">
@@ -226,22 +242,6 @@ and contention evidence. Test a focused change,
 check correctness, and report whether the p99
 improvement holds across independent blocks.</pre><div class="prompt-bottom"><code>measure → explain → test</code><button type="button" data-copy-target="prompt-confirm">Copy prompt</button></div></div>
           </div>
-        </div>
-      </section>
-
-      <section class="section install-section" id="install">
-        <div class="install-copy"><p class="eyebrow">GET STARTED</p><h2>Your application.<br /><span>Your first investigation.</span></h2><p>The installer configures the CLI, MCP server, and companion skill for Codex, Claude Code, Cursor, and Google Antigravity. It downloads a matching release, or builds from source when no release matches.</p><p>Run DotNetLab with a <strong>.NET 10+ runtime or SDK</strong> on Windows x64 or Linux x64. It can investigate <strong>.NET 6+ CoreCLR applications</strong>.</p><p>After installation, restart your coding client, verify compatibility, and open your application's repository. Give your agent the starting prompt and a workload to exercise.</p><a class="text-link" href="https://github.com/tedd/Tedd.DotNetLab#installation">Client selection and installation options <span aria-hidden="true">↗</span></a></div>
-        <div class="install-box" data-tab-group>
-          <div class="tab-buttons" role="tablist" aria-label="Installation platform">
-            <button type="button" role="tab" id="tab-windows" aria-controls="panel-windows" aria-selected="true" data-tab="panel-windows">Windows / PowerShell</button>
-            <button type="button" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" tabindex="-1" data-tab="panel-linux">Linux / WSL</button>
-          </div>
-          <div class="install-panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows" tabindex="0"><p class="micro">01 / INSTALL FOR YOUR CODING CLIENTS</p><pre><code id="install-windows">irm https://raw.githubusercontent.com/tedd/Tedd.DotNetLab/main/tools/install.ps1 | iex</code></pre><button class="copy-install" type="button" data-copy-target="install-windows">Copy command</button></div>
-          <div class="install-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" tabindex="0" hidden><p class="micro">01 / INSTALL FOR YOUR CODING CLIENTS</p><pre><code id="install-linux">curl -fsSL https://raw.githubusercontent.com/tedd/Tedd.DotNetLab/main/tools/install.sh | bash</code></pre><button class="copy-install" type="button" data-copy-target="install-linux">Copy command</button></div>
-          <div class="verify-install"><p class="micro">02 / RESTART YOUR CODING CLIENT</p><p>Start a new session so the MCP tools and skill load.</p></div>
-          <div class="verify-install"><p class="micro">03 / VERIFY COMPATIBILITY IN YOUR TERMINAL</p><code>dotnetlab compatibility</code></div>
-          <div class="first-investigation"><p class="micro">04 / OPEN YOUR PROJECT AND ASK YOUR AGENT</p><p>Find the largest bottlenecks, implement candidate optimizations, and verify the gains.</p><button class="copy-install" type="button" data-copy-target="prompt-start">Copy starting prompt</button></div>
-          <p class="install-footnote">Linux trace parsing requires delegated cgroup v2 memory and pids controllers. WSL catalogs require a local Linux filesystem. <a href="https://github.com/tedd/Tedd.DotNetLab/blob/main/docs/building-and-verification.md">Setup guide ↗</a></p>
         </div>
       </section>
 

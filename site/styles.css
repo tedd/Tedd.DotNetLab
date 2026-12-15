@@ -152,7 +152,7 @@ figcaption { padding: .75rem 1rem; background: #f1f7f4; border-top: 1px solid va
 .prompt-bottom code { color: #8ec9bf; font-size: .6rem; }
 .prompt-bottom button { background: transparent; border: 1px solid #526e70; padding: .5rem .7rem; color: #c9e1dc; font: 500 .67rem var(--display); }
 .prompt-bottom button:hover { border-color: #65d2c6; }
-.install-section { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(3rem, 6vw, 7rem); align-items: center; background: #eef6f2; border-bottom: 1px solid var(--line); }
+.install-section { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(3rem, 6vw, 7rem); align-items: center; background: #eef6f2; border-block: 1px solid var(--line); }
 .install-copy h2 { font-size: clamp(2.5rem, 3.3vw, 4rem); }
 .install-copy h2 span { color: var(--aqua); }
 .install-copy > p:not(.eyebrow) { color: var(--muted); font-size: .95rem; margin-top: 1.5rem; }
