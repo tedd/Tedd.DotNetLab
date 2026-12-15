@@ -42,39 +42,31 @@ public sealed class RejitTests
             string buildHash=Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(dll)));
             var method=Assert.Single(PeInspector.Methods(dll,buildHash,"NativeFixture.Value").Rows);
             var client=new ProfilerClient(); var harness=new HarnessClient();
-            var observe=new Grant("inspect",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,DateTimeOffset.UtcNow.AddMinutes(2),10);
             object Snapshot(long epoch)=>new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,process_id=target.ProcessId,
-                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,grant=observe,
+                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,
                 selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=method.ModuleHash,signature=method.SignatureHex } };
             var original=(await client.SendAsync(target,Snapshot(0),CancellationToken.None)).Deserialize<NativeSnapshotReply>(Wire.Json)!;
             byte[] body=correctnessFailure?[0x0e,0x1f,43,0x2a]:[0x16,0x1f,40,0x18,0x58,0x2a];
             string hash=Convert.ToHexStringLower(SHA256.HashData(body));
             string scope=method.ModuleMvid+"/"+method.Token+"/"+method.ModuleHash;
-            var mutate=new Grant("replace",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ReplaceIl,
-                DateTimeOffset.UtcNow.AddMinutes(2),20,hash,scope);
-            object Command(string action,long epoch,Grant? authority=null)=>new { schema_version=Wire.Version,action,target_id=target.Id,process_id=target.ProcessId,
-                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,grant=authority??mutate,
+            object Command(string action,long epoch)=>new { schema_version=Wire.Version,action,target_id=target.Id,process_id=target.ProcessId,
+                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,
                 selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=method.ModuleHash,signature=method.SignatureHex },
                 transaction_id="leaf-transaction",body,base_il_hash=original.OriginalBodyHash };
-            foreach(var denied in new[]{mutate with {Id="wrong-body",ContentHash=new string('0',64)},mutate with {Id="wrong-scope",MethodScope=scope+"-foreign"},
-                mutate with {Id="wrong-permission",Permission=Permission.InspectLiveCode}})
-                Assert.Equal("permission_denied",(await Assert.ThrowsAsync<LabException>(()=>client.SendAsync(target,Command("preflight",0,denied),CancellationToken.None))).Code);
             if(OperatingSystem.IsLinux())
             {
                 var inline=Assert.Single(PeInspector.Methods(dll,buildHash,"NativeFixture.InlineLeaf").Rows);
-                var inlineGrant=mutate with {Id="inline-boundary",MethodScope=inline.ModuleMvid+"/"+inline.Token+"/"+inline.ModuleHash};
                 Assert.Equal("inliner_coverage_changed",(await Assert.ThrowsAsync<LabException>(()=>client.SendAsync(target,new {
                     schema_version=Wire.Version,action="preflight",target_id=target.Id,process_id=target.ProcessId,start_time_utc_ticks=target.StartTimeUtcTicks,
-                    expected_target_epoch=0L,grant=inlineGrant,transaction_id="inline-boundary",body,base_il_hash=original.OriginalBodyHash,
+                    expected_target_epoch=0L,transaction_id="inline-boundary",body,base_il_hash=original.OriginalBodyHash,
                     selector=new {module_mvid=inline.ModuleMvid,method_token=inline.Token,module_hash=inline.ModuleHash,signature=inline.SignatureHex}
                 },CancellationToken.None))).Code);
             }
             var submitted=await client.SendAsync(target,Command("apply",0),CancellationToken.None);
             Assert.True(submitted.GetProperty("pending").GetBoolean());
             long epoch=long.Parse(submitted.GetProperty("epoch").GetString()!);
-            var execute=new Grant("execute",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddMinutes(2),20);
             Tedd.DotNetLab.Contracts.RunRequest Run(long current)=>new("exec","run","block","native-value","candidate",100,0,true,false,current,
-                target with { Epoch=current },execute,DateTimeOffset.UtcNow.AddSeconds(30),scope);
+                target with { Epoch=current },DateTimeOffset.UtcNow.AddSeconds(30),scope);
             Assert.Equal("lease_conflict",(await Assert.ThrowsAsync<LabException>(()=>harness.ExecuteAsync(Run(epoch),CancellationToken.None))).Code);
             Assert.Equal("mutation_unverified",(await Assert.ThrowsAsync<LabException>(()=>client.SendAsync(target,Command("verify_mutation",epoch),CancellationToken.None))).Code);
             Assert.Equal("scenario_scope_mismatch",(await Assert.ThrowsAsync<LabException>(()=>harness.SetupAsync(

@@ -1,6 +1,5 @@
 using Tedd.DotNetLab.Analysis.Native;
 using Tedd.DotNetLab.Contracts;
-using Tedd.DotNetLab.Storage;
 using Xunit;
 
 namespace Tedd.DotNetLab.Tests;
@@ -42,18 +41,5 @@ public sealed class SnapshotAcquisitionTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>NativeSnapshotAcquirer.AcquireAsync(_=>
         { reads++; throw new LabException("version_changed","Rejected."); },cancellation.Token,(_,_)=>cancellation.Cancel()));
         Assert.Equal(1,reads);
-    }
-    [Fact,Case("UT-SEC-001,UT-SEC-004","FR-040,FR-070","M4","Integration")]
-    public async Task RejectedAttemptsConsumeTheGrantedBudget_AndCannotExtendIt()
-    {
-        using var workspace=new TestWorkspace(); using var catalog=new Catalog(workspace.Root);
-        var grant=new Grant("one-read",workspace.Root,"target",1,Permission.InspectLiveCode,DateTimeOffset.UtcNow.AddMinutes(1),1);
-        catalog.Put(grant.Id,"grant",grant); int sent=0;
-        var failure=await Assert.ThrowsAsync<LabException>(()=>NativeSnapshotAcquirer.AcquireAsync(_=>
-        {
-            catalog.UseGrant(grant); sent++;
-            throw new LabException("version_changed","Rejected read still consumed one attempt.");
-        }));
-        Assert.Equal("permission_denied",failure.Code); Assert.Equal(1,sent);
     }
 }

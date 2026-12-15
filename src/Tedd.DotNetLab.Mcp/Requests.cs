@@ -35,7 +35,7 @@ public record DiscoverLockStatus(bool Wait=false,int TimeoutSeconds=0) : Discove
 public abstract record InspectRequest;
 public record InspectRecord(string Id,string? Revision=null) : InspectRequest;
 public record InspectArtifact(string ArtifactId) : InspectRequest;
-public record InspectNative(string TargetId,string MethodId,string ExpectedTargetEpoch,string GrantId,string? ModuleLoadId=null) : InspectRequest;
+public record InspectNative(string TargetId,string MethodId,string ExpectedTargetEpoch,string? ModuleLoadId=null) : InspectRequest;
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName="action")]
 [JsonDerivedType(typeof(CreateHypothesis),"create_hypothesis")]
@@ -147,31 +147,31 @@ public abstract record RunRequest
     public int? WaitSeconds { get; init; }
     public int? QueueTimeoutSeconds { get; init; }
 }
-public record StartLiveBenchmark(string PlanId,string GrantId,string IdempotencyKey) : RunRequest;
+public record StartLiveBenchmark(string PlanId,string IdempotencyKey) : RunRequest;
 public record StartLiveBenchmarkBatch(string TargetId,string ExpectedTargetEpoch,IReadOnlyList<LiveBenchmarkBatchItem> Scenarios,
-    string GrantId,string IdempotencyKey,LiveBenchmarkPolicy? Policy=null,int MaximumDurationSeconds=300) : RunRequest;
-public record StartBenchmarkDotNet(string ExecutablePath,string GrantId,string IdempotencyKey,string Filter="*",string Job="default",int LaunchCount=2,int MaximumDurationSeconds=600) : RunRequest;
-public record StartProfilerAttachment(string PlanId,string GrantId,string IdempotencyKey) : RunRequest;
-public record ReconcileProfilerAttachment(string OperationId,string GrantId) : RunRequest;
-public record StartJitDisasm(string MethodFilter,string ScenarioId,string Variant,string GrantId,string IdempotencyKey,string? BuildId=null,string? ExecutablePath=null,int Operations=1000,int WarmupBatches=5,bool TieredPgo=true,int MaximumDurationSeconds=60) : RunRequest;
-public record StartCapture(string TargetId,string ExpectedTargetEpoch,string Profile,int DurationSeconds,string GrantId,string IdempotencyKey) : RunRequest;
-public record StartExecution(string TargetId,string ExpectedTargetEpoch,string PlanId,string GrantId,string IdempotencyKey,string? ObservationGrantId=null) : RunRequest;
+    string IdempotencyKey,LiveBenchmarkPolicy? Policy=null,int MaximumDurationSeconds=300) : RunRequest;
+public record StartBenchmarkDotNet(string ExecutablePath,string IdempotencyKey,string Filter="*",string Job="default",int LaunchCount=2,int MaximumDurationSeconds=600) : RunRequest;
+public record StartProfilerAttachment(string PlanId,string IdempotencyKey) : RunRequest;
+public record ReconcileProfilerAttachment(string OperationId) : RunRequest;
+public record StartJitDisasm(string MethodFilter,string ScenarioId,string Variant,string IdempotencyKey,string? BuildId=null,string? ExecutablePath=null,int Operations=1000,int WarmupBatches=5,bool TieredPgo=true,int MaximumDurationSeconds=60) : RunRequest;
+public record StartCapture(string TargetId,string ExpectedTargetEpoch,string Profile,int DurationSeconds,string IdempotencyKey) : RunRequest;
+public record StartExecution(string TargetId,string ExpectedTargetEpoch,string PlanId,string IdempotencyKey) : RunRequest;
 public record OperationStatus(string OperationId) : RunRequest;
 public record CancelOperation(string OperationId) : RunRequest;
 public record StopCapture(string OperationId) : RunRequest;
-public record StartConfirmation(string PlanId,string GrantId,string IdempotencyKey) : RunRequest;
-public record StartExport(string PlanId,string GrantId,string IdempotencyKey) : RunRequest;
+public record StartConfirmation(string PlanId,string IdempotencyKey) : RunRequest;
+public record StartExport(string PlanId,string IdempotencyKey) : RunRequest;
 public record StartBundleImport(string PlanId,string IdempotencyKey) : RunRequest;
 public record StartImportedCaptureAnalysis(string MemberId,string IdempotencyKey) : RunRequest;
-public record StartDeletion(string PlanId,string GrantId,string IdempotencyKey) : RunRequest;
+public record StartDeletion(string PlanId,string IdempotencyKey) : RunRequest;
 public record StartArtifactRecovery(string IdempotencyKey,int MaximumEntries=10000,string MaximumVerifiedBytes="17179869184",int MaximumDurationSeconds=300) : RunRequest;
 public record StartCatalogBackup(string IdempotencyKey) : RunRequest;
 public record CheckpointCatalog(bool Truncate=false) : RunRequest;
-public record StartReferenceRelease(string PlanId,string GrantId,string IdempotencyKey) : RunRequest;
+public record StartReferenceRelease(string PlanId,string IdempotencyKey) : RunRequest;
 public record StartStackAnalysis(string CaptureId,string IdempotencyKey,StackAnalysisPolicy? Policy=null) : RunRequest;
 public record StartTraceAnalysis(string CaptureId,string IdempotencyKey) : RunRequest;
 public record StartQuantileComparison(string DatasetId,string IdempotencyKey) : RunRequest;
-public record StartIndividualLatencies(string TargetId,string ExpectedTargetEpoch,string PlanId,string GrantId,string IdempotencyKey) : RunRequest;
+public record StartIndividualLatencies(string TargetId,string ExpectedTargetEpoch,string PlanId,string IdempotencyKey) : RunRequest;
 public record StartNativeSeriesComparison(string DatasetId,string IdempotencyKey) : RunRequest;
 public record RegisterNativeSeriesResults(string PlanId,IReadOnlyList<string> ResultIds,string IdempotencyKey) : RunRequest;
 
@@ -265,13 +265,13 @@ public record InspectNativeDiff(string OriginalArtifactId,string CandidateArtifa
 [JsonDerivedType(typeof(RunCompilationControl),"run_compilation_control")]
 [JsonDerivedType(typeof(RunNativeTrial),"run_native_trial")]
 public abstract record PatchRequest;
-public record PreflightCil(string TargetId,string ExpectedTargetEpoch,string CandidateId,string GrantId) : PatchRequest;
-public record ApplyCil(string TargetId,string ExpectedTargetEpoch,string CandidateId,string GrantId,string ExecutionGrantId,
+public record PreflightCil(string TargetId,string ExpectedTargetEpoch,string CandidateId) : PatchRequest;
+public record ApplyCil(string TargetId,string ExpectedTargetEpoch,string CandidateId,
     string ScenarioId,string IdempotencyKey,int SetupOperations=100,int MaximumDurationSeconds=30) : PatchRequest;
-public record RestoreCil(string TransactionId,string ExpectedTargetEpoch,string GrantId,string ExecutionGrantId,string IdempotencyKey) : PatchRequest;
-public record RecoverMutation(string TransactionId,string ExpectedTargetEpoch,string GrantId,string ExecutionGrantId,string IdempotencyKey) : PatchRequest;
+public record RestoreCil(string TransactionId,string ExpectedTargetEpoch,string IdempotencyKey) : PatchRequest;
+public record RecoverMutation(string TransactionId,string ExpectedTargetEpoch,string IdempotencyKey) : PatchRequest;
 public record PrepareProbe(string InspectionId,string BaseIlHash,bool Timing=false,int Threads=32,int MaximumNesting=64,bool TrackExceptions=false) : PatchRequest;
-public record FlushProbe(string TargetId,string ExpectedTargetEpoch,string CandidateId,string GrantId,bool Restart=true) : PatchRequest;
+public record FlushProbe(string TargetId,string ExpectedTargetEpoch,string CandidateId,bool Restart=true) : PatchRequest;
 public record PrepareOriginalControl(string InspectionId) : PatchRequest;
-public record RunCompilationControl(string PlanId,string MutationGrantId,string ExecutionGrantId,string InspectionGrantId,string IdempotencyKey) : PatchRequest;
-public record RunNativeTrial(string PlanId,string OriginalGrantId,string CandidateGrantId,string ExecutionGrantId,string InspectionGrantId,string IdempotencyKey) : PatchRequest;
+public record RunCompilationControl(string PlanId,string IdempotencyKey) : PatchRequest;
+public record RunNativeTrial(string PlanId,string IdempotencyKey) : PatchRequest;

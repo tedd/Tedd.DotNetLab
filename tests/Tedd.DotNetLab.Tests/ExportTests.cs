@@ -27,12 +27,10 @@ public sealed class ExportTests
             var prepared=await tools.Experiment(new PrepareExport([hypothesis.Id],[raw.Id],filtered,"1048576",60));
             Assert.True(prepared.Status=="ok",Wire.Serialize(prepared)); var plan=prepared.Data!.Value.Deserialize<ExportPlan>(Wire.Json)!;
             service.Hypothesis("new narrative","new prediction",[],hypothesis.Id,1);
-            if(!filtered) Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.IssueExportGrant(plan.Id,120,1)).Code);
-            var grant=service.IssueExportGrant(plan.Id,120,1,allowRawTrace:!filtered);
-            var started=service.StartExport(plan.Id,grant.Id,"frozen-export");
+            var started=service.StartExport(plan.Id,"frozen-export");
             var completed=await ServiceTests.Wait(service,started.Id); Assert.True(completed.State==OperationState.Completed,completed.ErrorCode);
             resultId=completed.ResultId!; var result=service.Catalog.Get<ExportResult>(resultId); archiveId=result.ArtifactId;
-            Assert.Equal(started.Id,service.StartExport(plan.Id,grant.Id,"frozen-export").Id);
+            Assert.Equal(started.Id,service.StartExport(plan.Id,"frozen-export").Id);
             Assert.True(service.Catalog.IsPinned(archiveId));
             var manifest=await service.VerifyExportAsync(resultId); Assert.Equal(plan.ContentHash,manifest.PlanHash);
             Assert.Equal(filtered,manifest.PrivacyFiltered); Assert.Equal(filtered?2:0,manifest.Omissions.Count);
@@ -50,30 +48,14 @@ public sealed class ExportTests
         await File.WriteAllBytesAsync(archive,[1,2,3]);
         Assert.Equal("artifact_corrupt",(await Assert.ThrowsAsync<LabException>(()=>reopened.VerifyExportAsync(resultId))).Code);
     }
-    [Fact,Case("UT-SEC-007","FR-070,FR-071","M3","Integration")]
-    public async Task Export_ExpiryWrongScopeAndRetaggedOpaqueBytes_DoNotBypassConsent()
-    {
-        using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
-        var raw=await Artifact(service,"Nettrace-opaque"u8.ToArray(),"application/json");
-        var plan=await service.PrepareExportAsync([], [raw.Id],false,1048576,60);
-        Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.IssueExportGrant(plan.Id,120,1)).Code);
-        var issued=service.IssueExportGrant(plan.Id,120,1,true);
-        var expired=issued with { Id=Wire.Id("grant"),ExpiresAt=DateTimeOffset.UtcNow.AddSeconds(-1) }; service.Catalog.Put(expired.Id,"grant",expired);
-        Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartExport(plan.Id,expired.Id,"expired")).Code);
-        var wrong=issued with { Id=Wire.Id("grant"),Permission=Permission.Observe }; service.Catalog.Put(wrong.Id,"grant",wrong);
-        Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartExport(plan.Id,wrong.Id,"wrong-permission")).Code);
-        var changed=issued with { Id=Wire.Id("grant"),ContentHash=Wire.Hash("different selection") }; service.Catalog.Put(changed.Id,"grant",changed);
-        Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartExport(plan.Id,changed.Id,"changed-selection")).Code);
-        Assert.Empty(service.Catalog.List("export_result").Rows);
-    }
     [Fact,Case("UT-ART-005","FR-072","M3","Integration")]
     public async Task Export_CorruptInputCannotProduceDurableVerifiedBundle()
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
         var raw=await Artifact(service,[0,1,2,3],"application/json");
-        var plan=await service.PrepareExportAsync([], [raw.Id],false,1048576,60); var grant=service.IssueExportGrant(plan.Id,120,1,true);
+        var plan=await service.PrepareExportAsync([], [raw.Id],false,1048576,60);
         string path=await service.Artifacts.VerifiedPathAsync(raw); await File.WriteAllBytesAsync(path,[9,8,7]);
-        var done=await ServiceTests.Wait(service,service.StartExport(plan.Id,grant.Id,"corrupted-source").Id);
+        var done=await ServiceTests.Wait(service,service.StartExport(plan.Id,"corrupted-source").Id);
         Assert.Equal(OperationState.Failed,done.State); Assert.Equal("artifact_corrupt",done.ErrorCode);
         Assert.Empty(service.Catalog.List("export_result").Rows);
     }
@@ -82,8 +64,8 @@ public sealed class ExportTests
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
         string id="../outside.json"; service.Catalog.Put(id,"hypothesis",new { text="untrusted data" });
-        var plan=await service.PrepareExportAsync([id],[],false,1048576,60); var grant=service.IssueExportGrant(plan.Id,120,1);
-        var done=await ServiceTests.Wait(service,service.StartExport(plan.Id,grant.Id,"path-escape").Id);
+        var plan=await service.PrepareExportAsync([id],[],false,1048576,60);
+        var done=await ServiceTests.Wait(service,service.StartExport(plan.Id,"path-escape").Id);
         Assert.Equal(OperationState.Completed,done.State);
         var manifest=await service.VerifyExportAsync(done.ResultId!);
         Assert.Matches(@"\Arecords/[0-9a-f]{64}\.json\z",Assert.Single(manifest.Entries).Path);

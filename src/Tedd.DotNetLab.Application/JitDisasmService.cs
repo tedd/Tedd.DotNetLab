@@ -195,7 +195,7 @@ public static class JitDisasmParser
 
 public sealed partial class LabService
 {
-    public Operation StartJitDisasm(string methodFilter, string scenarioId, string variant, string grantId, string idempotencyKey,
+    public Operation StartJitDisasm(string methodFilter, string scenarioId, string variant, string idempotencyKey,
         string? buildId = null, string? executablePath = null, int operations = 1000, int warmupBatches = 5,
         bool tieredPgo = true, int maximumDurationSeconds = 60)
     {
@@ -212,28 +212,25 @@ public sealed partial class LabService
         if ((buildId is not null) == (executablePath is not null))
             throw new LabException("invalid_request", "Provide exactly one of build_id (registered NormalBuild) or executable_path (scratch DLL).");
 
-        var grant = Record<Grant>(grantId, "grant");
         NormalBuild? build = null;
-        string? verifiedScratchDll = null;
+        string? verifiedDll = null;
         TargetIdentity leaseTarget;
 
         if (buildId is not null)
         {
             build = Record<NormalBuild>(buildId, "normal_build");
-            AuthorizeBuildDisasmGrant(grant, build);
         }
         else
         {
-            verifiedScratchDll = AuthorizeScratchExecutable(grant, executablePath!);
+            verifiedDll = ValidateManagedExecutable(executablePath!);
         }
-        EnsureGrantBudget(grant, 1);
 
         string requestHash = Wire.Hash(new
         {
-            methodFilter, scenarioId, variant, grantId, buildId, executablePath = verifiedScratchDll,
+            methodFilter, scenarioId, variant, buildId, executablePath = verifiedDll,
             operations, warmupBatches, tieredPgo, maximumDurationSeconds
         });
-        string leaseScope = "jit-disasm-" + Wire.Hash(new { scope = build?.Id ?? grant.TargetId, requestHash, idempotencyKey })[..24];
+        string leaseScope = "jit-disasm-" + Wire.Hash(new { scope = build?.Id ?? verifiedDll, requestHash, idempotencyKey })[..24];
         leaseTarget = new(leaseScope, 0, 0, leaseScope, build?.RuntimeVersion ?? RuntimeSupport.Current, "X64");
 
         return Start("jit_disasm", leaseTarget, idempotencyKey, requestHash, async (op, cancellation) =>
@@ -242,9 +239,7 @@ public sealed partial class LabService
             deadline.CancelAfter(TimeSpan.FromSeconds(maximumDurationSeconds));
             using var measurementPermit = await activityScheduler.EnterMeasurementAsync(deadline.Token);
 
-            if (build is not null) AuthorizeBuildDisasmGrant(grant, build);
-            else verifiedScratchDll = AuthorizeScratchExecutable(grant, verifiedScratchDll!);
-            Catalog.UseGrant(grant);
+            if (build is null) verifiedDll = ValidateManagedExecutable(verifiedDll!);
 
             string? stagedDir = null;
             string workDir = Path.Combine(Catalog.Root, "incoming", op.Id, "jit-work");
@@ -264,7 +259,7 @@ public sealed partial class LabService
                 }
                 else
                 {
-                    entryDllPath = verifiedScratchDll!;
+                    entryDllPath = verifiedDll!;
                     workingDir = Path.GetDirectoryName(entryDllPath)!;
                 }
 
@@ -333,10 +328,8 @@ public sealed partial class LabService
                     if (!scenario.Variants.Contains(variant))
                         throw new LabException("invalid_plan", "Target scenario does not register the requested variant.");
 
-                    var childGrant = new Grant(grant.Id + "-disasm", Catalog.Root, ready.Id, ready.StartTimeUtcTicks,
-                        Permission.ExecuteRegisteredScenario, grant.ExpiresAt, 1);
                     var runReq = new RunRequest(op.Id, Wire.Id("disasm-run"), op.Id + "-block-0", scenario.Id, variant,
-                        operations, warmupBatches, true, !scenario.IsAsync, 0, ready, childGrant,
+                        operations, warmupBatches, true, !scenario.IsAsync, 0, ready,
                         DateTimeOffset.UtcNow.AddSeconds(maximumDurationSeconds));
 
                     var measurement = await ExecuteMeasuredAsync(runReq, deadline.Token, measurementPermit);
@@ -461,46 +454,20 @@ public sealed partial class LabService
         }
     }
 
-    private void AuthorizeBuildDisasmGrant(Grant grant, NormalBuild build)
+    private static string ValidateManagedExecutable(string executablePath)
     {
-        if (grant.Workspace != Catalog.Root || grant.Permission != Permission.LaunchRegisteredBuild ||
-            grant.ExpiresAt <= DateTimeOffset.UtcNow || grant.MaximumOperations <= 0)
-            throw new LabException("permission_denied", "Build launch grant is expired, exhausted, or invalid.");
-
-        if (grant.TargetId == build.Id && grant.ContentHash == build.ContentHash) return;
-
-        if (grant.TargetId.StartsWith("confirm-plan-", StringComparison.Ordinal))
-        {
-            var plan = Record<ConfirmationPlan>(grant.TargetId, "confirmation_plan");
-            if (grant.ContentHash == plan.ContentHash && (plan.BaselineBuildId == build.Id || plan.CandidateBuildId == build.Id))
-                return;
-        }
-        throw new LabException("permission_denied", "Grant does not authorize launching this registered build.");
-    }
-
-    private string AuthorizeScratchExecutable(Grant grant, string executablePath)
-    {
-        if (!IsScratchGrant(grant) || grant.Workspace != Catalog.Root ||
-            grant.Permission != Permission.ExecuteRegisteredScenario ||
-            grant.ExpiresAt <= DateTimeOffset.UtcNow || grant.MaximumOperations <= 0 ||
-            string.IsNullOrEmpty(grant.ContentHash))
-        {
-            throw new LabException("permission_denied", "Execution on an executable_path requires an active scratch-directory execute grant.");
-        }
-        string scratchPrefix = NormalizeScratchPrefix(grant.ContentHash);
-        if (!IsPathStrictlyUnderScratch(executablePath, scratchPrefix) ||
+        if (string.IsNullOrWhiteSpace(executablePath) || !Path.IsPathFullyQualified(executablePath) ||
             !executablePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
             !File.Exists(executablePath))
         {
-            throw new LabException("permission_denied", "executable_path must be an existing .dll strictly inside the granted scratch directory.");
+            throw new LabException("invalid_path", "executable_path must be an existing fully qualified .dll file.");
         }
         string full = Path.GetFullPath(executablePath);
         string config = Path.ChangeExtension(full, ".runtimeconfig.json");
         string deps = Path.ChangeExtension(full, ".deps.json");
-        if (!File.Exists(config) || !File.Exists(deps) ||
-            !IsPathStrictlyUnderScratch(config, scratchPrefix) || !IsPathStrictlyUnderScratch(deps, scratchPrefix))
+        if (!File.Exists(config) || !File.Exists(deps))
         {
-            throw new LabException("invalid_build", "Scratch executable requires adjacent .runtimeconfig.json and .deps.json files.");
+            throw new LabException("invalid_build", "Managed executable requires adjacent .runtimeconfig.json and .deps.json files.");
         }
         return full;
     }

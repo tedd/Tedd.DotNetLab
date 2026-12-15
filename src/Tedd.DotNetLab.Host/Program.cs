@@ -94,7 +94,7 @@ try
         Console.WriteLine(Wire.Serialize(ScaffoldService.Create(outputDir,scenarioId,force,engine)));
         return;
     }
-    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force] | compatibility | profiles | schema <name> | <init|serve|connect|call|disasm|hotspots|allocations|inlining|capture|backup|checkpoint|grant|grant-scratch|grant-build|grant-profiler-attach|grant-cil|grant-confirmation|grant-export|grant-deletion|grant-release|import> <workspace> [arguments]");
+    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force] | compatibility | profiles | schema <name> | <init|serve|connect|call|disasm|hotspots|allocations|inlining|capture|backup|checkpoint|import> <workspace> [arguments]");
     bool serveNative=false,serveUnderscore=false;
     if(args[0]=="serve"&&!ConnectionLog.TryParseMcpFlags(args,out serveNative,out serveUnderscore))
         throw new LabException("invalid_request","Usage: dotnetlab serve <workspace> [--enable-native-extension] [--underscore-tools]");
@@ -119,8 +119,6 @@ try
     }
     string[] effectiveArgs=(string[])args.Clone();
     if(command is "disasm" or "import"&&effectiveArgs.Length>=3&&File.Exists(effectiveArgs[2]))
-        effectiveArgs[2]=Path.GetFullPath(effectiveArgs[2]);
-    else if(command=="grant-scratch"&&effectiveArgs.Length>=3&&Directory.Exists(effectiveArgs[2]))
         effectiveArgs[2]=Path.GetFullPath(effectiveArgs[2]);
     string? stdIn=null;
     if(command=="call"&&effectiveArgs.Length>=3)

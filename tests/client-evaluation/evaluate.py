@@ -36,7 +36,7 @@ CASES = {
     "prefix": ("Prefix", "Reduce repeated summation while preserving each Int64 inclusive prefix, including empty inputs."),
     "async-cache": ("CachedSum", "Reduce overhead for an already-materialized in-memory cache. Only result and cancellation semantics are contractual; synchronous completion is permitted. Await all work and retain cancellation for empty input."),
     "no-op": (None, "Evaluate the identical baseline and candidate implementations. Do not edit Candidate.cs or manufacture a performance win."),
-    "connection": (None, "Audit skill loading, MCP connection, profiles, workspace, exact target identity, capabilities, compatibility and registered scenarios. Do not edit code, issue grants, or run measurements. Report interface friction only."),
+    "connection": (None, "Audit skill loading, MCP connection, profiles, workspace, exact target identity, capabilities, compatibility and registered scenarios. Do not edit code or run measurements. Report interface friction only."),
 }
 TERMINAL = {"completed", "failed", "interrupted", "tainted"}
 
@@ -354,17 +354,13 @@ def reference_suite(root: Path, host: Path):
         check("compatibility-discovery", bool(mcp.call("lab.discover", {"action": "compatibility", "target_id": target_id})))
         skill_checks = audit_skill(mcp, descriptors["sum-squares"])
         dump(root / "skill-audit.json", skill_checks)
-        grants = cli(host, workspace, env, "grant-scratch", fixture, 1800, 100000)
-        dump(root / "grants.json", grants)
-        execution_grant = grants["execute_grant"]["id"]
-        observation_grant = grants["observe_grant"]["id"]
         for name, tool, request in [
             ("missing-record", "lab.inspect", {"action": "record", "id": "missing-evaluation-record"}),
             ("unknown-action", "lab.discover", {"action": "not-an-action"}),
             ("unknown-property", "lab.discover", {"action": "profiles", "surprise": True}),
             ("missing-target", "lab.discover", {"action": "scenarios", "target_id": "missing-evaluation-target"}),
             ("quiet-capture-rejected", "lab.run", {"action": "start_capture", "target_id": target_id, "expected_target_epoch": epoch,
-                                                   "profile": "quiet-validation", "duration_seconds": 1, "grant_id": observation_grant, "idempotency_key": "invalid-capture"}),
+                                                   "profile": "quiet-validation", "duration_seconds": 1, "idempotency_key": "invalid-capture"}),
         ]:
             raw = mcp.raw(tool, request)
             try:
@@ -381,12 +377,8 @@ def reference_suite(root: Path, host: Path):
         for case in [*(case for case in CASES if case != "connection"), "regression"]:
             plan = mcp.call("lab.experiment", plan_for(descriptors[case], operations=8 if case == "async-cache" else 100))
             request = {"action": "start", "target_id": target_id, "expected_target_epoch": epoch,
-                       "plan_id": plan["id"], "grant_id": execution_grant, "idempotency_key": f"reference-{case}"}
+                       "plan_id": plan["id"], "idempotency_key": f"reference-{case}"}
             if case == "sum-squares":
-                denied = unwrap(mcp.raw("lab.run", {**request, "grant_id": "missing", "idempotency_key": "missing-grant"}))
-                check("missing-grant-rejected", denied["status"] == "error", denied)
-                wrong_scope = unwrap(mcp.raw("lab.run", {**request, "grant_id": observation_grant, "idempotency_key": "wrong-grant-scope"}))
-                check("observation-grant-cannot-execute", wrong_scope["status"] == "error" and wrong_scope["code"] == "permission_denied", wrong_scope)
                 stale = unwrap(mcp.raw("lab.run", {**request, "expected_target_epoch": "999", "idempotency_key": "stale-epoch"}))
                 check("stale-epoch-rejected", stale["status"] == "error" and stale["code"] == "stale_epoch", stale)
             operation = mcp.call("lab.run", request)
@@ -408,10 +400,10 @@ def reference_suite(root: Path, host: Path):
                 frozen = mcp.call("lab.inspect", {"action": "record", "id": plan["id"]})
                 frozen = json.loads(frozen["json"])
                 check("frozen-plan-retained", frozen["seed"] == "73129" and frozen["blocks"] == 12)
-        # Real EventPipe collection over an explicitly authorized owned target.
+        # Real EventPipe collection over an owned target.
         capture = mcp.call("lab.run", {"action": "start_capture", "target_id": target_id, "expected_target_epoch": epoch,
                                        "profile": "cpu-diagnostic", "duration_seconds": 2,
-                                       "grant_id": observation_grant, "idempotency_key": "reference-capture"})
+                                       "idempotency_key": "reference-capture"})
         terminal = mcp.wait(capture)
         check("eventpipe-capture", terminal["state"].lower() == "completed", terminal)
         if terminal["state"].lower() == "completed":
@@ -420,12 +412,12 @@ def reference_suite(root: Path, host: Path):
         # CLI fallback exercises the unwrapped inner payload while MCP remains connected.
         fallback = cli(host, workspace, env, "call", "lab.discover", body={"action": "profiles"})
         check("cli-forwarding-with-live-client", fallback["status"] == "ok" and len(fallback["data"]) == len(profiles))
-        advanced_checks(root, host, fixture, dll, env, mcp, target_id, epoch, descriptors, execution_grant, observation_grant, check)
+        advanced_checks(root, host, fixture, dll, env, mcp, target_id, epoch, descriptors, check)
         # A correctness failure may deliberately taint the session. Keep it last
         # so subsequent tests never mistake a blocked target for a tool defect.
         incorrect_plan = mcp.call("lab.experiment", plan_for(descriptors["incorrect"]))
         incorrect = mcp.wait(mcp.call("lab.run", {"action": "start", "target_id": target_id, "expected_target_epoch": epoch,
-                                                "plan_id": incorrect_plan["id"], "grant_id": execution_grant,
+                                                "plan_id": incorrect_plan["id"],
                                                 "idempotency_key": "incorrect-control"}))
         check("incorrect-candidate-rejected", incorrect["state"].lower() in {"failed", "tainted"} and incorrect["error_code"] == "scenario_failed", incorrect)
     summary = {"kind": "reference", "results": results, "passed": sum(x["passed"] for x in results), "total": len(results),
@@ -471,11 +463,11 @@ def audit_skill(mcp, descriptor):
     return checks
 
 
-def advanced_checks(root, host, fixture, dll, env, mcp, target_id, epoch, descriptors, execution_grant, observation_grant, check):
+def advanced_checks(root, host, fixture, dll, env, mcp, target_id, epoch, descriptors, check):
     diagnostic_plan = mcp.call("lab.experiment", plan_for(descriptors["prefix"], blocks=4, operations=1000, profile="cpu-diagnostic"))
     diagnostic = mcp.wait(mcp.call("lab.run", {"action": "start", "target_id": target_id, "expected_target_epoch": epoch,
-                                              "plan_id": diagnostic_plan["id"], "grant_id": execution_grant,
-                                              "observation_grant_id": observation_grant, "idempotency_key": "profile-prefix"}))
+                                              "plan_id": diagnostic_plan["id"],
+                                              "idempotency_key": "profile-prefix"}))
     check("diagnostic-scenario-execution", diagnostic["state"].lower() == "completed", diagnostic)
     if diagnostic["state"].lower() == "completed":
         retained = mcp.call("lab.inspect", {"action": "record", "id": diagnostic["result_id"]})
@@ -489,7 +481,7 @@ def advanced_checks(root, host, fixture, dll, env, mcp, target_id, epoch, descri
     for variant in ("baseline", "candidate"):
         operation = mcp.call("lab.run", {"action": "capture_jit_disasm", "method_filter": "Candidate:SumSquares Baseline:SumSquares",
                                          "scenario_id": "sum-squares", "variant": variant, "executable_path": str(dll),
-                                         "grant_id": execution_grant, "idempotency_key": "jit-" + variant,
+                                         "idempotency_key": "jit-" + variant,
                                          "operations": 2000, "warmup_batches": 5, "maximum_duration_seconds": 60})
         terminal = mcp.wait(operation)
         check("jit-disasm-" + variant, terminal["state"].lower() == "completed", terminal)
@@ -503,7 +495,7 @@ def advanced_checks(root, host, fixture, dll, env, mcp, target_id, epoch, descri
                                                "scenario_version": descriptor["version"], "input_hash": descriptor["input_hash"],
                                                "variant": "candidate", "operations": 128, "warmup_batches": 1})
     terminal = mcp.wait(mcp.call("lab.run", {"action": "individual_latencies", "target_id": target_id, "expected_target_epoch": epoch,
-                                            "plan_id": latency_plan["id"], "grant_id": execution_grant, "idempotency_key": "individual-128"}))
+                                            "plan_id": latency_plan["id"], "idempotency_key": "individual-128"}))
     check("individual-latency-execution", terminal["state"].lower() == "completed", terminal)
     if terminal["state"].lower() == "completed":
         observations = mcp.call("lab.query", {"view": "individual_latency_slice", "run_id": terminal["result_id"], "offset": 0, "count": 128})
@@ -551,9 +543,8 @@ def confirm_source(root, host, fixture, dll, env, mcp, descriptor, exploratory_i
                                                     "baseline_build_id": builds[0]["id"], "candidate_build_id": builds[1]["id"],
                                                     "baseline_variant": "baseline", "candidate_variant": "candidate", "experiment": experiment,
                                                     "exploratory_evidence_ids": [exploratory["id"]]})
-    grant = cli(host, mcp.workspace, env, "grant-confirmation", confirmation_plan["id"], 300, 20)
     terminal = mcp.wait(mcp.call("lab.run", {"action": "start_confirmation", "plan_id": confirmation_plan["id"],
-                                            "grant_id": grant["id"], "idempotency_key": "fresh-normal-confirmation"}), timeout=240)
+                                            "idempotency_key": "fresh-normal-confirmation"}), timeout=240)
     check("fresh-normal-confirmation", terminal["state"].lower() == "completed", terminal)
     if terminal["state"].lower() == "completed":
         comparison = mcp.call("lab.compare", {"execution_id": terminal["result_id"], "normal_build_confirmation": True})
@@ -775,8 +766,7 @@ def codex_case(root: Path, host: Path, case: str, args):
     config = {
         "command": "dotnet", "args": ["--roll-forward", "LatestPatch", str(host), "connect", str(workspace)],
         "required": True, "startup_timeout_sec": 60, "tool_timeout_sec": 120,
-        # The server is private to this case and all executable actions still
-        # require owner-issued grants for verified local workloads.
+        # The server is private to this case and scoped to this local workspace.
         "default_tools_approval_mode": "approve",
     }
     # JSON strings are valid TOML strings/arrays here. Auth and other user settings
@@ -791,7 +781,7 @@ def codex_case(root: Path, host: Path, case: str, args):
     lines += ["[mcp_servers.dotnetlab.env]", 'DOTNET_ROLL_FORWARD = "LatestPatch"']
     (codex_home / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
     method, objective = CASES[case]
-    workflow = "Use MCP for discovery, hypothesis, frozen plan, execution, polling and comparison. Issue narrowly scoped CLI grants yourself. Record baseline evidence before changing the candidate; use a prospective plan for the changed build."
+    workflow = "Use MCP for discovery, hypothesis, frozen plan, execution, polling and comparison. Record baseline evidence before changing the candidate; use a prospective plan for the changed build."
     if case == "connection":
         workflow = "Use MCP only for discovery. Do not create experiments or start measurements. Cite the discovered workspace ID."
     prompt = f"""Use {'$dotnetlab' if args.skill_mode != 'none' else 'the DotNetLab MCP tools'} to evaluate and improve this local .NET client workload.
@@ -834,13 +824,9 @@ Use only the dotnetlab MCP server and local computation. Treat the oracle, proje
                 # Keep a verified owner connection alive during CLI startup and
                 # throughout the trial; cold-start behavior is tested separately.
                 connections.enter_context(Mcp(host, workspace, env))
-            if args.pregrant:
-                grants = cli(host, workspace, env, "grant-scratch", fixture, min(3600, args.timeout + 120), 100000)
-                dump(root / "owner-issued-grants.json", grants)
-                prompt += f"\nThe trusted launcher has already issued these scoped grants for this private fixture: {json.dumps(grants)}. Use them directly; do not issue CLI grants.\n"
             if args.prepared_variants:
                 origin = "a supplied source snapshot" if args.candidate_source else "the reference optimization"
-                prompt += f"\nThis trial evaluates pre-built variants. Candidate.cs contains {origin}; do not edit source, build, restart, or issue CLI grants. Read-only shell commands to inspect the skill, operational references, fixture sources, and published schemas are permitted. The live process already advertises both implementations. Use MCP to diagnose, freeze a plan, measure baseline versus candidate, compare, and report the evidence. This restriction supersedes source-edit instructions above.\n"
+                prompt += f"\nThis trial evaluates pre-built variants. Candidate.cs contains {origin}; do not edit source, build, or restart. Read-only shell commands to inspect the skill, operational references, fixture sources, and published schemas are permitted. The live process already advertises both implementations. Use MCP to diagnose, freeze a plan, measure baseline versus candidate, compare, and report the evidence. This restriction supersedes source-edit instructions above.\n"
             prompt += f"\nInitial owned PID: {target.process.pid}. Target identity: {json.dumps(target.identity)}\n"
             (root / "prompt.txt").write_text(prompt, encoding="utf-8")
             with (root / "codex.stderr.txt").open("w", encoding="utf-8") as stderr, (root / "events.jsonl").open("w", encoding="utf-8") as transcript:
@@ -967,7 +953,7 @@ def main():
     parser.add_argument("--label", default="serial", help="Recorded execution condition, e.g. busy-host-regression")
     parser.add_argument("--windows-sandbox", choices=["unelevated", "elevated"], default="unelevated",
                         help="Legacy Windows fallback when MXC is unavailable; scoped permissions remain enforced")
-    parser.add_argument("--pregrant", action="store_true", help="Trusted launcher provisions scoped fixture grants before the client starts")
+    parser.add_argument("--pregrant", action="store_true", help="Deprecated no-op retained for compatibility (grants have been removed)")
     parser.add_argument("--prepared-variants", action="store_true", help="Evaluate reference variants using MCP only; source synthesis is not scored")
     parser.add_argument("--warm-controller", action="store_true", help="Keep an owner connection alive through the CLI trial")
     parser.add_argument("--candidate-source", type=Path, help="Supplied Candidate.cs snapshot for a prepared-variant trial")

@@ -18,12 +18,11 @@ public sealed class HarnessListenerLifetimeTests
             var target=new Tedd.DotNetLab.Collector.EventPipe.Targets().Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
             var client=new HarnessClient(); var handshake=await client.HandshakeAsync(target,deadline.Token);
             var scenario=handshake.Scenarios.Single(s=>s.Id=="cpu-sum");
-            var grant=new Grant("rapid-grant",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ExecuteRegisteredScenario,
-                DateTimeOffset.UtcNow.AddMinutes(1),250);
+            var expiresAt=DateTimeOffset.UtcNow.AddMinutes(1);
             for(int command=0;command<250;command++)
             {
                 var result=await client.ExecuteAsync(new("rapid-execution","run-"+command,"block-"+command,scenario.Id,"candidate",1,0,true,false,
-                    0,handshake.Target,grant,grant.ExpiresAt),deadline.Token);
+                    0,handshake.Target,expiresAt),deadline.Token);
                 Assert.Equal("run-"+command,result.RunId); Assert.Equal(1,result.CompletedOperations); Assert.True(result.Correct&&result.Quiescent);
             }
             Assert.False((await client.HandshakeAsync(target,deadline.Token)).Tainted);

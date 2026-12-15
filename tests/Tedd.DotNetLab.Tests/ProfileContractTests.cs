@@ -67,7 +67,7 @@ public sealed class ProfileContractTests
         var quiet=Profiles.Resolve("quiet-validation"); Assert.Empty(quiet.Providers); Assert.Equal(new[] {"harness"},quiet.DataClasses);
         var targeted=Profiles.Resolve("targeted-probes"); Assert.Empty(targeted.Providers); Assert.Contains("selected_probes",targeted.DataClasses);
         Assert.Equal("requires_verified_probe_plan",profiles["targeted-probes"].GetProperty("capability").GetString());
-        Assert.Empty(service.Catalog.List("grant").Rows); Assert.Empty(service.Catalog.List("operation").Rows);
+        Assert.Empty(service.Catalog.List("operation").Rows);
     }
 
     [Fact,Case("UT-CAP-009","FR-015,FR-017","M1","Integration")]
@@ -84,8 +84,7 @@ public sealed class ProfileContractTests
                 42,"quiet-validation",false,"descriptive fixture",false,30,new()));
             Assert.Equal("quiet-validation",plan.Profile); Assert.Empty(Profiles.Resolve(plan.Profile).Providers);
             Assert.True(handshake.Runtime!.NativeProfilerPresent); Assert.Equal("1",handshake.Runtime.ProfilingEnabled);
-            var grant=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,60,2);
-            var completed=await ServiceTests.Wait(service,(await service.StartExecutionAsync(target.Id,0,plan.Id,grant.Id,"quiet-loaded-profiler",CancellationToken.None)).Id);
+            var completed=await ServiceTests.Wait(service,(await service.StartExecutionAsync(target.Id,0,plan.Id,"quiet-loaded-profiler",CancellationToken.None)).Id);
             Assert.Equal(OperationState.Completed,completed.State);
             foreach(string runId in service.Catalog.Get<ExecutionRecord>(completed.ResultId!).RunIds)
             {

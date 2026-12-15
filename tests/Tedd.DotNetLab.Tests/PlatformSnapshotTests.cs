@@ -24,13 +24,12 @@ public sealed class PlatformSnapshotTests
             string dll=Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll");
             string hash=Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(dll)));
             var method=Assert.Single(PeInspector.Methods(dll,hash,"NativeFixture.Value").Rows);
-            var grant=new Grant("stress-read",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,DateTimeOffset.UtcNow.AddMinutes(1),25);
             for(int acquisition=0;acquisition<25;acquisition++)
             {
                 try
                 {
                     var response=(await client.SendAsync(target,new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,process_id=target.ProcessId,
-                        start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,grant,
+                        start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,
                         selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=hash,signature=method.SignatureHex } },deadline.Token)).Deserialize<NativeSnapshotReply>(Wire.Json)!;
                     Assert.NotEmpty(response.Snapshots);
                     foreach(var snapshot in response.Snapshots) { NativeDecoder.Validate(snapshot); Assert.NotEmpty(NativeDecoder.Decode(snapshot).Instructions); }
@@ -52,13 +51,12 @@ public sealed class PlatformSnapshotTests
             var target=new Targets().Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity; var client=new ProfilerClient();
             string dll=Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll");
             string hash=Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(dll)));
-            var grant=new Grant("subset",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,DateTimeOffset.UtcNow.AddMinutes(1),4);
             foreach(var selected in new[]{("NativeFixture.Generic","capability_unsupported"),("NativeFixture.NeverInvoked","not_jitted")})
             {
                 var method=Assert.Single(PeInspector.Methods(dll,hash,selected.Item1).Rows);
                 Assert.Equal(selected.Item2,(await Assert.ThrowsAsync<LabException>(()=>client.SendAsync(target,new {
                     schema_version=Wire.Version,action="snapshot",target_id=target.Id,process_id=target.ProcessId,start_time_utc_ticks=target.StartTimeUtcTicks,
-                    expected_target_epoch=0L,grant,selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=hash,signature=method.SignatureHex }
+                    expected_target_epoch=0L,selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=hash,signature=method.SignatureHex }
                 },CancellationToken.None))).Code);
             }
             Assert.False((await client.HandshakeAsync(target,CancellationToken.None)).ExecutionActive);
@@ -77,8 +75,7 @@ public sealed class PlatformSnapshotTests
                 await service.ProfilerAsync(target.Id,CancellationToken.None);
                 var build=await service.ImportAsync(Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll"),"application/vnd.microsoft.portable-executable");
                 var method=Assert.Single((await service.MethodsAsync(build.Id,"NativeFixture.Value",100,null)).Rows);
-                var grant=service.IssueGrant(target.Id,Permission.InspectLiveCode,60,3);
-                var reply=await new LabTools(service).Inspect(new InspectNative(target.Id,method.Id,"0",grant.Id)); Assert.Equal("ok",reply.Status);
+                var reply=await new LabTools(service).Inspect(new InspectNative(target.Id,method.Id,"0")); Assert.Equal("ok",reply.Status);
                 var operation=reply.Data!.Value.Deserialize<Operation>(Wire.Json)!; var complete=await ServiceTests.Wait(service,operation.Id);
                 Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete)); inspectionId=complete.ResultId!;
             }
@@ -104,8 +101,7 @@ public sealed class PlatformSnapshotTests
         {
             var target=new Targets().Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
             var harness=new HarnessClient(); var handshake=await harness.HandshakeAsync(target,deadline.Token); var native=new ProfilerClient();
-            var grant=new Grant("execution",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddMinutes(1),1);
-            var run=new Tedd.DotNetLab.Contracts.RunRequest("execution","run","block","cpu-sum","baseline",1000000,0,true,false,0,handshake.Target,grant,grant.ExpiresAt);
+            var run=new Tedd.DotNetLab.Contracts.RunRequest("execution","run","block","cpu-sum","baseline",1000000,0,true,false,0,handshake.Target,DateTimeOffset.UtcNow.AddMinutes(1));
             var running=harness.ExecuteAsync(run,deadline.Token);
             while(!(await native.HandshakeAsync(target,deadline.Token)).ExecutionActive&&!running.IsCompleted) await Task.Delay(5,deadline.Token);
             Assert.False(running.IsCompleted);
@@ -126,16 +122,11 @@ public sealed class PlatformSnapshotTests
             string dll=Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll");
             string hash=Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(dll)));
             var method=Assert.Single(PeInspector.Methods(dll,hash,"NativeFixture.Value").Rows);
-            var grant=new Grant("platform-inspection",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,DateTimeOffset.UtcNow.AddMinutes(1),4);
             var client=new ProfilerClient();
-            object Request(Grant authority,string? token=null)=>new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,
-                process_id=target.ProcessId,start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,grant=authority,
+            object Request(string? token=null)=>new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,
+                process_id=target.ProcessId,start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,
                 selector=new { module_mvid=method.ModuleMvid,method_token=token??method.Token,module_hash=hash,signature=method.SignatureHex } };
-            Assert.Equal("permission_denied",(await Assert.ThrowsAsync<LabException>(()=>client.SendAsync(target,
-                Request(grant with { Workspace=workspace.Root+"-other" }),timeout.Token))).Code);
-            Assert.Equal("permission_denied",(await Assert.ThrowsAsync<LabException>(()=>client.SendAsync(target,
-                Request(grant with { ExpiresAt=DateTimeOffset.UtcNow.AddMinutes(-1) }),timeout.Token))).Code);
-            var reply=(await client.SendAsync(target,Request(grant),timeout.Token)).Deserialize<NativeSnapshotReply>(Wire.Json)!;
+            var reply=(await client.SendAsync(target,Request(),timeout.Token)).Deserialize<NativeSnapshotReply>(Wire.Json)!;
             Assert.False(reply.CodeRewrittenForInspection); Assert.False(reply.Perturbation.RuntimeSuspended);
             Assert.True(reply.Perturbation.WorkerRegisteredWithRuntime); Assert.NotEmpty(reply.Snapshots);
             Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(reply.OriginalBody)),reply.OriginalBodyHash);

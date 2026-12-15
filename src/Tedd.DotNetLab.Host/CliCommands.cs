@@ -61,7 +61,6 @@ internal static class CliCommands
           allocations <workspace> <pid-or-capture-or-analysis-id> [options]
           inlining <workspace> <pid-or-capture-or-analysis-id> [options]
           capture <workspace> <pid> <profile> <seconds>
-          grant / grant-scratch / renew-grant / grant-build / grant-profiler-attach / ...
 
         Run 'dotnetlab <command> --help' for command-specific options.
         """;
@@ -80,10 +79,6 @@ internal static class CliCommands
             "Usage: dotnetlab call <workspace> <tool> [--request <json>|--request-file <path>] [--wait]",
         "scaffold" =>
             "Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force]",
-        "grant-scratch" =>
-            "Usage: dotnetlab grant-scratch <workspace> <scratch-dir> [observe|execute_registered_scenario] <seconds> <maximum-operations>",
-        "renew-grant" =>
-            "Usage: dotnetlab renew-grant <workspace> <grant-id> <seconds> [additional-operations]",
         "capture" =>
             "Usage: dotnetlab capture <workspace> <pid> <profile> <seconds>",
         _ => GeneralHelp()
@@ -141,100 +136,9 @@ internal static class CliCommands
             stdout.AppendLine(Wire.Serialize(response));
             return (exitCode, stdout.ToString());
         }
-        if (command == "grant" && args.Length == 6)
-        {
-            int pid = int.Parse(args[2], CultureInfo.InvariantCulture);
-            var identity = service.Discover().SingleOrDefault(t => t.Identity.ProcessId == pid)?.Identity
-                ?? throw new LabException("target_gone", "Diagnostic target is not accessible.");
-            var permission = args[3] switch
-            {
-                "observe" => Permission.Observe,
-                "execute_registered_scenario" => Permission.ExecuteRegisteredScenario,
-                "inspect_live_code" => Permission.InspectLiveCode,
-                _ => throw new LabException("invalid_request", "Unsupported permission class.")
-            };
-            if (permission == Permission.InspectLiveCode) await service.ProfilerAsync(identity.Id, CancellationToken.None);
-            var grant = service.IssueGrant(identity.Id, permission, int.Parse(args[4], CultureInfo.InvariantCulture), int.Parse(args[5], CultureInfo.InvariantCulture));
-            stdout.AppendLine(Wire.Serialize(grant));
-            return (0, stdout.ToString());
-        }
-        if (command == "grant-scratch" && args.Length is 5 or 6)
-        {
-            string scratchDir = args[2];
-            if (args.Length == 5)
-            {
-                int seconds = int.Parse(args[3], CultureInfo.InvariantCulture);
-                int maxOps = int.Parse(args[4], CultureInfo.InvariantCulture);
-                stdout.AppendLine(Wire.Serialize(service.IssueScratchGrantPair(scratchDir, seconds, maxOps)));
-                return (0, stdout.ToString());
-            }
-            var permission = args[3] switch
-            {
-                "observe" => Permission.Observe,
-                "execute_registered_scenario" => Permission.ExecuteRegisteredScenario,
-                _ => throw new LabException("invalid_request", "Scratch grant permission must be observe or execute_registered_scenario.")
-            };
-            stdout.AppendLine(Wire.Serialize(service.IssueScratchGrant(scratchDir, permission,
-                int.Parse(args[4], CultureInfo.InvariantCulture), int.Parse(args[5], CultureInfo.InvariantCulture))));
-            return (0, stdout.ToString());
-        }
-        if (command == "grant-build" && args.Length == 5)
-        {
-            stdout.AppendLine(Wire.Serialize(service.IssueBuildGrant(args[2],
-                int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture))));
-            return (0, stdout.ToString());
-        }
-        if (command == "renew-grant" && args.Length is 4 or 5)
-        {
-            int? additionalOps = args.Length == 5 ? int.Parse(args[4], CultureInfo.InvariantCulture) : null;
-            stdout.AppendLine(Wire.Serialize(service.RenewGrant(args[2],
-                int.Parse(args[3], CultureInfo.InvariantCulture), additionalOps)));
-            return (0, stdout.ToString());
-        }
         if (command == "import" && args.Length == 4)
         {
             stdout.AppendLine(Wire.Serialize(await service.ImportAsync(args[2], args[3])));
-            return (0, stdout.ToString());
-        }
-        if (command == "grant-cil" && args.Length == 5)
-        {
-            var candidate = service.Catalog.Get<CilCandidateRecord>(args[2]);
-            service.Discover();
-            await service.ProfilerAsync(candidate.SourceTarget.Id, CancellationToken.None);
-            stdout.AppendLine(Wire.Serialize(service.IssueMutationGrant(candidate.SourceTarget.Id, candidate.Id,
-                int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture))));
-            return (0, stdout.ToString());
-        }
-        if (command == "grant-profiler-attach" && args.Length == 5)
-        {
-            stdout.AppendLine(Wire.Serialize(service.IssueProfilerAttachmentGrant(args[2],
-                int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture))));
-            return (0, stdout.ToString());
-        }
-        if (command == "grant-confirmation" && args.Length == 5)
-        {
-            stdout.AppendLine(Wire.Serialize(service.IssueConfirmationGrant(args[2],
-                int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture))));
-            return (0, stdout.ToString());
-        }
-        if (command == "grant-export" && args.Length is 5 or 6)
-        {
-            if (args.Length == 6 && args[5] != "--include-raw-traces")
-                throw new LabException("invalid_request", "Unknown export consent option.");
-            stdout.AppendLine(Wire.Serialize(service.IssueExportGrant(args[2],
-                int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture), args.Length == 6)));
-            return (0, stdout.ToString());
-        }
-        if (command == "grant-deletion" && args.Length == 5)
-        {
-            stdout.AppendLine(Wire.Serialize(service.IssueDeletionGrant(args[2],
-                int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture))));
-            return (0, stdout.ToString());
-        }
-        if (command == "grant-release" && args.Length == 5)
-        {
-            stdout.AppendLine(Wire.Serialize(service.IssueReferenceReleaseGrant(args[2],
-                int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture))));
             return (0, stdout.ToString());
         }
         if (command == "capture" && args.Length == 5)
@@ -242,8 +146,7 @@ internal static class CliCommands
             int pid = int.Parse(args[2], CultureInfo.InvariantCulture), seconds = int.Parse(args[4], CultureInfo.InvariantCulture);
             var target = service.Discover().SingleOrDefault(t => t.Identity.ProcessId == pid)?.Identity
                 ?? throw new LabException("target_gone", "Diagnostic target is not accessible.");
-            var grant = service.IssueGrant(target.Id, Permission.Observe, Math.Min(3600, seconds + 60), 1);
-            var operation = service.StartCapture(target.Id, target.Epoch, args[3], seconds, grant.Id, Wire.Id("cli"));
+            var operation = service.StartCapture(target.Id, target.Epoch, args[3], seconds, Wire.Id("cli"));
             stdout.AppendLine(Wire.Serialize(operation));
             while (!Lifecycle.Terminal((operation = service.Status(operation.Id)).State)) await Task.Delay(100);
             stdout.AppendLine(Wire.Serialize(operation));
@@ -268,7 +171,7 @@ internal static class CliCommands
         }
 
         throw new LabException("invalid_request",
-            "Usage: dotnetlab compatibility | profiles | scaffold <output-dir> [--scenario <id>] [--force] | init <workspace> | connect <workspace> | serve <workspace> | call <workspace> <tool> [--request <json>|--request-file <path>] [--wait] | disasm <workspace> <dll-or-build-id> <method-filter> [options] | hotspots <workspace> <pid-or-capture-id> [options] | allocations <workspace> <pid-or-capture-or-analysis-id> [options] | inlining <workspace> <pid-or-capture-or-analysis-id> [options] | grant <workspace> <pid> <permission> <seconds> <maximum-operations> | grant-scratch <workspace> <scratch-dir> [permission] <seconds> <maximum-operations> | grant-build <workspace> <build-id> <seconds> <maximum-operations> | grant-profiler-attach <workspace> <plan-id> <seconds> 1 | capture <workspace> <pid> <profile> <seconds>");
+            "Usage: dotnetlab compatibility | profiles | scaffold <output-dir> [--scenario <id>] [--force] | init <workspace> | connect <workspace> | serve <workspace> | call <workspace> <tool> [--request <json>|--request-file <path>] [--wait] | disasm <workspace> <dll-or-build-id> <method-filter> [options] | hotspots <workspace> <pid-or-capture-id> [options] | allocations <workspace> <pid-or-capture-or-analysis-id> [options] | inlining <workspace> <pid-or-capture-or-analysis-id> [options] | capture <workspace> <pid> <profile> <seconds>");
     }
 
     internal static async Task<string?> ReadCallBodyAsync(string[] args)
@@ -385,23 +288,13 @@ internal static class CliCommands
 
         string? buildId = null;
         string? executablePath = null;
-        Grant grant;
-        int grantSeconds = Math.Clamp(maxDuration + 60, 60, 3600);
-        string candidatePath = Path.IsPathFullyQualified(targetOrBuild) ? Path.GetFullPath(targetOrBuild) : Path.GetFullPath(targetOrBuild);
+        string candidatePath = Path.GetFullPath(targetOrBuild);
         if (File.Exists(candidatePath))
-        {
             executablePath = candidatePath;
-            string scratchDir = Path.GetDirectoryName(candidatePath)
-                ?? throw new LabException("invalid_path", "Executable path must reside inside a local directory.");
-            grant = service.IssueScratchGrant(scratchDir, Permission.ExecuteRegisteredScenario, grantSeconds, 1);
-        }
         else
-        {
             buildId = targetOrBuild;
-            grant = service.IssueBuildGrant(buildId, grantSeconds, 1);
-        }
 
-        var op = service.StartJitDisasm(methodFilter, scenarioId, variant, grant.Id, Wire.Id("cli-disasm"),
+        var op = service.StartJitDisasm(methodFilter, scenarioId, variant, Wire.Id("cli-disasm"),
             buildId: buildId, executablePath: executablePath, operations: operations, warmupBatches: warmupBatches,
             tieredPgo: tieredPgo, maximumDurationSeconds: maxDuration);
         op = await WaitOperationAsync(service, op);
@@ -463,8 +356,7 @@ internal static class CliCommands
         {
             var target = service.Discover().SingleOrDefault(t => t.Identity.ProcessId == pid)?.Identity
                 ?? throw new LabException("target_gone", "Diagnostic target is not accessible.");
-            var grant = service.IssueGrant(target.Id, Permission.Observe, Math.Clamp(seconds + 60, 60, 3600), 1);
-            var capOp = await WaitOperationAsync(service, service.StartCapture(target.Id, target.Epoch, profile, seconds, grant.Id, Wire.Id("cli-hotspots-cap")));
+            var capOp = await WaitOperationAsync(service, service.StartCapture(target.Id, target.Epoch, profile, seconds, Wire.Id("cli-hotspots-cap")));
             if (capOp.State != OperationState.Completed || capOp.ResultId is null)
             {
                 var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(capOp, Wire.Json),
@@ -533,8 +425,7 @@ internal static class CliCommands
         {
             var target = service.Discover().SingleOrDefault(t => t.Identity.ProcessId == pid)?.Identity
                 ?? throw new LabException("target_gone", "Diagnostic target is not accessible.");
-            var grant = service.IssueGrant(target.Id, Permission.Observe, Math.Clamp(seconds + 60, 60, 3600), 1);
-            var capOp = await WaitOperationAsync(service, service.StartCapture(target.Id, target.Epoch, "jit-and-contention-diagnostic", seconds, grant.Id, Wire.Id("cli-inline-cap")));
+            var capOp = await WaitOperationAsync(service, service.StartCapture(target.Id, target.Epoch, "jit-and-contention-diagnostic", seconds, Wire.Id("cli-inline-cap")));
             if (capOp.State != OperationState.Completed || capOp.ResultId is null)
             {
                 var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(capOp, Wire.Json),
@@ -620,8 +511,7 @@ internal static class CliCommands
         {
             var target = service.Discover().SingleOrDefault(t => t.Identity.ProcessId == pid)?.Identity
                 ?? throw new LabException("target_gone", "Diagnostic target is not accessible.");
-            var grant = service.IssueGrant(target.Id, Permission.Observe, Math.Clamp(seconds + 60, 60, 3600), 1);
-            var capOp = await WaitOperationAsync(service, service.StartCapture(target.Id, target.Epoch, "allocation-diagnostic", seconds, grant.Id, Wire.Id("cli-alloc-cap")));
+            var capOp = await WaitOperationAsync(service, service.StartCapture(target.Id, target.Epoch, "allocation-diagnostic", seconds, Wire.Id("cli-alloc-cap")));
             if (capOp.State != OperationState.Completed || capOp.ResultId is null)
             {
                 var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(capOp, Wire.Json),

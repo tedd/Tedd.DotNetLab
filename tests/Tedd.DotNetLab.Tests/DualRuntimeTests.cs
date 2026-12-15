@@ -44,8 +44,7 @@ public sealed class DualRuntimeTests
             {
                 var plan=service.PrepareProfilerAttachment(target.Id,0);
                 Assert.Equal(runtime,plan.Target.RuntimeVersion);
-                var grant=service.IssueProfilerAttachmentGrant(plan.Id,90);
-                var operation=await ServiceTests.Wait(service,service.StartProfilerAttachment(plan.Id,grant.Id,"dual-attach").Id);
+                var operation=await ServiceTests.Wait(service,service.StartProfilerAttachment(plan.Id,"dual-attach").Id);
                 Assert.True(operation.State==OperationState.Completed,Wire.Serialize(operation));
             }
             var profiler=await service.ProfilerAsync(target.Id,CancellationToken.None);
@@ -53,8 +52,7 @@ public sealed class DualRuntimeTests
             Assert.Equal(CapabilityState.Supported,service.Target(target.Id).Capabilities["rejit"].State);
             var image=await service.ImportAsync(TestWorkspace.Workload(runtime),"application/vnd.microsoft.portable-executable");
             var method=Assert.Single((await service.MethodsAsync(image.Id,"NativeFixture.Value",100,null)).Rows);
-            var inspect=service.IssueGrant(target.Id,Permission.InspectLiveCode,90,3);
-            var inspection=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,inspect.Id,null,CancellationToken.None)).Id);
+            var inspection=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,null,CancellationToken.None)).Id);
             Assert.True(inspection.State==OperationState.Completed,Wire.Serialize(inspection));
             var row=service.Catalog.Get<JsonElement>(inspection.ResultId!);
             var manifest=service.Catalog.Get<Artifact>(row.GetProperty("manifest_artifact_id").GetString()!);
@@ -65,14 +63,12 @@ public sealed class DualRuntimeTests
             await File.WriteAllTextAsync(candidatePath,Wire.Serialize(new CilInput(Wire.Version,[0x16,0x1f,40,0x18,0x58,0x2a],"equivalent integer expression")));
             var input=await service.ImportAsync(candidatePath,"application/json");
             var candidate=await service.RegisterCilAsync(input.Id,inspection.ResultId!,snapshot.OriginalBodyHash,[]);
-            var mutation=service.IssueMutationGrant(target.Id,candidate.Id,90,10);
-            var execute=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,90,10);
-            var applied=await ServiceTests.Wait(service,(await service.ApplyCilAsync(target.Id,0,candidate.Id,mutation.Id,execute.Id,"native-value","dual-apply")).Id);
+            var applied=await ServiceTests.Wait(service,(await service.ApplyCilAsync(target.Id,0,candidate.Id,"native-value","dual-apply")).Id);
             Assert.True(applied.State==OperationState.Completed,Wire.Serialize(applied));
             var outcome=service.Catalog.Get<MutationOutcome>(applied.ResultId!);
             Assert.True(outcome.Measurable); Assert.False(outcome.Tainted); Assert.False(outcome.PromotionEligible);
             var root=Assert.Single(service.Catalog.List("mutation").Rows.Select(record=>Wire.Deserialize<MutationRoot>(record.Json)),item=>item.OperationId==applied.Id);
-            var restored=await ServiceTests.Wait(service,(await service.RestoreCilAsync(root.Id,outcome.Epoch,mutation.Id,execute.Id,"dual-restore")).Id);
+            var restored=await ServiceTests.Wait(service,(await service.RestoreCilAsync(root.Id,outcome.Epoch,"dual-restore")).Id);
             Assert.True(restored.State==OperationState.Completed,Wire.Serialize(restored));
             var restoration=service.Catalog.Get<MutationOutcome>(restored.ResultId!);
             Assert.True(restoration.Restored); Assert.False(restoration.Tainted);

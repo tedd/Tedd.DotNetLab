@@ -66,10 +66,8 @@ public sealed class NativeAttachTests
                     service.Catalog.Put(artifact.Id,"artifact",artifact); candidate=await service.RegisterCilAsync(artifact.Id,prepared.InspectionId,prepared.Candidate.OriginalIlHash,[]);
                 }
                 else candidate=await CompilationAdmissionTests.Candidate(service,prepared.InspectionId,prepared.Candidate.OriginalIlHash);
-                var mutate=service.IssueMutationGrant(prepared.Target.Id,candidate.Id,120,10);
-                var execute=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,120,10);
-                await service.PreflightCilAsync(prepared.Target.Id,0,candidate.Id,mutate.Id);
-                var applied=await ServiceTests.Wait(service,(await service.ApplyCilAsync(prepared.Target.Id,0,candidate.Id,mutate.Id,execute.Id,"native-value","attach-apply")).Id);
+                await service.PreflightCilAsync(prepared.Target.Id,0,candidate.Id);
+                var applied=await ServiceTests.Wait(service,(await service.ApplyCilAsync(prepared.Target.Id,0,candidate.Id,"native-value","attach-apply")).Id);
                 var outcome=service.Catalog.Get<MutationOutcome>(applied.ResultId!);
                 Assert.Equal(incorrect?OperationState.Failed:OperationState.Completed,applied.State);
                 Assert.Equal(!incorrect,outcome.Measurable); Assert.Equal(incorrect,outcome.Restored); Assert.False(outcome.Tainted||outcome.PromotionEligible);
@@ -80,7 +78,7 @@ public sealed class NativeAttachTests
                         target.Id,prepared.Target.StartTimeUtcTicks,outcome.Epoch),CancellationToken.None);
                     Assert.True(status.GetProperty("compilation_observed").GetBoolean()); Assert.True(status.GetProperty("correctness_passed").GetBoolean());
                     Assert.Equal("excluded_by_verified_noinline_method",status.GetProperty("inliner_coverage").GetString());
-                    var restored=await ServiceTests.Wait(service,(await service.RestoreCilAsync(root.Id,outcome.Epoch,mutate.Id,execute.Id,"attach-restore")).Id);
+                    var restored=await ServiceTests.Wait(service,(await service.RestoreCilAsync(root.Id,outcome.Epoch,"attach-restore")).Id);
                     Assert.Equal(OperationState.Completed,restored.State); outcome=service.Catalog.Get<MutationOutcome>(restored.ResultId!);
                 }
                 Assert.True(outcome.Restored); Assert.False(outcome.Tainted); outcomeId=outcome.Id;
@@ -108,15 +106,12 @@ public sealed class NativeAttachTests
             string imageHash=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(file)));
             var method=Assert.Single(Tedd.DotNetLab.Analysis.Native.PeInspector.Methods(file,imageHash,"NativeFixture.InlineLeaf").Rows);
             object selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=method.ModuleHash,signature=method.SignatureHex };
-            var inspect=service.IssueGrant(id.Id,Permission.InspectLiveCode,60,2);
             var snapshot=await client.SendAsync(id,new { schema_version=Wire.Version,action="snapshot",target_id=id.Id,process_id=id.ProcessId,
-                start_time_utc_ticks=id.StartTimeUtcTicks,expected_target_epoch=0L,grant=inspect,selector },CancellationToken.None);
+                start_time_utc_ticks=id.StartTimeUtcTicks,expected_target_epoch=0L,selector },CancellationToken.None);
             Assert.Equal("not_collected_pre_attach_history",snapshot.GetProperty("inliner_coverage").GetString()); Assert.Empty(snapshot.GetProperty("inliners").EnumerateArray());
             byte[] body=[0x0e,0x1f,42,0x2a]; string hash=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(body));
-            var grant=new Grant("inline-boundary",workspace.Root,id.Id,id.StartTimeUtcTicks,Permission.ReplaceIl,DateTimeOffset.UtcNow.AddSeconds(60),1,
-                hash,method.ModuleMvid+"/"+method.Token+"/"+method.ModuleHash);
             var rejected=await Assert.ThrowsAsync<LabException>(()=>client.SendAsync(id,new { schema_version=Wire.Version,action="preflight",target_id=id.Id,
-                process_id=id.ProcessId,start_time_utc_ticks=id.StartTimeUtcTicks,expected_target_epoch=0L,grant,selector,body,transaction_id="inline-boundary",base_il_hash=hash },CancellationToken.None));
+                process_id=id.ProcessId,start_time_utc_ticks=id.StartTimeUtcTicks,expected_target_epoch=0L,selector,body,transaction_id="inline-boundary",base_il_hash=hash },CancellationToken.None));
             Assert.Equal("inliner_coverage_unknown",rejected.Code);
             var status=await client.SendAsync(id,new ProfilerRequest(Wire.Version,"mutation_status",id.Id,id.ProcessId,id.StartTimeUtcTicks,0),CancellationToken.None);
             Assert.Equal(0,status.GetProperty("mutation_count").GetInt32()); Assert.False(status.GetProperty("pending").GetBoolean()); Assert.Equal("0",status.GetProperty("epoch").GetString());

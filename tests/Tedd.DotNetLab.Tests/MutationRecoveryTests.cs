@@ -17,11 +17,10 @@ public sealed class MutationRecoveryTests
     {
         var target=service.Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
         await service.ProfilerAsync(target.Id,CancellationToken.None);
-        var grant=service.IssueGrant(target.Id,Permission.InspectLiveCode,180,3);
         var image=await service.ImportAsync(Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll"),
             "application/vnd.microsoft.portable-executable");
         var method=Assert.Single((await service.MethodsAsync(image.Id,inliner?"NativeFixture.InlineLeaf":trackExceptions?"NativeFixture.Divide":"NativeFixture.Value",100,null)).Rows);
-        var operation=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,grant.Id,null,CancellationToken.None)).Id);
+        var operation=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,null,CancellationToken.None)).Id);
         Assert.Equal(OperationState.Completed,operation.State);
         var inspection=service.Catalog.Get<JsonElement>(operation.ResultId!);
         var artifact=service.Catalog.Get<Artifact>(inspection.GetProperty("manifest_artifact_id").GetString()!);
@@ -67,24 +66,22 @@ public sealed class MutationRecoveryTests
         using var workspace=new TestWorkspace(); using var process=await ProfilerTests.StartNativeTarget(workspace.Root);
         try
         {
-            CilCandidateRecord candidate; Grant mutation,execute; long epoch=0; string? originalTransaction=null;
+            CilCandidateRecord candidate; long epoch=0; string? originalTransaction=null;
             string scenario=inliner?"native-inliner":trackExceptions?"native-divide":"native-value";
             await using(var initial=new LabService(workspace.Root))
             {
                 candidate=await Candidate(initial,process,probe,trackExceptions,inliner);
-                mutation=initial.IssueMutationGrant(candidate.SourceTarget.Id,candidate.Id,180,10);
-                execute=initial.IssueGrant(candidate.SourceTarget.Id,Permission.ExecuteRegisteredScenario,180,10);
                 if(restoring)
                 {
                     var apply=await ServiceTests.Wait(initial,(await initial.ApplyCilAsync(candidate.SourceTarget.Id,0,candidate.Id,
-                        mutation.Id,execute.Id,scenario,"initial")).Id);
+                        scenario,"initial")).Id);
                     Assert.Equal(OperationState.Completed,apply.State);
                     epoch=initial.Catalog.Get<MutationOutcome>(apply.ResultId!).Epoch;
                     originalTransaction=initial.Catalog.List("mutation").Rows.Select(r=>Wire.Deserialize<MutationRoot>(r.Json)).Single().Id;
                 }
             }
             string transaction=await Crash(workspace.Root,new { workspace=workspace.Root,target_id=candidate.SourceTarget.Id,epoch,
-                candidate_id=candidate.Id,grant_id=mutation.Id,execution_grant_id=execute.Id,scenario_id=scenario,checkpoint,
+                candidate_id=candidate.Id,scenario_id=scenario,checkpoint,
                 transaction_id=originalTransaction });
             await using var recovered=new LabService(workspace.Root);
             var source=recovered.Catalog.Get<MutationRoot>(transaction);
@@ -93,10 +90,8 @@ public sealed class MutationRecoveryTests
             var denied=recovered.Catalog.Accept("test","blocked","hash","execution",candidate.SourceTarget.Id);
             Assert.Equal("target_tainted",Assert.Throws<LabException>(()=>recovered.Catalog.AcquireLease(candidate.SourceTarget.Id,denied.Id)).Code);
             var native=await recovered.ProfilerAsync(candidate.SourceTarget.Id,CancellationToken.None); epoch=native.Epoch;
-            var fresh=recovered.IssueMutationGrant(candidate.SourceTarget.Id,candidate.Id,180,10);
-            var freshExecute=recovered.IssueGrant(candidate.SourceTarget.Id,Permission.ExecuteRegisteredScenario,180,10);
             var tools=new LabTools(recovered);
-            var response=await tools.Patch(new RecoverMutation(transaction,epoch.ToString(),fresh.Id,freshExecute.Id,"recover"));
+            var response=await tools.Patch(new RecoverMutation(transaction,epoch.ToString(),"recover"));
             Assert.True(response.Status=="ok",response.Code+": "+response.Message);
             var operation=await ServiceTests.Wait(recovered,response.Data!.Value.Deserialize<Operation>(Wire.Json)!.Id);
             Assert.True(operation.State==OperationState.Completed,operation.ErrorCode);
@@ -111,10 +106,10 @@ public sealed class MutationRecoveryTests
                 Assert.True(recovered.Catalog.IsPinned(artifactId));
                 var artifact=recovered.Catalog.Get<Artifact>(artifactId); await recovered.Artifacts.VerifyAsync(artifact.Hash,artifact.Length);
             }
-            Assert.Equal(operation.Id,(await recovered.RecoverMutationAsync(transaction,epoch,fresh.Id,freshExecute.Id,"recover")).Id);
+            Assert.Equal(operation.Id,(await recovered.RecoverMutationAsync(transaction,epoch,"recover")).Id);
             Assert.False((await recovered.ScenariosAsync(candidate.SourceTarget.Id,CancellationToken.None)).ProbeHelper!.Active);
             var run=new Tedd.DotNetLab.Contracts.RunRequest("after-recovery","run","block",scenario,"baseline",3,0,true,false,
-                result.Target.Epoch,result.Target,freshExecute,DateTimeOffset.UtcNow.AddSeconds(30));
+                result.Target.Epoch,result.Target,DateTimeOffset.UtcNow.AddSeconds(30));
             Assert.True((await new HarnessClient().ExecuteAsync(run,CancellationToken.None)).Correct);
         }
         finally { if(!process.HasExited) { process.Kill(true); await process.WaitForExitAsync(); } }
@@ -158,47 +153,32 @@ public sealed class MutationRecoveryTests
         var next=catalog.Accept("test","next","hash","execution","target");
         Assert.Equal("target_tainted",Assert.Throws<LabException>(()=>catalog.AcquireLease("target",next.Id)).Code);
     }
-    [Theory,InlineData("expired"),InlineData("foreign_transaction")]
+    [Fact]
     [Case("IT-TXN-RECOVERY-NEGATIVE", "FR-052,FR-053,FR-070,FR-072", "M6", "Integration")]
-    public async Task InvalidRecovery_CannotBypassExpiryOrUnknownNativeIdentity(string failure)
+    public async Task InvalidRecovery_CannotBypassUnknownNativeIdentity()
     {
         using var workspace=new TestWorkspace(); using var process=await ProfilerTests.StartNativeTarget(workspace.Root);
         try
         {
-            CilCandidateRecord candidate; Grant mutation,execute;
+            CilCandidateRecord candidate;
             await using(var initial=new LabService(workspace.Root))
             {
                 candidate=await Candidate(initial,process,false);
-                mutation=initial.IssueMutationGrant(candidate.SourceTarget.Id,candidate.Id,180,10);
-                execute=initial.IssueGrant(candidate.SourceTarget.Id,Permission.ExecuteRegisteredScenario,180,10);
             }
             string transaction=await Crash(workspace.Root,new { workspace=workspace.Root,target_id=candidate.SourceTarget.Id,epoch=0L,
-                candidate_id=candidate.Id,grant_id=mutation.Id,execution_grant_id=execute.Id,scenario_id="native-value",checkpoint="prepared",transaction_id=(string?)null });
+                candidate_id=candidate.Id,scenario_id="native-value",checkpoint="prepared",transaction_id=(string?)null });
             await using var recovered=new LabService(workspace.Root);
-            var source=recovered.Catalog.Get<MutationRoot>(transaction); long epoch=0;
-            if(failure=="expired")
-            {
-                var expired=recovered.IssueMutationGrant(candidate.SourceTarget.Id,candidate.Id,1,10);
-                var wait=expired.ExpiresAt-DateTimeOffset.UtcNow+TimeSpan.FromMilliseconds(30); if(wait>TimeSpan.Zero) await Task.Delay(wait);
-                Assert.Equal("permission_denied",(await Assert.ThrowsAsync<LabException>(()=>recovered.RecoverMutationAsync(transaction,0,expired.Id,execute.Id,"expired"))).Code);
-                Assert.Equal(source.OperationId,recovered.Catalog.RecoverableMutationOperation(candidate.SourceTarget.Id));
-                Assert.Equal(0,(await recovered.ProfilerAsync(candidate.SourceTarget.Id,CancellationToken.None)).Epoch);
-            }
-            else
-            {
-                var input=Wire.Deserialize<CilInput>(await File.ReadAllTextAsync(await recovered.Artifacts.VerifiedPathAsync(recovered.Catalog.Get<Artifact>(candidate.BodyArtifactId))));
-                var nativeGrant=mutation with { Id="foreign-native",ContentHash=candidate.BodyHash };
-                var receipt=await new ProfilerClient().SendAsync(candidate.SourceTarget,new { schema_version=Wire.Version,action="apply",
-                    target_id=candidate.SourceTarget.Id,process_id=process.Id,start_time_utc_ticks=candidate.SourceTarget.StartTimeUtcTicks,
-                    expected_target_epoch=0L,grant=nativeGrant,transaction_id="foreign-native-tx",body=input.Body,base_il_hash=candidate.BaseIlHash,
-                    selector=new { module_mvid=candidate.Method.ModuleMvid,method_token=candidate.Method.Token,module_hash=candidate.Method.ModuleHash,
-                        signature=candidate.Method.SignatureHex,module_load_id=candidate.ModuleLoadIdentity } },CancellationToken.None);
-                epoch=long.Parse(receipt.GetProperty("epoch").GetString()!);
-                var recovery=await ServiceTests.Wait(recovered,(await recovered.RecoverMutationAsync(transaction,epoch,mutation.Id,execute.Id,"unknown")).Id);
-                Assert.Equal(OperationState.Tainted,recovery.State); Assert.Equal("recovery_unverified",recovery.ErrorCode);
-                Assert.Null(recovered.Catalog.RecoverableMutationOperation(candidate.SourceTarget.Id));
-                Assert.Equal(epoch,(await recovered.ProfilerAsync(candidate.SourceTarget.Id,CancellationToken.None)).Epoch);
-            }
+            var input=Wire.Deserialize<CilInput>(await File.ReadAllTextAsync(await recovered.Artifacts.VerifiedPathAsync(recovered.Catalog.Get<Artifact>(candidate.BodyArtifactId))));
+            var receipt=await new ProfilerClient().SendAsync(candidate.SourceTarget,new { schema_version=Wire.Version,action="apply",
+                target_id=candidate.SourceTarget.Id,process_id=process.Id,start_time_utc_ticks=candidate.SourceTarget.StartTimeUtcTicks,
+                expected_target_epoch=0L,transaction_id="foreign-native-tx",body=input.Body,base_il_hash=candidate.BaseIlHash,
+                selector=new { module_mvid=candidate.Method.ModuleMvid,method_token=candidate.Method.Token,module_hash=candidate.Method.ModuleHash,
+                    signature=candidate.Method.SignatureHex,module_load_id=candidate.ModuleLoadIdentity } },CancellationToken.None);
+            long epoch=long.Parse(receipt.GetProperty("epoch").GetString()!);
+            var recovery=await ServiceTests.Wait(recovered,(await recovered.RecoverMutationAsync(transaction,epoch,"unknown")).Id);
+            Assert.Equal(OperationState.Tainted,recovery.State); Assert.Equal("recovery_unverified",recovery.ErrorCode);
+            Assert.Null(recovered.Catalog.RecoverableMutationOperation(candidate.SourceTarget.Id));
+            Assert.Equal(epoch,(await recovered.ProfilerAsync(candidate.SourceTarget.Id,CancellationToken.None)).Epoch);
             var next=recovered.Catalog.Accept("test","blocked","hash","execution",candidate.SourceTarget.Id);
             Assert.Equal("target_tainted",Assert.Throws<LabException>(()=>recovered.Catalog.AcquireLease(candidate.SourceTarget.Id,next.Id)).Code);
         }
@@ -211,24 +191,20 @@ public sealed class MutationRecoveryTests
         using var workspace=new TestWorkspace(); using var process=await ProfilerTests.StartNativeTarget(workspace.Root);
         try
         {
-            CilCandidateRecord candidate; Grant mutation,execute;
+            CilCandidateRecord candidate;
             await using(var initial=new LabService(workspace.Root))
             {
                 candidate=await Candidate(initial,process,false);
-                mutation=initial.IssueMutationGrant(candidate.SourceTarget.Id,candidate.Id,180,10);
-                execute=initial.IssueGrant(candidate.SourceTarget.Id,Permission.ExecuteRegisteredScenario,180,10);
             }
             string transaction=await Crash(workspace.Root,new { workspace=workspace.Root,target_id=candidate.SourceTarget.Id,epoch=0L,
-                candidate_id=candidate.Id,grant_id=mutation.Id,execution_grant_id=execute.Id,scenario_id="native-value",checkpoint="compilation_driving" });
+                candidate_id=candidate.Id,scenario_id="native-value",checkpoint="compilation_driving" });
             long epoch;
             await using(var second=new LabService(workspace.Root))
             {
                 epoch=(await second.ProfilerAsync(candidate.SourceTarget.Id,CancellationToken.None)).Epoch;
-                mutation=second.IssueMutationGrant(candidate.SourceTarget.Id,candidate.Id,180,10);
-                execute=second.IssueGrant(candidate.SourceTarget.Id,Permission.ExecuteRegisteredScenario,180,10);
             }
             string recoveryRoot=await Crash(workspace.Root,new { workspace=workspace.Root,target_id=candidate.SourceTarget.Id,epoch,
-                candidate_id=candidate.Id,grant_id=mutation.Id,execution_grant_id=execute.Id,scenario_id="native-value",
+                candidate_id=candidate.Id,scenario_id="native-value",
                 checkpoint,recover_transaction_id=transaction });
             await using var third=new LabService(workspace.Root);
             var original=third.Catalog.Get<MutationRoot>(transaction);
@@ -240,7 +216,7 @@ public sealed class MutationRecoveryTests
             else
             {
                 Assert.Equal(original.OperationId,third.Catalog.RecoverableMutationOperation(candidate.SourceTarget.Id));
-                complete=await ServiceTests.Wait(third,(await third.RecoverMutationAsync(transaction,epoch,mutation.Id,execute.Id,"recover-again")).Id);
+                complete=await ServiceTests.Wait(third,(await third.RecoverMutationAsync(transaction,epoch,"recover-again")).Id);
             }
             Assert.Equal(OperationState.Completed,complete.State);
             Assert.Equal("restored",third.Catalog.Get<MutationRecoveryResult>(complete.ResultId!).Phase);
@@ -270,7 +246,7 @@ public sealed class MutationRecoveryTests
             catalog.Put(candidate.Id,"cil_candidate",candidate);
             var operation=catalog.Accept("test","interrupted","hash","mutation",target.Id);
             catalog.AcquireLease(target.Id,operation.Id); catalog.Transition(operation.Id,OperationState.Running);
-            var root=new MutationRoot(Wire.Id("mutation"),operation.Id,candidate.Id,candidate.ContentHash,target,"fixture","grant","execute","native-tx",100,30);
+            var root=new MutationRoot(Wire.Id("mutation"),operation.Id,candidate.Id,candidate.ContentHash,target,"fixture","native-tx",100,30);
             catalog.Put(root.Id,"mutation",root); transaction=root.Id;
             if(fault!="missing")
             {
@@ -281,7 +257,7 @@ public sealed class MutationRecoveryTests
             }
         }
         var registry=new NoLiveRegistry(); await using var service=new LabService(workspace.Root,targetRegistry:registry);
-        Assert.Equal("journal_invalid",(await Assert.ThrowsAsync<LabException>(()=>service.RecoverMutationAsync(transaction,0,"missing-grant","missing-execute","recover"))).Code);
+        Assert.Equal("journal_invalid",(await Assert.ThrowsAsync<LabException>(()=>service.RecoverMutationAsync(transaction,0,"recover"))).Code);
         Assert.Equal(0,registry.Calls);
         Assert.NotNull(service.Catalog.RecoverableMutationOperation("target"));
     }

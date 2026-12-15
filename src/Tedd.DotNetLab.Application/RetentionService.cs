@@ -62,25 +62,14 @@ public sealed partial class LabService
         if(state.Pinned||state.RetainedOwners>0) throw new LabException("evidence_protected","Retained owners or pins prevent deletion.");
     }
     private static TargetIdentity DeletionTarget(DeletionPlan plan)=>new(plan.Id,0,0,plan.Id,"workspace","local");
-    // Local CLI only; authority binds the complete frozen inclusion list and retention policy.
-    public Grant IssueDeletionGrant(string planId,int seconds,int maximumOperations)
+    public Operation StartDeletion(string planId,string key)
     {
         var plan=Record<DeletionPlan>(planId,"deletion_plan");
-        if(seconds is <1 or >3600||maximumOperations is <1 or >1000) throw new LabException("invalid_request","Invalid deletion grant budget.");
-        var grant=new Grant(Wire.Id("grant"),Catalog.Root,plan.Id,0,Permission.DeleteEvidence,DateTimeOffset.UtcNow.AddSeconds(seconds),maximumOperations,plan.ContentHash);
-        Catalog.Put(grant.Id,"grant",grant); return grant;
-    }
-    public Operation StartDeletion(string planId,string grantId,string key)
-    {
-        var plan=Record<DeletionPlan>(planId,"deletion_plan"); var grant=Record<Grant>(grantId,"grant");
-        Policies.Authorize(grant,Catalog.Root,DeletionTarget(plan),Permission.DeleteEvidence,DateTimeOffset.UtcNow,plan.ContentHash);
-        return Start("deletion",DeletionTarget(plan),key,Wire.Hash(new { planId,plan_hash=plan.ContentHash,grantId }),async(operation,cancellation)=>
+        return Start("deletion",DeletionTarget(plan),key,Wire.Hash(new { planId,plan_hash=plan.ContentHash }),async(operation,cancellation)=>
         {
             cancellation.ThrowIfCancellationRequested();
-            Policies.Authorize(grant,Catalog.Root,DeletionTarget(plan),Permission.DeleteEvidence,DateTimeOffset.UtcNow,plan.ContentHash);
             // All protection checks and intents commit together before the first filesystem removal.
-            if(plan.Artifacts.Count>0) Catalog.BeginArtifactDeletion(plan.Id,plan.ContentHash,plan.Artifacts.Select(a=>a.Id).ToArray(),grant);
-            else Catalog.UseGrant(grant);
+            if(plan.Artifacts.Count>0) Catalog.BeginArtifactDeletion(plan.Id,plan.ContentHash,plan.Artifacts.Select(a=>a.Id).ToArray());
             // Once committed, deletion must finish despite cancellation; startup retries interrupted intents.
             RecoverArtifactDeletions();
             var result=new DeletionResult(Wire.Id("deletion"),plan.Id,plan.ContentHash,plan.Artifacts.Count,plan.Artifacts.Sum(a=>a.Length));

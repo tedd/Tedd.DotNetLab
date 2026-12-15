@@ -127,13 +127,12 @@ public sealed partial class LabService
             throw new LabException("not_comparable","Live modification or compilation identity changed during measurement.");
     }
 
-    public async Task<Operation> StartLiveBenchmarkAsync(string planId,string grantId,string key,CancellationToken cancellation=default)
+    public async Task<Operation> StartLiveBenchmarkAsync(string planId,string key,CancellationToken cancellation=default)
     {
         var plan=Record<LiveBenchmarkPlan>(planId,"live_benchmark_plan");
-        string hash=Wire.Hash(new { planId,plan_hash=Wire.Hash(plan),grantId });
+        string hash=Wire.Hash(new { planId,plan_hash=Wire.Hash(plan) });
         if(Catalog.FindAccepted("local",key,hash) is {} replay) return replay;
         await VerifyLivePlanAsync(plan,cancellation);
-        var grant=await AuthorizeTargetOrScratchAsync(grantId,plan.Target,Permission.ExecuteRegisteredScenario,null,cancellation);
         return Start("live_benchmark",plan.Target,key,hash,async(operation,token)=>
         {
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -145,11 +144,8 @@ public sealed partial class LabService
             try
             {
                 await VerifyLivePlanAsync(plan,deadline.Token);
-                await ReauthorizeTargetOrScratchAsync(grant,plan.Target,Permission.ExecuteRegisteredScenario,null,deadline.Token);
-                Catalog.UseGrant(grant);
-                var childGrant=grant with { Workspace=Catalog.Root,TargetId=plan.Target.Id,StartTimeUtcTicks=plan.Target.StartTimeUtcTicks,ContentHash=null,MethodScope=null };
                 var request=new RunRequest(operation.Id,Wire.Id("live-run"),"live",plan.Scenario.Id,plan.Variant,
-                    plan.Policy.OperationsPerIteration??plan.Policy.InitialOperations,0,true,true,plan.Target.Epoch,plan.Target,childGrant,
+                    plan.Policy.OperationsPerIteration??plan.Policy.InitialOperations,0,true,true,plan.Target.Epoch,plan.Target,
                     endsAt);
                 submitted=true;
                 session=await harness.BenchmarkAsync(request,plan.Policy,deadline.Token);
@@ -184,7 +180,7 @@ public sealed partial class LabService
     }
 
     public async Task<Operation> StartLiveBenchmarkBatchAsync(string targetId,long epoch,IReadOnlyList<LiveBenchmarkBatchItem> scenarios,
-        string grantId,string key,LiveBenchmarkPolicy? policy=null,int maximumDurationSeconds=300,CancellationToken cancellation=default)
+        string key,LiveBenchmarkPolicy? policy=null,int maximumDurationSeconds=300,CancellationToken cancellation=default)
     {
         if(scenarios is null||scenarios.Count is <1 or >32)
             throw new LabException("invalid_plan",$"scenarios must contain between 1 and 32 entries, got {scenarios?.Count??0}.");
@@ -206,9 +202,7 @@ public sealed partial class LabService
             var modification=LiveModificationBinding(handshake,scenario,item.Variant,compilation,null);
             resolvedItems.Add((scenario,item.Variant,modification));
         }
-        var grant=await AuthorizeTargetOrScratchAsync(grantId,handshake.Target,Permission.ExecuteRegisteredScenario,handshake,cancellation);
-        EnsureGrantBudget(grant,resolvedItems.Count);
-        string hash=Wire.Hash(new { target=handshake.Target,epoch,scenarios,grantId,policy,maximumDurationSeconds });
+        string hash=Wire.Hash(new { target=handshake.Target,epoch,scenarios,policy,maximumDurationSeconds });
         return Start("live_benchmark_batch",handshake.Target,key,hash,async(operation,token)=>
         {
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -223,11 +217,9 @@ public sealed partial class LabService
                 bool submitted=false;
                 try
                 {
-                    await ReauthorizeTargetOrScratchAsync(grant,handshake.Target,Permission.ExecuteRegisteredScenario,handshake,deadline.Token);
-                    Catalog.UseGrant(grant);
-                    var childGrant=grant with { Workspace=Catalog.Root,TargetId=handshake.Target.Id,StartTimeUtcTicks=handshake.Target.StartTimeUtcTicks,ContentHash=null,MethodScope=null };
+                    targets.Verify(handshake.Target,epoch);
                     var request=new RunRequest(operation.Id,Wire.Id("live-run"),"live",scenario.Id,variant,
-                        policy.OperationsPerIteration??policy.InitialOperations,0,true,true,handshake.Target.Epoch,handshake.Target,childGrant,endsAt);
+                        policy.OperationsPerIteration??policy.InitialOperations,0,true,true,handshake.Target.Epoch,handshake.Target,endsAt);
                     submitted=true;
                     session=await harness.BenchmarkAsync(request,policy,deadline.Token);
                     if(!session.Quiescent) { quiescent=false; permit.RetainForUncertainTarget(handshake.Target); }

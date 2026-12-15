@@ -75,10 +75,9 @@ public sealed class ManagedBodyTests
                 new Microsoft.Diagnostics.NETCore.Client.DiagnosticsClient(process.Id).AttachProfiler(TimeSpan.FromSeconds(10),Guid.Parse(ProfilerTests.ProfilerId),ProfilerTests.ProfilerPath,metadata);
             }
             await service.ProfilerAsync(target.Id,CancellationToken.None);
-            var inspectGrant=service.IssueGrant(target.Id,Permission.InspectLiveCode,120,10);
             var build=await service.ImportAsync(Original,"application/vnd.microsoft.portable-executable");
             var method=Assert.Single((await service.MethodsAsync(build.Id,"ManagedBodyFixture."+name,100,null)).Rows);
-            var inspection=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,inspectGrant.Id,null,CancellationToken.None)).Id);
+            var inspection=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,null,CancellationToken.None)).Id);
             Assert.True(inspection.State==OperationState.Completed,Wire.Serialize(inspection));
             var row=service.Catalog.Get<JsonElement>(inspection.ResultId!);
             var manifest=service.Catalog.Get<Artifact>(row.GetProperty("manifest_artifact_id").GetString()!);
@@ -88,10 +87,8 @@ public sealed class ManagedBodyTests
             var compiled=await service.ImportAsync(Compiled,"application/vnd.microsoft.portable-executable");
             var candidate=await service.RegisterCompiledCilAsync(compiled.Id,Method(Compiled,name).Token,inspection.ResultId!,snapshot.OriginalBodyHash,[]);
             Assert.Equal(ManagedBodyPolicy.Qualification,candidate.BodyPolicy);
-            var mutation=service.IssueMutationGrant(target.Id,candidate.Id,120,10);
-            var execution=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,120,20);
-            await service.PreflightCilAsync(target.Id,0,candidate.Id,mutation.Id);
-            var applied=await ServiceTests.Wait(service,(await service.ApplyCilAsync(target.Id,0,candidate.Id,mutation.Id,execution.Id,"managed-"+name,"managed-apply")).Id);
+            await service.PreflightCilAsync(target.Id,0,candidate.Id);
+            var applied=await ServiceTests.Wait(service,(await service.ApplyCilAsync(target.Id,0,candidate.Id,"managed-"+name,"managed-apply")).Id);
             var outcome=service.Catalog.Get<MutationOutcome>(applied.ResultId!);
             if(releaseFailure)
             {
@@ -112,7 +109,7 @@ public sealed class ManagedBodyTests
                 Assert.Contains("application_boundary_held",phases); Assert.Contains("application_boundary_released",phases);
                 Assert.True(Array.IndexOf(phases,"application_boundary_held")<Array.IndexOf(phases,"request_submitted"));
             }
-            var restored=await ServiceTests.Wait(service,(await service.RestoreCilAsync(root.Id,outcome.Epoch,mutation.Id,execution.Id,"managed-restore")).Id);
+            var restored=await ServiceTests.Wait(service,(await service.RestoreCilAsync(root.Id,outcome.Epoch,"managed-restore")).Id);
             Assert.True(restored.State==OperationState.Completed,Wire.Serialize(restored));
             var original=service.Catalog.Get<MutationOutcome>(restored.ResultId!);
             Assert.True(original.Restored); Assert.False(original.Tainted); Assert.False(process.HasExited);

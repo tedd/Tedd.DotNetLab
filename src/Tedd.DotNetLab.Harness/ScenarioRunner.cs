@@ -8,7 +8,6 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
     IScenarioDispatcher? applicationDispatcher = null)
 {
     private readonly SemaphoreSlim lease = new(1,1);
-    private readonly ConcurrentDictionary<string,int> grantUses = new();
     private volatile bool tainted;
     private bool ownedProcess;
     private int ownedExecutionCount;
@@ -32,8 +31,6 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
         finally { lease.Release(); }
         try
         {
-            grantUses.AddOrUpdate(request.Grant.Id,1,(_,old)=>old>=request.Grant.MaximumOperations?
-                throw new LabException("permission_denied","Target grant budget exhausted."):old+1);
             var held=await boundary.HoldAsync(cancellation);
             return new MutationBoundaryLease(this,held,request.ExecutionId);
         }
@@ -75,8 +72,6 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
                 throw new LabException("scenario_scope_mismatch","Setup oracle does not declare coverage of the selected mutation method.");
             if(request.ExpectedCallerScopes?.Any(scope=>!(sync.Describe().MutationScopes?.Contains(scope)??false))==true)
                 throw new LabException("scenario_scope_mismatch","Setup oracle does not declare every affected caller scope.");
-            grantUses.AddOrUpdate(request.Grant.Id,1,(_,old)=>old>=request.Grant.MaximumOperations?
-                throw new LabException("permission_denied","Target grant budget exhausted."):old+1);
             ValidationResult RunSetup()
             {
                 try
@@ -163,8 +158,6 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
                 throw new LabException("capability_unsupported","Application-owned dispatcher is required.");
             if (scenario is IAsynchronousScenario && descriptor.Affinity == ThreadAffinity.ApplicationThread)
                 throw new LabException("capability_unsupported","Async application-thread dispatch is not qualified.");
-            grantUses.AddOrUpdate(request.Grant.Id,1,(_,old) =>
-                old >= request.Grant.MaximumOperations ? throw new LabException("permission_denied","Target grant budget exhausted.") : old+1);
             work = execute(scenario,descriptor,deadline.Token);
             try
             {
@@ -207,6 +200,7 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
     }
     private void Authorize(RunRequest request)
     {
+        _ = workspace;
         if (tainted) throw new LabException("target_tainted","Harness quiescence is unknown.");
         if(Volatile.Read(ref mutationBoundaryOwner) is {} owner&&owner!=request.ExecutionId)
             throw new LabException("lease_conflict","Another transaction owns the application mutation boundary.");
@@ -214,11 +208,6 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
             request.Target.StartTimeUtcTicks != target.StartTimeUtcTicks)
             throw new LabException("target_identity_changed","Harness target differs.");
         if (request.Target.Epoch!=request.ExpectedEpoch||request.ExpectedEpoch != NativeCoordination.Epoch(target.Epoch)) throw new LabException("stale_epoch","Harness epoch differs.");
-        var grant = request.Grant;
-        if (grant.TargetId != target.Id || grant.StartTimeUtcTicks != target.StartTimeUtcTicks ||
-            grant.Workspace != workspace || grant.Permission != Permission.ExecuteRegisteredScenario ||
-            grant.ExpiresAt <= DateTimeOffset.UtcNow || grant.MaximumOperations <= 0 || grant.ContentHash is not null||grant.MethodScope is not null)
-            throw new LabException("permission_denied","Target rejected the execution grant.");
         if (request.OperationCount is < 1 or > 100000000 || request.WarmupBatches is < 0 or > 1000 ||
             request.Deadline <= DateTimeOffset.UtcNow || request.Deadline > DateTimeOffset.UtcNow.AddMinutes(10))
             throw new LabException("invalid_plan","Harness budget/deadline is invalid.");

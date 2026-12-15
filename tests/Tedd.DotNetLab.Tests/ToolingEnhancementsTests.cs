@@ -17,7 +17,6 @@ public sealed class ToolingEnhancementsTests
 
     private static Tedd.DotNetLab.Contracts.RunRequest MakeRunRequest(ScenarioDescriptor descriptor) =>
         new("exec-1", "run-1", "block-1", descriptor.Id, "baseline", 100, 2, true, !descriptor.IsAsync, 0, TestTarget,
-            new("grant-1", "workspace", TestTarget.Id, 1, Permission.ExecuteRegisteredScenario, DateTimeOffset.UtcNow.AddMinutes(5), 1000),
             DateTimeOffset.UtcNow.AddMinutes(5));
 
     private sealed class TelemetryStimulusScenario : ISynchronousScenario
@@ -103,12 +102,8 @@ public sealed class ToolingEnhancementsTests
         var plan = service.Plan(new("", scenario.Id, scenario.Version, scenario.InputHash, scenario.Variants,
             2, 2048, 1, 42, "jit-and-contention-diagnostic", false, "", false, 60, new()));
 
-        var executeGrant = service.IssueGrant(identity.Id, Permission.ExecuteRegisteredScenario, 120, 4);
-        var observeGrant = service.IssueGrant(identity.Id, Permission.Observe, 120, 1);
-
         var tools = new LabTools(service);
-        var startReq = new StartExecution(identity.Id, "0", plan.Id, executeGrant.Id, "jit-contention-exec",
-            ObservationGrantId: observeGrant.Id);
+        var startReq = new StartExecution(identity.Id, "0", plan.Id, "jit-contention-exec");
 
         var accepted = await tools.Run(startReq);
         Assert.Equal("ok", accepted.Status);
@@ -144,7 +139,7 @@ public sealed class ToolingEnhancementsTests
     }
 
     [Fact, Case("IT-SCAFFOLD-SCRATCH-JITDISASM-001", "FR-SCRATCH-DISASM", "M7", "Integration")]
-    public async Task ScaffoldService_ScratchGrant_AndJitDisasm_EndToEnd()
+    public async Task ScaffoldService_AndJitDisasm_EndToEnd()
     {
         using var workspace = new TestWorkspace();
         string scratchDir = Path.Combine(workspace.Root, "my-scratch-bench");
@@ -181,18 +176,12 @@ public sealed class ToolingEnhancementsTests
         string dllPath = Path.Combine(scratchDir, "bin", "Release", "net10.0", "ScratchBench.dll");
         Assert.True(File.Exists(dllPath), $"Expected output DLL not found at: {dllPath}");
 
-        // 3. Issue ONE scratch grant pair for the scratch directory
+        // 3. Capture JIT Disassembly on the scratch executable
         await using var service = new LabService(workspace.Root);
-        var grantPair = service.IssueScratchGrantPair(scratchDir, 180, 20);
-        Assert.Equal(Permission.Observe, grantPair.ObserveGrant.Permission);
-        Assert.Equal(Permission.ExecuteRegisteredScenario, grantPair.ExecuteGrant.Permission);
-
-        // 4. Capture JIT Disassembly on the scratch executable
         var disasmOp = service.StartJitDisasm(
             methodFilter: "*Execute*",
             scenarioId: "scratch-bench",
             variant: "candidate",
-            grantId: grantPair.ExecuteGrant.Id,
             idempotencyKey: "test-scratch-disasm-1",
             executablePath: dllPath,
             operations: 100,
@@ -216,9 +205,9 @@ public sealed class ToolingEnhancementsTests
         var queryJson = JsonSerializer.SerializeToNode(queryObj, Wire.Json)!.AsObject();
         Assert.True(queryJson["matched_methods"]!.GetValue<int>() > 0);
 
-        // 6. Test grant durability across recompile under the same scratch directory without a new grant!
+        // 5. Recompile under the same scratch directory and run disasm #2 on the rebuilt DLL
         // Append a dummy comment to Program.cs and rebuild
-        await File.AppendAllTextAsync(scaffold.ProgramPath, "\n// Durable grant verification rebuild comment\n");
+        await File.AppendAllTextAsync(scaffold.ProgramPath, "\n// Rebuild verification comment\n");
 
         var rebuildPsi = new ProcessStartInfo("dotnet")
         {
@@ -241,12 +230,10 @@ public sealed class ToolingEnhancementsTests
         await rebuildProcess.WaitForExitAsync();
         Assert.Equal(0, rebuildProcess.ExitCode);
 
-        // Verify the SAME grant still authorizes disasm run #2 on the rebuilt DLL
         var disasmOp2 = service.StartJitDisasm(
             methodFilter: "*Execute*",
             scenarioId: "scratch-bench",
             variant: "candidate",
-            grantId: grantPair.ExecuteGrant.Id,
             idempotencyKey: "test-scratch-disasm-2",
             executablePath: dllPath,
             operations: 100,
@@ -260,14 +247,13 @@ public sealed class ToolingEnhancementsTests
     }
 
     [Fact, Case("IT-CLI-FORWARD-001", "FR-CLI-FORWARD", "M0", "Integration")]
-    public async Task SharedController_ForwardsCliGrantCommandsOverPipe()
+    public async Task SharedController_ForwardsCliCommandsOverPipe()
     {
         using var workspace = new TestWorkspace();
-        string scratchDir = Path.Combine(workspace.Root, "scratch-area");
-        Directory.CreateDirectory(scratchDir);
+        string[] cliArgs = ["call", workspace.Root, "lab.experiment", "--request", "{\"action\":\"create_hypothesis\",\"mechanism\":\"forwarded\",\"prediction\":\"persisted\",\"evidence_ids\":[]}"];
 
         // When controller.lock does NOT exist, TryForwardCliAsync returns null (falls back to local execution)
-        var noForward = await SharedController.TryForwardCliAsync(workspace.Root, ["grant-scratch", workspace.Root, scratchDir, "60", "5"], null);
+        var noForward = await SharedController.TryForwardCliAsync(workspace.Root, cliArgs, null);
         Assert.Null(noForward);
 
         // Start shared controller session
@@ -283,16 +269,15 @@ public sealed class ToolingEnhancementsTests
 
         try
         {
-            // Now invoke TryForwardCliAsync with a grant-scratch command
+            // Now invoke TryForwardCliAsync with a CLI command
             var forwarded = await SharedController.TryForwardCliAsync(
                 workspace.Root,
-                ["grant-scratch", workspace.Root, scratchDir, "120", "10"],
+                cliArgs,
                 null);
 
             Assert.NotNull(forwarded);
             Assert.Equal(0, forwarded.ExitCode);
-            Assert.Contains("execute_grant", forwarded.StandardOutput);
-            Assert.Contains("observe_grant", forwarded.StandardOutput);
+            Assert.Contains("\"status\":\"ok\"", forwarded.StandardOutput);
         }
         finally
         {
@@ -300,9 +285,9 @@ public sealed class ToolingEnhancementsTests
             try { await controllerTask; } catch (OperationCanceledException) { }
         }
 
-        // Re-check through catalog after controller stops that the grant was recorded
+        // Re-check through catalog after controller stops that the record was persisted
         await using var service = new LabService(workspace.Root);
-        var grants = service.Catalog.List("grant");
-        Assert.True(grants.Rows.Count >= 2, "Scratch grant pair should be written into catalog.");
+        var hypotheses = service.Catalog.List("hypothesis");
+        Assert.Single(hypotheses.Rows);
     }
 }

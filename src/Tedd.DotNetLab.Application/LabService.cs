@@ -123,46 +123,6 @@ public sealed partial class LabService : IAsyncDisposable
         Upsert(target.Identity.Id,"target",target with { Identity=handshake.Target,Capabilities=capabilities });
         return handshake;
     }
-    // This entry point is for the local CLI. It is not an MCP tool.
-    public Grant IssueGrant(string targetId,Permission permission,int seconds,int maximumOperations)
-    {
-        if(permission is not (Permission.Observe or Permission.ExecuteRegisteredScenario or Permission.InspectLiveCode))
-            throw new LabException("capability_unsupported","Live inspection and mutation grants require a certified profiler.");
-        if(seconds is <1 or >86400||maximumOperations is <1 or >100000)
-            throw new LabException("invalid_request",$"Grant budget is invalid (seconds must be in [1, 86400], got {seconds}; maximum_operations must be in [1, 100000], got {maximumOperations}).");
-        var target=ResolveTarget(targetId).Identity;
-        if(permission==Permission.InspectLiveCode&&Target(target.Id).Capabilities["native_inspection"].State!=CapabilityState.Supported)
-            throw new LabException("capability_unsupported","Verify the profiler qualification before issuing an inspection grant.");
-        targets.Verify(target,target.Epoch);
-        var grant=new Grant(Wire.Id("grant"),Catalog.Root,target.Id,target.StartTimeUtcTicks,permission,
-            DateTimeOffset.UtcNow.AddSeconds(seconds),maximumOperations);
-        Catalog.Put(grant.Id,"grant",grant);
-        return grant;
-    }
-    // Local CLI only: issues a renewed grant copying an existing grant's scope with an extended expiration and optional budget.
-    public Grant RenewGrant(string grantId,int seconds,int? maximumOperations=null)
-    {
-        if(seconds is <1 or >86400)
-            throw new LabException("invalid_request",$"Grant renewal seconds must be in [1, 86400], got {seconds}.");
-        if(maximumOperations is <1 or >100000)
-            throw new LabException("invalid_request",$"maximum_operations must be in [1, 100000], got {maximumOperations}.");
-        var record=Catalog.Get(grantId);
-        if(record.Kind!="grant") throw new LabException("invalid_request","Expected an issued grant ID.");
-        var existing=Catalog.Get<Grant>(grantId);
-        if(existing.Workspace!=Catalog.Root) throw new LabException("permission_denied","Grant belongs to a different workspace.");
-        int nextMax=maximumOperations??existing.MaximumOperations;
-        var renewed=existing with { Id=Wire.Id("grant"),ExpiresAt=DateTimeOffset.UtcNow.AddSeconds(seconds),MaximumOperations=nextMax };
-        Catalog.Put(renewed.Id,"grant",renewed);
-        return renewed;
-    }
-    private Grant Authorize(string grantId,TargetIdentity target,Permission permission)
-    {
-        if(Catalog.Get(grantId).Kind!="grant") throw new LabException("permission_denied","Expected an issued grant ID.");
-        var grant=Catalog.Get<Grant>(grantId);
-        Policies.Authorize(grant,Catalog.Root,target,permission,DateTimeOffset.UtcNow);
-        targets.Verify(target,target.Epoch);
-        return grant;
-    }
     public Hypothesis Hypothesis(string mechanism,string prediction,IReadOnlyList<string> evidence,
         string? id=null,long? expectedRevision=null,string state="proposed")
     {
@@ -254,22 +214,20 @@ public sealed partial class LabService : IAsyncDisposable
         Catalog.Put(decision.Id,"decision",decision);
         return decision;
     }
-    public Operation StartCapture(string targetId,long epoch,string profile,int seconds,string grantId,string key)
+    public Operation StartCapture(string targetId,long epoch,string profile,int seconds,string key)
     {
         var target=Target(targetId).Identity;
         targets.Verify(target,epoch);
-        var grant=AuthorizeTargetOrScratchAsync(grantId,target,Permission.Observe,null,CancellationToken.None).GetAwaiter().GetResult();
         var resolved=Profiles.Resolve(profile);
         if(resolved.Providers.Count==0||seconds<1||seconds>Limits.MaximumDurationSeconds)
             throw new LabException("invalid_plan","Invalid capture profile or duration.");
-        string hash=Wire.Hash(new { targetId,epoch,profile_hash=resolved.Hash,seconds,grantId });
+        string hash=Wire.Hash(new { targetId,epoch,profile_hash=resolved.Hash,seconds });
         return Start("capture",target,key,hash,async(op,token)=>
         {
             Capture capture;
             using(var permit=await activityScheduler.EnterMeasurementAsync(token))
             {
-                await ReauthorizeTargetOrScratchAsync(grant,target,Permission.Observe,null,token);
-                Catalog.UseGrant(grant);
+                targets.Verify(target,epoch);
                 capture=await new EventPipeCollector(Catalog,Artifacts,targets,new EventPipeSessionFactory(),Limits)
                     .CaptureAsync(op.Id,target,profile,seconds,token,stopRequested:jobs[op.Id].Stop.Task);
             }
@@ -278,36 +236,22 @@ public sealed partial class LabService : IAsyncDisposable
             return true;
         });
     }
-    private void EnsureGrantBudget(Grant grant,int requiredOperations)
-    {
-        int used=Catalog.GrantUsedOperations(grant.Id);
-        int remaining=Math.Max(0,grant.MaximumOperations-used);
-        if(remaining<requiredOperations)
-            throw new LabException(
-                "permission_denied",
-                $"Grant '{grant.Id}' operation budget insufficient ({used}/{grant.MaximumOperations} operations used; remaining_operations={remaining}, required_operations={requiredOperations}).",
-                $"Issue a new grant with at least {requiredOperations} operations (for scratch harnesses, use dotnetlab grant-scratch <workspace> <scratch-dir> {grant.Permission.ToString().ToLowerInvariant()} <seconds> <max-ops>).");
-    }
-    public async Task<Operation> StartExecutionAsync(string targetId,long epoch,string planId,string grantId,
-        string key,CancellationToken cancellation,string? observationGrantId=null)
+    public async Task<Operation> StartExecutionAsync(string targetId,long epoch,string planId,
+        string key,CancellationToken cancellation)
     {
         var initial=Target(targetId).Identity;
         targets.Verify(initial,epoch);
-        var grant=await AuthorizeTargetOrScratchAsync(grantId,initial,Permission.ExecuteRegisteredScenario,null,cancellation);
         if(Catalog.Get(planId).Kind!="plan") throw new LabException("invalid_request","Expected frozen plan ID.");
         var plan=Catalog.Get<ExperimentPlan>(planId); Policies.Validate(plan);
-        EnsureGrantBudget(grant,checked(plan.Blocks*plan.Variants.Count));
         if(plan.Baseline is not null) await VerifyBaselineAsync(plan.Baseline,cancellation);
         bool hasCapture=Profiles.Resolve(plan.Profile).Providers.Count>0;
-        Grant? observationGrant=!hasCapture?null:await AuthorizeTargetOrScratchAsync(observationGrantId??throw new LabException("permission_denied","Diagnostic execution requires a separate observation grant."),initial,Permission.Observe,null,cancellation);
-        if(observationGrant is not null) EnsureGrantBudget(observationGrant,1);
         var handshake=await ScenariosAsync(targetId,cancellation);
         if(handshake.Target.Epoch!=epoch) throw new LabException("stale_epoch","Scenario epoch differs from the frozen execution request.");
         if(handshake.Tainted) throw new LabException("target_tainted","Harness is tainted.");
         if(plan.Profile=="quiet-validation"&&handshake.ProbeHelper?.Active==true)
             throw new LabException("observer_mismatch","Quiet validation requires inactive selected probes.");
         if(plan.Profile=="targeted-probes"&&(handshake.ProbeHelper?.Active!=true||string.IsNullOrEmpty(handshake.ProbeHelper.ActivePlanHash)))
-            throw new LabException("profile_requires_probes","Targeted-probes execution requires a granted and verified installed probe plan.");
+            throw new LabException("profile_requires_probes","Targeted-probes execution requires a verified installed probe plan.");
         Tedd.DotNetLab.Transport.Local.ProfilerHandshake? qualifiedNative=null;
         if(OperatingSystem.IsLinux()&&handshake.Runtime?.NativeProfilerPresent==true)
         {
@@ -326,7 +270,7 @@ public sealed partial class LabService : IAsyncDisposable
         VerifyBaselineTarget(plan,handshake,descriptor,observer,compilation);
         if(plan.Profile=="targeted-probes"&&!(descriptor.MutationScopes?.Contains(handshake.ProbeHelper!.MethodScope!)??false))
             throw new LabException("scenario_scope_mismatch","Targeted-probes scenario does not declare the selected method scope.");
-        string hash=Wire.Hash(new { targetId,epoch,plan_id=planId,plan_hash=Wire.Hash(plan),grantId,observationGrantId });
+        string hash=Wire.Hash(new { targetId,epoch,plan_id=planId,plan_hash=Wire.Hash(plan) });
         return Start("execution",handshake.Target,key,hash,async(op,token)=>
         {
             var execution=new ExecutionRecord(Wire.Id("exec"),plan.Id,Wire.Hash(plan),handshake.Target,"running",[],DateTimeOffset.UtcNow);
@@ -344,7 +288,7 @@ public sealed partial class LabService : IAsyncDisposable
             {
                 if(hasCapture)
                 {
-                    await ReauthorizeTargetOrScratchAsync(observationGrant!,handshake.Target,Permission.Observe,handshake,deadline.Token); Catalog.UseGrant(observationGrant!);
+                    targets.Verify(handshake.Target,epoch);
                     var collecting=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     captureTask=new EventPipeCollector(Catalog,Artifacts,targets,new EventPipeSessionFactory(),Limits)
                         .CaptureAsync(op.Id,handshake.Target,plan.Profile,plan.MaximumDurationSeconds,deadline.Token,
@@ -366,12 +310,9 @@ public sealed partial class LabService : IAsyncDisposable
                         var beforeCompilation=await CompilationRegimeAsync(handshake.Target,currentHandshake.Runtime,plan,descriptor,control,deadline.Token);
                         if(Wire.Hash(beforeCompilation)!=Wire.Hash(compilation)) throw new LabException("run_identity_changed","Compilation regime changed before measurement.");
                         VerifyBaselineTarget(plan,currentHandshake,descriptor,observer,compilation);
-                        await ReauthorizeTargetOrScratchAsync(grant,handshake.Target,Permission.ExecuteRegisteredScenario,currentHandshake,deadline.Token);
-                        Catalog.UseGrant(grant);
                         string runId=Wire.Id("run");
-                        var targetGrant=BindTargetGrant(grant,handshake.Target);
                         var request=new RunRequest(execution.Id,runId,blockId,plan.ScenarioId,order[arm],
-                            plan.OperationsPerRun,plan.WarmupBatches,true,!descriptor.IsAsync,epoch,handshake.Target,targetGrant,end);
+                            plan.OperationsPerRun,plan.WarmupBatches,true,!descriptor.IsAsync,epoch,handshake.Target,end);
                         var measurement=await ExecuteMeasuredAsync(request,deadline.Token,executionPermit);
                         Policies.Validate(measurement);
                         if(!measurement.Correct||!measurement.Quiescent||measurement.ExecutionId!=execution.Id||

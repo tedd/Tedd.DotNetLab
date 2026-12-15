@@ -85,17 +85,13 @@ public sealed class ProfilerTests
             var target=new Tedd.DotNetLab.Collector.EventPipe.Targets().Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
             string dll=Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll");
             var method=Assert.Single(Tedd.DotNetLab.Analysis.Native.PeInspector.Methods(dll,"fixture","NativeFixture.Value").Rows);
-            var grant=new Grant("native-grant",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,
-                DateTimeOffset.UtcNow.AddMinutes(1),10);
             var client=new ProfilerClient();
-            object Request(Grant supplied,long epoch=0)=>new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,
-                process_id=target.ProcessId,start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,grant=supplied,
+            object Request(long epoch=0)=>new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,
+                process_id=target.ProcessId,start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,
                 selector=new { module_mvid=method.ModuleMvid,method_token=method.Token } };
-            Assert.Equal("permission_denied",(await Assert.ThrowsAsync<LabException>(()=>client.SendAsync(target,
-                Request(grant with { Workspace=workspace.Root+"-other" }),CancellationToken.None))).Code);
             Assert.Equal("stale_epoch",(await Assert.ThrowsAsync<LabException>(()=>client.SendAsync(target,
-                Request(grant,1),CancellationToken.None))).Code);
-            var reply=(await client.SendAsync(target,Request(grant),CancellationToken.None))
+                Request(1),CancellationToken.None))).Code);
+            var reply=(await client.SendAsync(target,Request(),CancellationToken.None))
                 .Deserialize<Tedd.DotNetLab.Analysis.Native.NativeSnapshotReply>(Wire.Json)!;
             Assert.False(reply.CodeRewrittenForInspection);
             Assert.False(reply.Perturbation.RuntimeSuspended);

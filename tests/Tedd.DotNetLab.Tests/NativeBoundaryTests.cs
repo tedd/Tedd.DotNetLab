@@ -16,10 +16,8 @@ public sealed class NativeBoundaryTests
         {
             var target=new Tedd.DotNetLab.Collector.EventPipe.Targets().Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
             var methods=PeInspector.Methods(Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll"),"fixture","NativeFixture").Rows;
-            var grant=new Grant("boundary",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,
-                DateTimeOffset.UtcNow.AddMinutes(1),10);
             object Request(string name,string? hash=null)=>new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,
-                process_id=target.ProcessId,start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,grant,
+                process_id=target.ProcessId,start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,
                 selector=hash is null ? (object)new { module_mvid=methods.Single(m=>m.Name==name).ModuleMvid,
                     method_token=methods.Single(m=>m.Name==name).Token } : new { module_mvid=methods.Single(m=>m.Name==name).ModuleMvid,
                     method_token=methods.Single(m=>m.Name==name).Token,module_hash=hash } };

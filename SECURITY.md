@@ -1,6 +1,6 @@
 # Security and vulnerability reporting
 
-Tedd.DotNetLab operates under the developer's local operating-system account. Use a private local workspace and trusted application builds. Workspace grants limit controller actions; they do not isolate an application or defend against another process that can modify the same account's files. A registered scenario or normal-build confirmation executes application code, including startup and cleanup. Review those effects and the resolved environment before granting execution.
+Tedd.DotNetLab operates under the developer's local operating-system account. Use a private local workspace and trusted application builds. DotNetLab does not isolate an application or defend against another process that can modify the same account's files. A registered scenario or normal-build confirmation executes application code, including startup and cleanup. Review those effects and the resolved environment before running execution.
 
 Diagnostic traces, scenario inputs, symbols, and retained notebook records may contain sensitive information. Inspect the export inclusion list and privacy policy before sharing evidence. A filtered export can omit raw traces; it does not redact an included NetTrace in place. Keep workspace permissions restricted and do not include credentials or raw diagnostic files in a public report.
 

@@ -23,10 +23,8 @@ public sealed class NativeDiagnosticExecutionTests
                 var handshake=await service.ScenariosAsync(prepared.Target.Id,CancellationToken.None);
                 var gc=handshake.Scenarios.Single(s=>s.Id=="gc-window");
                 var originalPlan=service.Plan(new("",gc.Id,gc.Version,gc.InputHash,gc.Variants,2,2048,1,94,profile,false,"",false,60,new()));
-                var execute=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,180,32);
-                var observe=service.IssueGrant(prepared.Target.Id,Permission.Observe,180,2);
                 var tools=new LabTools(service);
-                var original=await Run(tools,service,new(prepared.Target.Id,"0",originalPlan.Id,execute.Id,"original-diagnostic",observe.Id));
+                var original=await Run(tools,service,new(prepared.Target.Id,"0",originalPlan.Id,"original-diagnostic"));
                 await VerifyCapture(service,original,profile,"original_normal_compile",null,null);
                 var originalSummary=await service.AnalysisAsync(original.AnalysisId!);
                 if(profile!="runtime-metrics-context") Assert.NotEmpty(originalSummary.GcCycles);
@@ -35,23 +33,22 @@ public sealed class NativeDiagnosticExecutionTests
 
                 var control=await CompilationAdmissionTests.Control(service,prepared.Target,prepared.Candidate);
                 var candidate=await CompilationAdmissionTests.Candidate(service,prepared.InspectionId,prepared.Candidate.OriginalIlHash);
-                var mutate=service.IssueMutationGrant(prepared.Target.Id,candidate.Id,180,8);
                 var applied=await ServiceTests.Wait(service,(await service.ApplyCilAsync(prepared.Target.Id,control.RestoredEpoch,candidate.Id,
-                    mutate.Id,execute.Id,"native-value","apply-diagnostic")).Id);
+                    "native-value","apply-diagnostic")).Id);
                 Assert.True(applied.State==OperationState.Completed,Wire.Serialize(applied));
                 var outcome=service.Catalog.Get<MutationOutcome>(applied.ResultId!);
                 var root=service.Catalog.List("mutation").Rows.Select(row=>Wire.Deserialize<MutationRoot>(row.Json)).Single(item=>item.OperationId==applied.Id);
                 var value=(await service.ScenariosAsync(prepared.Target.Id,CancellationToken.None)).Scenarios.Single(s=>s.Id=="native-value");
                 var draft=new ExperimentPlan("",value.Id,value.Version,value.InputHash,value.Variants,2,1000,1,95,profile,false,"",false,60,new());
                 var unqualified=service.Plan(draft);
-                var denied=await tools.Run(new StartExecution(prepared.Target.Id,outcome.Epoch.ToString(),unqualified.Id,execute.Id,"missing-control",observe.Id));
+                var denied=await tools.Run(new StartExecution(prepared.Target.Id,outcome.Epoch.ToString(),unqualified.Id,"missing-control"));
                 Assert.Equal("compilation_control_required",denied.Code); Assert.Single(service.Catalog.List("execution").Rows);
                 var qualified=service.Plan(draft,compilationControlId:control.Id);
-                var execution=await Run(tools,service,new(prepared.Target.Id,outcome.Epoch.ToString(),qualified.Id,execute.Id,"candidate-diagnostic",observe.Id));
+                var execution=await Run(tools,service,new(prepared.Target.Id,outcome.Epoch.ToString(),qualified.Id,"candidate-diagnostic"));
                 await VerifyCapture(service,execution,profile,"candidate_rejit",candidate.BodyHash,control.Id);
                 Assert.All(service.Compare(execution.Id),comparison=>Assert.False(comparison.PromotionEligible));
                 executionId=execution.Id; analysisId=execution.AnalysisId!; summaryHash=Wire.Hash(await service.AnalysisAsync(analysisId));
-                var restored=await ServiceTests.Wait(service,(await service.RestoreCilAsync(root.Id,outcome.Epoch,mutate.Id,execute.Id,"diagnostic-restore")).Id);
+                var restored=await ServiceTests.Wait(service,(await service.RestoreCilAsync(root.Id,outcome.Epoch,"diagnostic-restore")).Id);
                 Assert.True(restored.State==OperationState.Completed,Wire.Serialize(restored));
                 Assert.True(service.Catalog.Get<MutationOutcome>(restored.ResultId!).Restored);
             }

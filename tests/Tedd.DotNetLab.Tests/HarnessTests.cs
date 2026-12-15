@@ -9,7 +9,6 @@ public sealed class HarnessTests
     private static readonly TargetIdentity Target = new("test",1,1,"test","10.0.12","x64");
     private static RunRequest Request(ScenarioDescriptor descriptor,DateTimeOffset? deadline=null) =>
         new("exec","run","block",descriptor.Id,"baseline",3,1,true,!descriptor.IsAsync,0,Target,
-            new("grant","workspace",Target.Id,1,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddMinutes(1),100),
             deadline ?? DateTimeOffset.UtcNow.AddMinutes(1));
     [Fact, Case("UT-HAR-001", "FR-037", "M2", "Unit")]
     public async Task Sync_Lifecycle_ResetsAfterWarmupAndCleansOnce()
@@ -103,9 +102,7 @@ public sealed class HarnessTests
             var scenario = handshake.Scenarios.Single(s => s.Id=="cpu-sum");
             foreach (string variant in scenario.Variants)
             {
-                var request = Request(scenario) with { Target=handshake.Target,Variant=variant,OperationCount=100,
-                    Grant=new("local-grant",workspace.Root,handshake.Target.Id,handshake.Target.StartTimeUtcTicks,
-                        Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddMinutes(1),10) };
+                var request = Request(scenario) with { Target=handshake.Target,Variant=variant,OperationCount=100 };
                 var result = await client.ExecuteAsync(request,CancellationToken.None);
                 Assert.True(result.Correct);
                 Assert.Equal(100,result.CompletedOperations);

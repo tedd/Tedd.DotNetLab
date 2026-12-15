@@ -32,8 +32,7 @@ public sealed class ControllerResourceTests
                 var target=service.Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
                 var scenario=(await service.ScenariosAsync(target.Id,CancellationToken.None)).Scenarios.Single(s=>s.Id=="cpu-sum");
                 var plan=service.CreateIndividualLatencyPlan(scenario.Id,scenario.Version,scenario.InputHash,"baseline",20);
-                var grant=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,60,1);
-                var complete=await ServiceTests.Wait(service,(await service.StartIndividualLatenciesAsync(target.Id,0,plan.Id,grant.Id,"resource-run",CancellationToken.None)).Id);
+                var complete=await ServiceTests.Wait(service,(await service.StartIndividualLatenciesAsync(target.Id,0,plan.Id,"resource-run",CancellationToken.None)).Id);
                 Assert.Equal(OperationState.Completed,complete.State); operationId=complete.Id;
                 var evidence=await service.ControllerResourcesAsync(operationId); var run=service.Catalog.Get<IndividualLatencyRun>(complete.ResultId!);
                 Assert.Equal(Availability.Available,evidence.Availability); Assert.Equal(Environment.ProcessId,evidence.Before!.ProcessId); Assert.NotEqual(process.Id,evidence.Before.ProcessId);
@@ -53,7 +52,7 @@ public sealed class ControllerResourceTests
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root,collectControllerResources:false);
         var hypothesis=service.Hypothesis("test","test",[]); var plan=await service.PrepareExportAsync([hypothesis.Id],[],true,1048576,60);
-        var grant=service.IssueExportGrant(plan.Id,60,1); var completed=await ServiceTests.Wait(service,service.StartExport(plan.Id,grant.Id,"no-resource-probe").Id);
+        var completed=await ServiceTests.Wait(service,service.StartExport(plan.Id,"no-resource-probe").Id);
         Assert.Equal(OperationState.Completed,completed.State); var evidence=await service.ControllerResourcesAsync(completed.Id);
         Assert.Equal(Availability.NotCollected,evidence.Availability); Assert.Null(evidence.Before); Assert.Null(evidence.After); Assert.Null(evidence.CpuDeltaTicks);
         Assert.Null(evidence.ApproximateAllocatedDeltaBytes); Assert.Empty(service.Catalog.List("controller_resource_snapshot").Rows);
@@ -69,9 +68,7 @@ public sealed class ControllerResourceTests
                 if(item.Phase=="control_original_body_rejit_completed"&&!process.HasExited) process.Kill(true);
             });
             var source=await CompilationControlTests.Prepare(service,process.Id); var plan=await service.CreateCompilationControlAsync(source.Candidate.Id,"native-value",blocks:1);
-            var mutation=service.IssueMutationGrant(source.Target.Id,source.Candidate.Id,120,1); var execute=service.IssueGrant(source.Target.Id,Permission.ExecuteRegisteredScenario,120,4);
-            var inspect=service.IssueGrant(source.Target.Id,Permission.InspectLiveCode,120,12);
-            var complete=await ServiceTests.Wait(service,(await service.StartCompilationControlAsync(plan.Id,mutation.Id,execute.Id,inspect.Id,"resource-taint")).Id);
+            var complete=await ServiceTests.Wait(service,(await service.StartCompilationControlAsync(plan.Id,"resource-taint")).Id);
             Assert.Equal(OperationState.Tainted,complete.State); var evidence=await service.ControllerResourcesAsync(complete.Id);
             Assert.Equal(Availability.NotCollected,evidence.Availability); Assert.NotNull(evidence.Before); Assert.Null(evidence.After); Assert.Null(evidence.CpuDeltaTicks);
             Assert.Equal("controller_resource_unavailable",service.Catalog.Get(complete.Id+"-controller-after").Kind);
@@ -85,8 +82,7 @@ public sealed class ControllerResourceTests
         try
         {
             await using var service=new LabService(workspace.Root); var target=service.Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
-            var grant=service.IssueGrant(target.Id,Permission.Observe,60,1);
-            var operation=service.StartCapture(target.Id,0,"baseline-context",2,grant.Id,"overlapping-controller-query");
+            var operation=service.StartCapture(target.Id,0,"baseline-context",2,"overlapping-controller-query");
             var sample=service.ControllerResources(); Assert.True(sample.OtherActiveOperations>0);
             Assert.Equal("explicit_query_target_timing_may_overlap",sample.Placement);
             Assert.Equal(OperationState.Completed,(await ServiceTests.Wait(service,operation.Id)).State);

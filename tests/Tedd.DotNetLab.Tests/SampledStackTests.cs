@@ -59,8 +59,7 @@ public sealed class SampledStackTests
             try
             {
                 var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
-                var grant=service.IssueGrant(identity.Id,Permission.Observe,120,1);
-                var captured=await ServiceTests.Wait(service,service.StartCapture(identity.Id,identity.Epoch,"cpu-diagnostic",3,grant.Id,"cpu-capture").Id);
+                var captured=await ServiceTests.Wait(service,service.StartCapture(identity.Id,identity.Epoch,"cpu-diagnostic",3,"cpu-capture").Id);
                 Assert.Equal(OperationState.Completed,captured.State); var capture=service.Catalog.Get<Capture>(captured.ResultId!); traceId=capture.ArtifactId!;
                 var rawSummary=await service.AnalysisAsync(service.Catalog.List("analysis").Rows.Single().Id);
                 Assert.True(rawSummary.ManagedSampleCount>0,Wire.Serialize(rawSummary.EventCounts));

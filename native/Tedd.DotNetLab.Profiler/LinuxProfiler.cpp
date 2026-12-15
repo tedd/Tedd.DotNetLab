@@ -62,7 +62,6 @@ class LinuxProfiler final : public CallbackBase {
     std::atomic<ULONG> references{1}; ICorProfilerInfo12* info=nullptr;
     Fd stopping; std::thread worker; std::atomic<bool> stopped{false};
     unsigned long long start=0; std::string target,workspace;
-    NativeAuthorization authorization;
     Inlining inlining;
     std::unique_ptr<Mutation> mutation;
     json Handle(const json& request) {
@@ -76,8 +75,7 @@ class LinuxProfiler final : public CallbackBase {
             InspectionLease lease;
             for(auto field=request.begin();field!=request.end();++field)
                 if(field.key()!="schema_version"&&field.key()!="action"&&field.key()!="process_id"&&field.key()!="target_id"&&field.key()!="start_time_utc_ticks"&&
-                    field.key()!="expected_target_epoch"&&field.key()!="grant"&&field.key()!="selector") throw Failure("invalid_request","Unknown snapshot field.");
-            authorization.CheckGrant(request,"inspect_live_code",target,start,workspace,executionEpoch.load());
+                    field.key()!="expected_target_epoch"&&field.key()!="selector") throw Failure("invalid_request","Unknown snapshot field.");
             auto result=Inspector(info,observedCodeEpoch).Snapshot(request,target,executionEpoch.load());
             mutation->Label(result);
             auto selected=Inspector(info,observedCodeEpoch).Resolve(request.at("selector"));
@@ -95,14 +93,14 @@ class LinuxProfiler final : public CallbackBase {
             return mutation->Status();
         }
         if(action=="preflight"||action=="apply"||action=="verify_mutation"||action=="restore"||action=="reconcile_mutation") {
-            static const std::set<std::string> fields={"schema_version","action","target_id","process_id","start_time_utc_ticks","expected_target_epoch","grant","selector","transaction_id","body","base_il_hash","inliners","probe","probe_id","helper_hash","enter_token","exit_token","exceptional_exit_token","probe_local_signature","probe_local_count","return_local","body_policy"};
+            static const std::set<std::string> fields={"schema_version","action","target_id","process_id","start_time_utc_ticks","expected_target_epoch","selector","transaction_id","body","base_il_hash","inliners","probe","probe_id","helper_hash","enter_token","exit_token","exceptional_exit_token","probe_local_signature","probe_local_count","return_local","body_policy"};
             for(auto field=request.begin();field!=request.end();++field) if(!fields.contains(field.key())) throw Failure("invalid_request","Unknown Linux mutation field.");
             if(linux_platform::Environment("DOTNETLAB_DISPOSABLE")!="1") throw Failure("capability_unsupported","Linux mutation requires an explicitly disposable startup target.");
             InspectionLease lease; auto body=DecodeBase64(request.value("body","")); const auto& selector=request.at("selector");
             if(selector.value("module_hash","").size()!=64) throw Failure("invalid_request","Mutation requires an explicit module hash.");
             if(!Mutation::ManagedPolicy(request)) CilArguments(selector.value("signature",""));
             auto scope=selector.value("module_mvid","")+"/"+selector.value("method_token","")+"/"+selector.value("module_hash","");
-            authorization.CheckGrant(request,request.value("probe",false)?"install_probes":"replace_il",target,start,workspace,executionEpoch.load(),MutationGrantHash(request,body),scope);
+            ValidateInliners(request);
             Check(info->InitializeCurrentThread(),"InitializeCurrentThread");
             USHORT instance=0,major=0,minor=0,build=0,qfe=0; COR_PRF_RUNTIME_TYPE runtime=COR_PRF_CORE_CLR;
             WCHAR version[256]{}; ULONG needed=0;

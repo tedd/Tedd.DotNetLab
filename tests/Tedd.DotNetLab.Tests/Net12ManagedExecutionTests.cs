@@ -175,13 +175,12 @@ public sealed class Net12ManagedExecutionTests
             var scenario=handshake.Scenarios.Single(item=>item.Id=="cpu-sum");
             var plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,1,100,1,42,
                 "quiet-validation",false,"",false,60,new(),TargetRuntimeVersion:version));
-            var grant=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,60,4);
-            var operation=await service.StartExecutionAsync(target.Id,0,plan.Id,grant.Id,"selected-installed",CancellationToken.None);
+            var operation=await service.StartExecutionAsync(target.Id,0,plan.Id,"selected-installed",CancellationToken.None);
             var completed=await ServiceTests.Wait(service,operation.Id);
             Assert.True(completed.State==OperationState.Completed,completed.ErrorCode);
             var mismatched=service.Plan(plan with { TargetRuntimeVersion="99.0.0" });
             Assert.Equal("not_comparable",(await Assert.ThrowsAsync<LabException>(()=>service.StartExecutionAsync(target.Id,0,
-                mismatched.Id,grant.Id,"mismatched-installed",CancellationToken.None))).Code);
+                mismatched.Id,"mismatched-installed",CancellationToken.None))).Code);
             await process.StandardInput.WriteLineAsync();
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
             Assert.True(process.ExitCode==0,await process.StandardError.ReadToEndAsync());
@@ -224,25 +223,24 @@ public sealed class Net12ManagedExecutionTests
                     Blocks:1,OperationsPerRun:100,TargetRuntimeVersion:RuntimeSupport.Net12Development));
                 Assert.True(response.Status=="ok",Wire.Serialize(response));
                 var plan=response.Data!.Value.Deserialize<ExperimentPlan>(Wire.Json)!;
-                var grant=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,60,10);
-                var operation=await service.StartExecutionAsync(target.Id,0,plan.Id,grant.Id,"selected-core-run",CancellationToken.None);
+                var operation=await service.StartExecutionAsync(target.Id,0,plan.Id,"selected-core-run",CancellationToken.None);
                 var completed=await ServiceTests.Wait(service,operation.Id);
                 Assert.True(completed.State==OperationState.Completed,completed.ErrorCode);
                 var execution=service.Catalog.Get<ExecutionRecord>(completed.ResultId!);
                 Assert.Equal(RuntimeSupport.Net12Development,execution.Target.RuntimeVersion); Assert.Equal(2,execution.RunIds.Count);
                 var individual=service.CreateIndividualLatencyPlan(scenario.Id,scenario.Version,scenario.InputHash,"baseline",3,
                     targetRuntimeVersion:RuntimeSupport.Net12Development);
-                var individualOperation=await service.StartIndividualLatenciesAsync(target.Id,0,individual.Id,grant.Id,"selected-core-run-individual",CancellationToken.None);
+                var individualOperation=await service.StartIndividualLatenciesAsync(target.Id,0,individual.Id,"selected-core-run-individual",CancellationToken.None);
                 var individualCompleted=await ServiceTests.Wait(service,individualOperation.Id);
                 Assert.True(individualCompleted.State==OperationState.Completed,individualCompleted.ErrorCode);
                 Assert.Equal(images,service.Catalog.Get<IndividualLatencyRun>(individualCompleted.ResultId!).Runtime.RuntimeImages);
                 var mismatch=service.Plan(plan with { TargetRuntimeVersion="12.0.1-dev" });
-                Assert.Equal("not_comparable",(await Assert.ThrowsAsync<LabException>(()=>service.StartExecutionAsync(target.Id,0,mismatch.Id,grant.Id,
+                Assert.Equal("not_comparable",(await Assert.ThrowsAsync<LabException>(()=>service.StartExecutionAsync(target.Id,0,mismatch.Id,
                     "mismatched-core-run",CancellationToken.None))).Code);
                 var mismatchedIndividual=service.CreateIndividualLatencyPlan(scenario.Id,scenario.Version,scenario.InputHash,"baseline",3,
                     targetRuntimeVersion:"12.0.1-dev");
                 Assert.Equal("not_comparable",(await Assert.ThrowsAsync<LabException>(()=>service.StartIndividualLatenciesAsync(target.Id,0,
-                    mismatchedIndividual.Id,grant.Id,"mismatched-core-run-individual",CancellationToken.None))).Code);
+                    mismatchedIndividual.Id,"mismatched-core-run-individual",CancellationToken.None))).Code);
             }
             await process.StandardInput.WriteLineAsync();
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));

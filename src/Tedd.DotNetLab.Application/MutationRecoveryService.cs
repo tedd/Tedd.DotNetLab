@@ -5,7 +5,7 @@ using Tedd.DotNetLab.Domain;
 namespace Tedd.DotNetLab.Application;
 
 public record MutationRecoveryRoot(string Id,string OperationId,string SourceTransactionId,string SourceOperationId,
-    string SourceJournalHeadHash,string CandidateId,string CandidateHash,TargetIdentity Target,string GrantId,string ExecutionGrantId);
+    string SourceJournalHeadHash,string CandidateId,string CandidateHash,TargetIdentity Target);
 
 public sealed partial class LabService
 {
@@ -45,30 +45,30 @@ public sealed partial class LabService
         }
         return(previous,submitted);
     }
-    public async Task<Operation> RecoverMutationAsync(string transactionId,long epoch,string grantId,string executionGrantId,
+    public async Task<Operation> RecoverMutationAsync(string transactionId,long epoch,
         string key,CancellationToken cancellation=default)
     {
         if(Catalog.Get(transactionId).Kind!="mutation") throw new LabException("invalid_request","Recovery requires an interrupted mutation root.");
         var source=Catalog.Get<MutationRoot>(transactionId); var candidate=CilCandidate(source.CandidateId);
-        string hash=Wire.Hash(new { transactionId,epoch,grantId,executionGrantId });
+        string hash=Wire.Hash(new { transactionId,epoch });
         if(Catalog.FindAccepted("local",key,hash) is {} accepted) return accepted;
         if(Catalog.RecoverableMutationOperation(source.Target.Id)!=source.OperationId||
             Catalog.GetOperation(source.OperationId).State is not (OperationState.Interrupted or OperationState.Completed or OperationState.Failed))
             throw new LabException("target_tainted","This target has no recoverable interruption for the selected mutation.","Restart the target.");
         var journal=VerifyMutationJournal(source,candidate);
-        var context=await MutationContextAsync(source.Target.Id,epoch,candidate,grantId,executionGrantId,source.ScenarioId,cancellation);
+        var context=await MutationContextAsync(source.Target.Id,epoch,candidate,source.ScenarioId,cancellation);
         var body=await CandidateBodyAsync(candidate);
         return Start("mutation_recovery",context.Target,key,hash,async(operation,token)=>
         {
             var root=new MutationRecoveryRoot(Wire.Id("mutation-recovery"),operation.Id,source.Id,source.OperationId,journal.Head,
-                candidate.Id,candidate.ContentHash,context.Target,grantId,executionGrantId);
+                candidate.Id,candidate.ContentHash,context.Target);
             Catalog.Put(root.Id,"mutation_recovery",root);
-            await ExecuteRecoveryAsync(root,source,candidate,body,context.Grant,context.Execute,journal.Submitted,operation,token);
+            await ExecuteRecoveryAsync(root,source,candidate,body,journal.Submitted,operation,token);
             return true;
         },source.OperationId);
     }
     private async Task ExecuteRecoveryAsync(MutationRecoveryRoot root,MutationRoot source,CilCandidateRecord candidate,byte[] body,
-        Grant parent,Grant execute,bool submitted,Operation operation,CancellationToken cancellation)
+        bool submitted,Operation operation,CancellationToken cancellation)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
@@ -80,9 +80,8 @@ public sealed partial class LabService
                 evidence is null?null:JsonSerializer.SerializeToElement(evidence,Wire.Json),null,DateTimeOffset.UtcNow);
             head=Catalog.Put(id,"mutation_event",item).Hash; mutationJournalCommitted?.Invoke(item);
         }
-        var nativeGrant=NativeGrant(parent,candidate,root.Id);
         async Task<JsonElement> Send(string action)=>await profiler.SendAsync(root.Target,
-            MutationCommand(action,root.Target,epoch,candidate,body,nativeGrant,source.NativeTransactionId),deadline.Token);
+            MutationCommand(action,root.Target,epoch,candidate,body,source.NativeTransactionId),deadline.Token);
         void Bind(JsonElement state)
         {
             VerifyCallerEvidence(state,candidate,"bound");
@@ -92,8 +91,7 @@ public sealed partial class LabService
                 throw new LabException("recovery_unverified","Live original body, module load, scope, epoch, or native taint differs.");
         }
         Journal("recovery_prepared",new { root.SourceJournalHeadHash,candidate.ContentHash,candidate.OriginalIlHash });
-        Policies.Authorize(parent,Catalog.Root,root.Target,candidate.Probe is null?Permission.ReplaceIl:Permission.InstallProbes,
-            DateTimeOffset.UtcNow,candidate.ContentHash,candidate.Scope); Catalog.UseGrant(parent);
+        targets.Verify(root.Target,epoch);
         var native=await Send("reconcile_mutation"); Bind(native); Journal("native_reconciled",native);
         string phase;
         if(native.GetProperty("transaction_id").GetString()==source.NativeTransactionId)
@@ -104,7 +102,7 @@ public sealed partial class LabService
             {
                 if(helper.ActivePlanHash!=candidate.ContentHash||helper.MethodScope!=candidate.Scope)
                     throw new LabException("observer_mismatch","Active helper belongs to another plan.");
-                var snapshot=await ProbeControlAsync(root.Target,epoch,candidate,parent,root.Id,"stop",deadline.Token);
+                var snapshot=await ProbeControlAsync(root.Target,epoch,candidate,"stop",deadline.Token);
                 var stopped=await Artifacts.WriteJsonAsync(operation.Id,snapshot,"probe-helper/1"); Upsert(stopped.Id,"artifact",stopped); Catalog.Pin(stopped.Id,"recovery_probe_evidence");
                 Journal("probe_session_stopped",new { artifact_id=stopped.Id });
             }
@@ -124,13 +122,13 @@ public sealed partial class LabService
             {
                 if(candidate.Probe is null||helper.ActivePlanHash!=candidate.ContentHash||helper.MethodScope!=candidate.Scope)
                     throw new LabException("observer_mismatch","Unexpected active helper prevents recovery.");
-                await ProbeControlAsync(root.Target,epoch,candidate,parent,root.Id,"stop",deadline.Token);
+                await ProbeControlAsync(root.Target,epoch,candidate,"stop",deadline.Token);
             }
             phase="not_applied"; Journal("submission_not_observed",native);
         }
-        Policies.Authorize(execute,Catalog.Root,root.Target,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow); Catalog.UseGrant(execute);
+        targets.Verify(root.Target,epoch);
         var run=new Tedd.DotNetLab.Contracts.RunRequest(root.Id,Wire.Id("recovery-setup"),"recovery-setup",source.ScenarioId,"candidate",
-            source.SetupOperations,0,true,false,epoch,root.Target with { Epoch=epoch },execute,DateTimeOffset.UtcNow.AddSeconds(30),candidate.Scope,
+            source.SetupOperations,0,true,false,epoch,root.Target with { Epoch=epoch },DateTimeOffset.UtcNow.AddSeconds(30),candidate.Scope,
             candidate.Inliners?.Select(c=>c.Scope).ToArray());
         var validation=await harness.SetupAsync(run,deadline.Token);
         if(!validation.Correct||!validation.Quiescent) throw new LabException("restore_failed","Original scenario health remains unverified.");

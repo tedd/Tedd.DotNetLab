@@ -79,17 +79,17 @@ public static class CompatibilityReports
         CompatibilityFeature Feature(string name,CapabilityState state,string scope,string reason)=>new(name,state,scope,reason);
         return new(os,"x64",version,"documented_fixture_workflows; complete_platform_and_release_certification_not_established",
         [
-            Feature("eventpipe",CapabilityState.Supported,"pinned runtime and provider profiles","Accessible diagnostic endpoint, independent observation grant, and profile/coverage validation required."),
+            Feature("eventpipe",CapabilityState.Supported,"pinned runtime and provider profiles","Accessible diagnostic endpoint and profile/coverage validation required."),
             Feature("registered_scenarios",CapabilityState.Supported,"cooperative registered harness","Scenario input/version, correctness, reset, thread affinity, and quiescence remain action prerequisites."),
-            Feature("native_startup",CapabilityState.Supported,"ICorProfilerInfo12; nongeneric noncollectible module/method subset","Approved startup integration and separately granted inspection/mutation required."),
+            Feature("native_startup",CapabilityState.Supported,"ICorProfilerInfo12; nongeneric noncollectible module/method subset","Approved startup integration required."),
             Feature("native_attach",windows?CapabilityState.Supported:CapabilityState.Unsupported,windows?"completed Windows attach with low event mask 0x40024":"none",
-                windows?"Frozen approved binary/runtime identity and one-activation grant required; attach does not recover prior caller history.":"Linux attach activation is not qualified."),
+                windows?"Frozen approved binary/runtime identity required; attach does not recover prior caller history.":"Linux attach activation is not qualified."),
             Feature("startup_rejit",CapabilityState.Supported,"disposable compiled managed bodies and frozen caller closure","Unchanged nongeneric method signatures/type layouts, existing metadata, 4 KiB bodies, at most 64 managed arguments/locals, and a complete scoped setup oracle; raw CIL/probes retain the Int32 subset."),
             Feature("attach_rejit",windows?CapabilityState.Supported:CapabilityState.Unsupported,windows?"verified no-inline managed methods":"none",
                 windows?"Pre-attach caller history is not collected; inlineable methods and attach probes are excluded.":"Requires an independently qualified attach adapter."),
             Feature("selected_probes",CapabilityState.Supported,"startup synchronous subset with approved managed helper","Count/elapsed aggregation, supported recursion/returns and qualified exceptional paths; no universal async timing."),
             Feature("attach_probes",CapabilityState.Unsupported,"none","Attach helper/probe installation requires independent qualification."),
-            Feature("normal_build_confirmation",CapabilityState.Supported,"flat pinned managed application bundles; fresh owned processes","Independent frozen plan, build grant, input/correctness gates, and complete comparison budget; source equivalence remains a review assertion."),
+            Feature("normal_build_confirmation",CapabilityState.Supported,"flat pinned managed application bundles; fresh owned processes","Independent frozen plan, input/correctness gates, and complete comparison budget; source equivalence remains a review assertion."),
             Feature("mutation_private_commit_budget",windows?CapabilityState.Supported:CapabilityState.Unsupported,windows?"sampled 128 MiB growth above first authorized preflight":"not_collected",
                 windows?"Includes other target allocations; sampled boundaries do not impose an operating-system allocation cap.":"Linux private-commit accounting requires independent qualification.")
         ]);

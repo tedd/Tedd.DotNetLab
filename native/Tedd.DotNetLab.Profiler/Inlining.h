@@ -37,10 +37,7 @@ public:
 static json InlinerBindings(const std::vector<Inspector::Method>& methods) {
     json result=json::array(); for(const auto& method:methods) result.push_back(Inspector::Binding(method)); return result;
 }
-static std::string MutationGrantHash(const json& request,const std::vector<unsigned char>& body) {
+static void ValidateInliners(const json& request) {
     auto inliners=request.value("inliners",json::array());
     if(!inliners.is_array()||inliners.size()>31) throw Failure("resource_limit","Inliner manifest exceeds its bounds.");
-    if(inliners.empty()) return Sha(body);
-    std::string canonical=json{{"body_hash",Sha(body)},{"inliners",inliners}}.dump();
-    return Sha(std::vector<unsigned char>(canonical.begin(),canonical.end()));
 }

@@ -23,7 +23,6 @@ public sealed class QuantileHarnessTests
     private static async Task<QuantileRunPair[]> Collect(LabService service,QuantilePlan plan,Process process,int cluster,bool reverseOrder=false)
     {
         var target=service.Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity; var declared=plan.Design.Clusters[cluster];
-        var grant=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,120,declared.Blocks.Count*2);
         var blocks=new List<QuantileRunPair>();
         foreach(string block in declared.Blocks)
         {
@@ -32,7 +31,7 @@ public sealed class QuantileHarnessTests
             foreach(string arm in reverseOrder?order.Reverse():order)
             {
                 string planId=arm=="baseline"?plan.HarnessBinding.BaselinePlan.Id:plan.HarnessBinding.CandidatePlan.Id;
-                var operation=await service.StartIndividualLatenciesAsync(target.Id,target.Epoch,planId,grant.Id,Wire.Id("quantile-arm"),CancellationToken.None);
+                var operation=await service.StartIndividualLatenciesAsync(target.Id,target.Epoch,planId,Wire.Id("quantile-arm"),CancellationToken.None);
                 var complete=await ServiceTests.Wait(service,operation.Id); Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete));
                 runs.Add(arm,complete.ResultId!);
             }

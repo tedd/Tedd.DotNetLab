@@ -357,10 +357,11 @@ The server exposes six base tools and one optional native tool:
 | `lab.compare` | Evaluate statistical comparisons (with top-level mean and speedup summaries), objectives, factorial effects, and confirmation gates. |
 | `lab.patch` | Preflight and apply supported CIL replacements or probes, then restore the original; enabled with `--enable-native-extension`. |
 
-A local managed SQLite (`Tedd.SQLite3.PCLRaw`) catalog links hypotheses, baselines, immutable plans, and decisions to SHA-256 content-addressed artifacts. CLI evidence administration supports pinning, export, import, and catalog backup; retained results remain available after agent or controller restarts. Scoped CLI grants (`grant`, `grant-scratch`, `renew-grant`, `grant-build`, up to 24h TTL) bind observation, execution, builds, native changes, and evidence administration to specific targets or plans, expiry times, and operation budgets.
+A local managed SQLite (`Tedd.SQLite3.PCLRaw`) catalog links hypotheses, baselines, immutable plans, and decisions to SHA-256 content-addressed artifacts. CLI evidence administration supports pinning, export, import, and catalog backup; retained results remain available after agent or controller restarts.
 
 ### Recent updates
 
+- **v2.0.0 (2026-12-15)** — Removed the scoped CLI grant system (`grant`, `grant-scratch`, `renew-grant`, `grant-build`, `grant-cil`, `grant-confirmation`, `grant-export`, `grant-deletion`, `grant-release`, `grant-profiler-attach`) and all `*grant_id` MCP/native parameters so local developer and AI-agent profiling, benchmarking, JIT disassembly, and ReJIT workflows run directly without token ceremony, expiry interruptions, or operation-budget exhaustion.
 - **v1.4.0 (2026-12-15)** — Multi-scenario `live_benchmark_batch` under one measurement lock; optional `wait_ms` / `wait_seconds` and `queue_timeout_seconds` on `lab.run`; `error_detail` diagnostics on failed/tainted operations; field-level plan/MCP/grant validation and grant-exhaustion budget errors; top-level `baseline_mean` / `candidate_mean` / `speedup_ratio` on `lab.compare`; pre-computed `min`/`p50`/`p95`/`p99`/`max` summaries on `individual_latency_run`; queued parallel `capture_jit_disasm` per scratch directory; on-demand target auto-registration, `name_filter`/`process_id`/`only_harness` discovery, and OS-mutex `lock_status`; compact `assembly_hashes` on MCP responses; 512-DLL assembly footprint budget + `DOTNETLAB_ASSEMBLY_FILTER`; 24-hour grant TTL + `dotnetlab renew-grant`; patch-style `revise_hypothesis`; dotted scenario IDs in `scaffold`; and `idempotency_key` release on `lease_conflict`.
 - **v1.3.0 (2026-12-14)** — Managed `Tedd.SQLite3.PCLRaw` storage backend (eliminating native `e_sqlite3`), per-type `allocations` & symbolized `allocation_stacks`, caller/callee `sampled_method` attribution, hotspot idle/framework/pattern filters, single-variant diagnostic plans, `capture_jit_disasm` summary stripping & unqualified `Type:Method` filters, Antigravity MCP compatibility fixes, and installer running-instance detection (`-StopRunning` / `--stop-running`).
 - **v1.2.0 (2026-12-12)** — Portable MCP schemas, shared-controller scalability, one-shot CLI diagnostics (`dotnetlab disasm`, `hotspots`, `allocations`, `inlining`), and compaction-proof agent skill.
@@ -383,8 +384,6 @@ Linux trace parsing requires a delegated cgroup v2 subtree with `memory` and `pi
 ## Example Prompts to Give Your AI
 
 Start with a performance goal, or specify the workload and experiment you want. These prompts show how to direct a more focused investigation after installation.
-
-The skill issues bounded CLI grants within your authorized task. For per-grant review, tell your agent to request manual approval before issuing each grant.
 
 ### 1. Profile a Live .NET Application & Find Hotspots (Zero Code Changes)
 
@@ -507,13 +506,13 @@ Detailed architectural, statistical, security, and operational documentation liv
 | Document | Contents |
 | --- | --- |
 | [**Architecture & Runtime Integration**](docs/architecture-and-runtime.md) | Shared controller topology, named pipes, machine-wide measurement mutex, `TraceWorker` Job Object / cgroup v2 containment, oversized MCP chunking, and runtime compatibility matrix. |
-| [**CLI & MCP Reference**](docs/cli-and-mcp-reference.md) | Complete reference for `dotnetlab` CLI commands, scoped security grants, all 6+1 MCP tools (`lab.discover`, `lab.inspect`, `lab.experiment`, `lab.run`, `lab.query`, `lab.compare`, `lab.patch`), and JSON Schemas. |
+| [**CLI & MCP Reference**](docs/cli-and-mcp-reference.md) | Complete reference for `dotnetlab` CLI commands, all 6+1 MCP tools (`lab.discover`, `lab.inspect`, `lab.experiment`, `lab.run`, `lab.query`, `lab.compare`, `lab.patch`), and JSON Schemas. |
 | [**Harness Integration Guide**](docs/harness-integration.md) | Embedding `Tedd.DotNetLab.Harness` (`ISynchronousScenario`, `IAsynchronousScenario`, `ApplicationThreadDispatcher`, `ListenAsync`, and `RunOwnedAsync`). |
 | [**Statistical Contract**](docs/statistical-contract.md) | Paired log-ratio inference, family-wise error control, TOST equivalence, $2 \times 2$ factorial contrasts, cluster-bootstrapped quantiles, and simulation qualification. |
 | [**Native Qualification & Confirmation**](docs/native-qualification.md) | CoreCLR `ICorProfilerInfo12` startup/attach scope, x64 disassembly snapshots, method probes, bounded CIL ReJIT safety/restoration, and fresh-process confirmation rules. |
-| [**Evidence Management & Retention**](docs/evidence-management.md) | Privacy-filtered vs. raw bundle export, quarantined bundle import, artifact pinning, reference release, deletion grants, and SQLite backup/recovery. |
+| [**Evidence Management & Retention**](docs/evidence-management.md) | Privacy-filtered vs. raw bundle export, quarantined bundle import, artifact pinning, reference release, artifact deletion, and SQLite backup/recovery. |
 | [**Building, Packaging & Verification**](docs/building-and-verification.md) | Building managed & C++ components from source, reproducible Windows distribution packaging/verification, and running the requirement-evidence, dual-runtime, and WSL2 Linux suites. |
-| [**Threat Model**](docs/threat-model.md) | Trust boundaries, capability grants, IPC peer verification, reparse-point defenses, and non-goals. |
+| [**Threat Model**](docs/threat-model.md) | Trust boundaries, IPC peer verification, reparse-point defenses, and non-goals. |
 
 ---
 

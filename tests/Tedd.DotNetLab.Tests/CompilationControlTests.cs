@@ -15,10 +15,9 @@ public sealed class CompilationControlTests
     {
         var target=service.Discover().Single(t=>t.Identity.ProcessId==processId).Identity; await service.ProfilerAsync(target.Id,CancellationToken.None);
         target=service.Target(target.Id).Identity;
-        var inspect=service.IssueGrant(target.Id,Permission.InspectLiveCode,120,3);
         var image=await service.ImportAsync(Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll"),"application/vnd.microsoft.portable-executable");
         var method=Assert.Single((await service.MethodsAsync(image.Id,"NativeFixture."+methodName,100,null)).Rows);
-        var acquired=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,inspect.Id,null,CancellationToken.None)).Id);
+        var acquired=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,null,CancellationToken.None)).Id);
         Assert.True(acquired.State==OperationState.Completed,Wire.Serialize(acquired));
         var response=await new LabTools(service).Patch(new PrepareOriginalControl(acquired.ResultId!)); Assert.True(response.Status=="ok",Wire.Serialize(response));
         var candidate=response.Data!.Value.Deserialize<CilCandidateRecord>(Wire.Json)!; Assert.Equal(candidate.OriginalIlHash,candidate.BodyHash);
@@ -35,10 +34,7 @@ public sealed class CompilationControlTests
                 var prepared=await Prepare(service,process.Id,method); var tools=new LabTools(service);
                 var frozen=await tools.Experiment(new CreateCompilationControl(prepared.Candidate.Id,scenario,OperationsPerRun:1000,WarmupBatches:2));
                 Assert.True(frozen.Status=="ok",Wire.Serialize(frozen)); var plan=frozen.Data!.Value.Deserialize<CompilationControlPlan>(Wire.Json)!;
-                var mutation=service.IssueMutationGrant(prepared.Target.Id,prepared.Candidate.Id,120,8);
-                var execute=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,120,32);
-                var inspect=service.IssueGrant(prepared.Target.Id,Permission.InspectLiveCode,120,12);
-                var reply=await tools.Patch(new RunCompilationControl(plan.Id,mutation.Id,execute.Id,inspect.Id,"original-control"));
+                var reply=await tools.Patch(new RunCompilationControl(plan.Id,"original-control"));
                 Assert.True(reply.Status=="ok",Wire.Serialize(reply)); var operation=reply.Data!.Value.Deserialize<Operation>(Wire.Json)!;
                 var complete=await ServiceTests.Wait(service,operation.Id); Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete));
                 var outcome=service.Catalog.Get<MutationOutcome>(complete.ResultId!); Assert.True(outcome.Restored); Assert.False(outcome.Measurable||outcome.Tainted);
@@ -60,31 +56,27 @@ public sealed class CompilationControlTests
                 Assert.Contains(code.Snapshots,s=>s.RejitId!="0"&&s.CurrentIlHash==prepared.Candidate.OriginalIlHash);
                 var status=await new ProfilerClient().SendAsync(prepared.Target,new ProfilerRequest(Wire.Version,"mutation_status",prepared.Target.Id,prepared.Target.ProcessId,prepared.Target.StartTimeUtcTicks,result.RestoredEpoch),CancellationToken.None);
                 Assert.Equal("restored_original_version",status.GetProperty("mode").GetString()); Assert.True(status.GetProperty("restore_api_succeeded").GetBoolean()); Assert.False(status.GetProperty("pending").GetBoolean());
-                Assert.Equal(operation.Id,(await service.StartCompilationControlAsync(plan.Id,mutation.Id,execute.Id,inspect.Id,"original-control")).Id);
-                Assert.Equal("stale_epoch",(await Assert.ThrowsAsync<LabException>(()=>service.StartCompilationControlAsync(plan.Id,mutation.Id,execute.Id,inspect.Id,"extra-control"))).Code);
+                Assert.Equal(operation.Id,(await service.StartCompilationControlAsync(plan.Id,"original-control")).Id);
+                Assert.Equal("stale_epoch",(await Assert.ThrowsAsync<LabException>(()=>service.StartCompilationControlAsync(plan.Id,"extra-control"))).Code);
                 Assert.True(service.Catalog.IsPinned(result.ArtifactId));
                 var events=service.Catalog.RecordsByPrefix("mutation_event",result.TransactionId+"-event-").Select(r=>Wire.Deserialize<MutationEvent>(r.Json)).OrderBy(r=>r.Sequence).ToArray();
                 Assert.True(Array.FindIndex(events,e=>e.Phase=="control_original_normal_completed")<Array.FindIndex(events,e=>e.Phase=="request_submitted"));
                 Assert.True(Array.FindIndex(events,e=>e.Phase=="restored")<Array.FindIndex(events,e=>e.Phase=="compilation_control_completed"));
-                var fresh=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,30,1);
                 var target=service.Target(prepared.Target.Id).Identity;
-                var measured=await new HarnessClient().ExecuteAsync(new Tedd.DotNetLab.Contracts.RunRequest("health","health","health",scenario,"baseline",10,1,true,false,target.Epoch,target,fresh,DateTimeOffset.UtcNow.AddSeconds(20)),CancellationToken.None);
+                var measured=await new HarnessClient().ExecuteAsync(new Tedd.DotNetLab.Contracts.RunRequest("health","health","health",scenario,"baseline",10,1,true,false,target.Epoch,target,DateTimeOffset.UtcNow.AddSeconds(20)),CancellationToken.None);
                 Assert.True(measured.Correct);
             }
             await using var reopened=new LabService(workspace.Root); Assert.True(reopened.Catalog.Get<CompilationControlResult>(resultId).RestorationVerified);
         }
         finally { if(!process.HasExited) process.Kill(true); await process.WaitForExitAsync(); }
     }
-    [Fact,Case("UT-SEC-004,UT-TXN-023","FR-032,FR-052,FR-070","M6","Integration")]
-    public async Task WrongPermissionOrChangedBodyCannotBePresentedAsAnOriginalControl()
+    [Fact,Case("UT-TXN-023","FR-032,FR-052,FR-070","M6","Integration")]
+    public async Task ChangedBodyCannotBePresentedAsAnOriginalControl()
     {
         using var workspace=new TestWorkspace(); using var process=await ProfilerTests.StartNativeTarget(workspace.Root);
         try
         {
             await using var service=new LabService(workspace.Root); var prepared=await Prepare(service,process.Id);
-            var plan=await service.CreateCompilationControlAsync(prepared.Candidate.Id,"native-value");
-            var observe=service.IssueGrant(prepared.Target.Id,Permission.InspectLiveCode,90,4); var execute=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,90,32);
-            Assert.Equal("permission_denied",(await Assert.ThrowsAsync<LabException>(()=>service.StartCompilationControlAsync(plan.Id,observe.Id,execute.Id,observe.Id,"denied"))).Code);
             var altered=await service.Artifacts.WriteJsonAsync("changed-control",new CilInput(Wire.Version,[0x0e,0x1f,43,0x2a],"Different constant"),"fixture"); service.Catalog.Put(altered.Id,"artifact",altered);
             var candidate=await service.RegisterCilAsync(altered.Id,prepared.InspectionId,prepared.Candidate.OriginalIlHash,[]);
             Assert.Equal("invalid_plan",(await Assert.ThrowsAsync<LabException>(()=>service.CreateCompilationControlAsync(candidate.Id,"native-value"))).Code);
@@ -100,9 +92,7 @@ public sealed class CompilationControlTests
         {
             await using var service=new LabService(workspace.Root,mutationJournalCommitted:e=>{ if(e.Phase=="control_original_normal_completed") active!.Cancel(active.Catalog.Get<MutationRoot>(e.TransactionId).OperationId); }); active=service;
             var prepared=await Prepare(service,process.Id); var plan=await service.CreateCompilationControlAsync(prepared.Candidate.Id,"native-value",blocks:2);
-            var mutation=service.IssueMutationGrant(prepared.Target.Id,prepared.Candidate.Id,90,8); var execute=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,90,8);
-            var inspect=service.IssueGrant(prepared.Target.Id,Permission.InspectLiveCode,90,12);
-            var complete=await ServiceTests.Wait(service,(await service.StartCompilationControlAsync(plan.Id,mutation.Id,execute.Id,inspect.Id,"cancel-before-apply")).Id);
+            var complete=await ServiceTests.Wait(service,(await service.StartCompilationControlAsync(plan.Id,"cancel-before-apply")).Id);
             Assert.Equal(OperationState.Failed,complete.State); var outcome=service.Catalog.Get<MutationOutcome>(complete.ResultId!);
             Assert.Equal("cancelled",outcome.Failure); Assert.False(outcome.Tainted||outcome.Measurable); Assert.Null(outcome.CompilationControlResultId);
             Assert.Empty(service.Catalog.List("compilation_control_result").Rows);
@@ -119,9 +109,7 @@ public sealed class CompilationControlTests
         {
             await using var service=new LabService(workspace.Root,mutationJournalCommitted:e=>{ if(e.Phase=="control_original_body_rejit_completed"&&!process.HasExited) process.Kill(true); });
             var prepared=await Prepare(service,process.Id); var plan=await service.CreateCompilationControlAsync(prepared.Candidate.Id,"native-value",blocks:2);
-            var mutation=service.IssueMutationGrant(prepared.Target.Id,prepared.Candidate.Id,120,8); var execute=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,120,8);
-            var inspect=service.IssueGrant(prepared.Target.Id,Permission.InspectLiveCode,120,12);
-            var complete=await ServiceTests.Wait(service,(await service.StartCompilationControlAsync(plan.Id,mutation.Id,execute.Id,inspect.Id,"lost-before-restore")).Id);
+            var complete=await ServiceTests.Wait(service,(await service.StartCompilationControlAsync(plan.Id,"lost-before-restore")).Id);
             Assert.Equal(OperationState.Tainted,complete.State); var outcome=service.Catalog.Get<MutationOutcome>(complete.ResultId!);
             Assert.True(outcome.Tainted); Assert.False(outcome.Restored); Assert.Null(outcome.CompilationControlResultId); Assert.Empty(service.Catalog.List("compilation_control_result").Rows);
             var denied=service.Catalog.Accept("fixture","after-loss","hash","execution",prepared.Target.Id);

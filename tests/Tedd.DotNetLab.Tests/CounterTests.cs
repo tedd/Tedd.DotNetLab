@@ -102,8 +102,7 @@ public sealed class CounterTests
         try
         {
             var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
-            var grant=service.IssueGrant(identity.Id,Permission.Observe,120,1);
-            var operation=service.StartCapture(identity.Id,identity.Epoch,"runtime-metrics-context",4,grant.Id,"modern-capture");
+            var operation=service.StartCapture(identity.Id,identity.Epoch,"runtime-metrics-context",4,"modern-capture");
             var completed=await ServiceTests.Wait(service,operation.Id); Assert.Equal(OperationState.Completed,completed.State);
             var analysis=service.Catalog.List("analysis").Rows.Single(); var summary=await service.AnalysisAsync(analysis.Id);
             var failures=new List<string>();

@@ -29,13 +29,9 @@ public sealed class NativeTrialTests
                 var tools=new LabTools(service); var frozen=await tools.Experiment(new CreateNativeTrial(candidate.Id,control.Id,Blocks:10,Seed:"8181"));
                 Assert.True(frozen.Status=="ok",Wire.Serialize(frozen)); var plan=frozen.Data!.Value.Deserialize<NativeTrialPlan>(Wire.Json)!;
                 Assert.Equal(10,plan.Blocks.Count); Assert.Equal(2,plan.Blocks.Select(b=>b.Order[0]).Distinct().Count());
-                var originalGrant=service.IssueMutationGrant(prepared.Target.Id,prepared.Candidate.Id,300,10);
-                var candidateGrant=service.IssueMutationGrant(prepared.Target.Id,candidate.Id,300,10);
-                var execute=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,300,60);
-                var inspect=service.IssueGrant(prepared.Target.Id,Permission.InspectLiveCode,300,120);
-                var reply=await tools.Patch(new RunNativeTrial(plan.Id,originalGrant.Id,candidateGrant.Id,execute.Id,inspect.Id,"frozen-trial"));
+                var reply=await tools.Patch(new RunNativeTrial(plan.Id,"frozen-trial"));
                 Assert.True(reply.Status=="ok",Wire.Serialize(reply)); var operation=reply.Data!.Value.Deserialize<Operation>(Wire.Json)!;
-                Assert.Equal(operation.Id,(await service.StartNativeTrialAsync(plan.Id,originalGrant.Id,candidateGrant.Id,execute.Id,inspect.Id,"frozen-trial")).Id);
+                Assert.Equal(operation.Id,(await service.StartNativeTrialAsync(plan.Id,"frozen-trial")).Id);
                 var complete=await ServiceTests.Wait(service,operation.Id); Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete)); resultId=complete.ResultId!;
                 var result=service.Catalog.Get<NativeTrialResult>(resultId); Assert.Equal(20,result.RunIds.Count); Assert.Equal(1,result.IndependentSessions);
                 Assert.Equal("descriptive_only",result.Quality); Assert.False(result.EquivalencePassed||result.PromotionEligible); Assert.True(result.GeometricCandidateToOriginalRatio>0);
@@ -55,8 +51,8 @@ public sealed class NativeTrialTests
                     var outcome=service.Catalog.Get<MutationOutcome>(root.Id+"-outcome"); Assert.True(outcome.Restored); Assert.False(outcome.Tainted);
                 });
                 Assert.Equal(control.RestoredEpoch+40,result.RestoredEpoch); Assert.Equal(result.RestoredEpoch,(await service.ScenariosAsync(prepared.Target.Id,CancellationToken.None)).Target.Epoch);
-                Assert.Equal(operation.Id,(await service.StartNativeTrialAsync(plan.Id,originalGrant.Id,candidateGrant.Id,execute.Id,inspect.Id,"frozen-trial")).Id);
-                Assert.Equal("idempotency_conflict",(await Assert.ThrowsAsync<LabException>(()=>service.StartNativeTrialAsync(plan.Id,originalGrant.Id,candidateGrant.Id,execute.Id,inspect.Id,"extra-trial"))).Code);
+                Assert.Equal(operation.Id,(await service.StartNativeTrialAsync(plan.Id,"frozen-trial")).Id);
+                Assert.Equal("idempotency_conflict",(await Assert.ThrowsAsync<LabException>(()=>service.StartNativeTrialAsync(plan.Id,"extra-trial"))).Code);
                 Assert.True(service.Catalog.IsPinned(result.ArtifactId));
                 Assert.Equal(Wire.Hash(result),Wire.Hash(await service.VerifyNativeTrialAsync(result.Id)));
             }
@@ -84,10 +80,7 @@ public sealed class NativeTrialTests
             var prepared=await CompilationControlTests.Prepare(service,process.Id); var control=await CompilationAdmissionTests.Control(service,prepared.Target,prepared.Candidate);
             var candidate=await CompilationAdmissionTests.Candidate(service,prepared.InspectionId,prepared.Candidate.OriginalIlHash);
             var plan=await service.CreateNativeTrialAsync(candidate.Id,control.Id,2);
-            var originalGrant=service.IssueMutationGrant(prepared.Target.Id,prepared.Candidate.Id,120,2); var changedGrant=service.IssueMutationGrant(prepared.Target.Id,candidate.Id,120,2);
-            var execute=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,120,12); var inspect=service.IssueGrant(prepared.Target.Id,Permission.InspectLiveCode,120,24);
-            Assert.Equal("permission_denied",(await Assert.ThrowsAsync<LabException>(()=>service.StartNativeTrialAsync(plan.Id,execute.Id,changedGrant.Id,execute.Id,inspect.Id,"wrong-original-permission"))).Code);
-            var complete=await ServiceTests.Wait(service,(await service.StartNativeTrialAsync(plan.Id,originalGrant.Id,changedGrant.Id,execute.Id,inspect.Id,"interrupted-trial")).Id);
+            var complete=await ServiceTests.Wait(service,(await service.StartNativeTrialAsync(plan.Id,"interrupted-trial")).Id);
             Assert.Equal(kill?OperationState.Tainted:OperationState.Failed,complete.State);
             Assert.Empty(service.Catalog.List("native_trial_result").Rows); Assert.Empty(service.Catalog.List("native_trial_run").Rows);
             var outcome=service.Catalog.Get<MutationOutcome>(complete.ResultId!);

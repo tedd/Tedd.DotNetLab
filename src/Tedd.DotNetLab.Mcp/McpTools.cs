@@ -36,7 +36,7 @@ public sealed class McpTools(LabTools tools)
     public Task<CallToolResult> Experiment(JsonElement? request=null)=>InvokeOrMissing("lab.experiment",request,"{\"request\":{\"action\":\"create_plan|create_live_benchmark_plan|create_hypothesis|...\"}}");
 
     [McpServerTool(Name="lab.run",Destructive=true,UseStructuredContent=false)]
-    [Description("Start granted capture, scenario, BenchmarkDotNet, individual-operation timing, or confirmation jobs; compare retained quantiles or analyze sampled stacks; poll, cancel, or stop by operation ID.")]
+    [Description("Start capture, scenario, BenchmarkDotNet, individual-operation timing, or confirmation jobs; compare retained quantiles or analyze sampled stacks; poll, cancel, or stop by operation ID.")]
     public Task<CallToolResult> Run(JsonElement? request=null)=>InvokeOrMissing("lab.run",request,"{\"request\":{\"action\":\"start|live_benchmark|live_benchmark_batch|capture_jit_disasm|status|...\"}}");
 
     [McpServerTool(Name="lab.query",ReadOnly=true,Destructive=false,UseStructuredContent=false)]
@@ -52,7 +52,7 @@ public sealed class McpTools(LabTools tools)
 public sealed class McpPatchTools(LabTools tools)
 {
     [McpServerTool(Name="lab.patch",Destructive=true,UseStructuredContent=false)]
-    [Description("Prepare original-body compilation controls; run granted controls, preflight, apply, restore, or explicitly recover a CIL transaction with native reconciliation and scoped scenario oracles.")]
+    [Description("Prepare original-body compilation controls; run controls, preflight, apply, restore, or explicitly recover a CIL transaction with native reconciliation and scoped scenario oracles.")]
     public Task<CallToolResult> Patch(JsonElement? request=null)
     {
         if (request is null || request.Value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)

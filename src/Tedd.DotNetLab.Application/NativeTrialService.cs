@@ -118,19 +118,17 @@ public sealed partial class LabService
             throw new LabException("artifact_corrupt","Native trial descriptive estimate differs from its complete retained inputs.");
         return result;
     }
-    public async Task<Operation> StartNativeTrialAsync(string planId,string originalGrantId,string candidateGrantId,string executionGrantId,
-        string inspectionGrantId,string key,CancellationToken cancellation=default)
+    public async Task<Operation> StartNativeTrialAsync(string planId,string key,CancellationToken cancellation=default)
     {
         var plan=Record<NativeTrialPlan>(planId,"native_trial_plan");
         if(string.IsNullOrWhiteSpace(key)||key.Length>128) throw new LabException("invalid_request","A bounded idempotency key is required.");
-        string hash=Wire.Hash(new { planId,plan_hash=Wire.Hash(plan),originalGrantId,candidateGrantId,executionGrantId,inspectionGrantId,key });
+        string hash=Wire.Hash(new { planId,plan_hash=Wire.Hash(plan),key });
         // One acceptance per frozen sampling budget; a different key cannot produce an extra selectable trial.
         string acceptance="native-trial-"+plan.Id;
         if(Catalog.FindAccepted("local",acceptance,hash) is { } replay) return replay;
         var control=await VerifyCompilationControlAsync(plan.CompilationControl,cancellation);
         var original=TrialCandidate(plan.Original); var candidate=TrialCandidate(plan.Candidate);
-        var context=await MutationContextAsync(plan.Target.Id,plan.Target.Epoch,candidate,candidateGrantId,executionGrantId,plan.ScenarioId,cancellation);
-        var originalGrant=MutationGrant(originalGrantId,context.Target,original); var inspect=Authorize(inspectionGrantId,context.Target,Permission.InspectLiveCode);
+        var context=await MutationContextAsync(plan.Target.Id,plan.Target.Epoch,candidate,plan.ScenarioId,cancellation);
         var handshake=await harness.HandshakeAsync(context.Target,cancellation); var scenario=handshake.Scenarios.Single(s=>s.Id==plan.ScenarioId);
         if(context.Target!=plan.Target||handshake.Runtime is null||Wire.Hash(handshake.Runtime)!=control.RuntimeHash||
             scenario.Version!=plan.ScenarioVersion||scenario.InputHash!=plan.InputHash||!scenario.Variants.Contains(plan.HarnessVariant)||handshake.ProbeHelper?.Active==true)
@@ -149,9 +147,9 @@ public sealed partial class LabService
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 string regime=block.Order[arm]; var selected=regime=="original_body_rejit"?original:candidate;
-                var grant=regime=="original_body_rejit"?originalGrant:context.Grant; var body=regime=="original_body_rejit"?originalBody:candidateBody;
+                var body=regime=="original_body_rejit"?originalBody:candidateBody;
                 var root=new MutationRoot(Wire.Id("mutation"),operation.Id,selected.Id,selected.ContentHash,plan.Target with { Epoch=epoch },plan.ScenarioId,
-                    grant.Id,context.Execute.Id,Wire.Id("native-trial-tx"),plan.OperationsPerRun,plan.MaximumDurationSeconds,
+                    Wire.Id("native-trial-tx"),plan.OperationsPerRun,plan.MaximumDurationSeconds,
                     ExpectedInvocationsPerOperation:context.ExpectedInvocations,NativeTrialPlanId:plan.Id);
                 Catalog.Put(root.Id,"mutation",root); Measurement? measurement=null; CompilationRegimeEvidence? compilation=null;
                 string? artifactId=null,codeBefore=null,codeAfter=null; RuntimeFootprint? runtime=null; long measuredEpoch=0;
@@ -159,9 +157,9 @@ public sealed partial class LabService
                 {
                     var target=plan.Target with { Epoch=activeEpoch };
                     var snapshot=await AcquireNativeSnapshotAsync(target,new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,process_id=target.ProcessId,
-                        start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=activeEpoch,grant=inspect,
+                        start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=activeEpoch,
                         selector=new { module_mvid=selected.Method.ModuleMvid,method_token=selected.Method.Token,module_hash=selected.Method.ModuleHash,
-                            signature=selected.Method.SignatureHex,module_load_id=selected.ModuleLoadIdentity } },inspect,root.Id,ct);
+                            signature=selected.Method.SignatureHex,module_load_id=selected.ModuleLoadIdentity } },root.Id,ct);
                     ValidateTrialSnapshot(snapshot,selected,target,compilation!);
                     var artifact=await Artifacts.WriteJsonAsync(operation.Id,snapshot,"native-trial-code/v1",4194304,ct); Upsert(artifact.Id,"artifact",artifact); Catalog.Pin(artifact.Id,"native_trial_code");
                     return artifact.Id;
@@ -173,10 +171,9 @@ public sealed partial class LabService
                     compilation=await CompilationRegimeAsync(target,runtime,NativeCompilationPlan(plan),scenario,control,ct);
                     if(compilation?.Regime!=regime||compilation.BodyHash!=selected.BodyHash) throw new LabException("mutation_unverified","Trial arm is not the intended active body.");
                     codeBefore=await Code(activeEpoch,ct);
-                    Policies.Authorize(context.Execute,Catalog.Root,target,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow); Catalog.UseGrant(context.Execute);
                     string runId=Wire.Id("native-trial-run"),blockId=plan.Id+"-block-"+block.Ordinal;
                     measurement=await ExecuteMeasuredAsync(new Tedd.DotNetLab.Contracts.RunRequest(operation.Id,runId,blockId,plan.ScenarioId,plan.HarnessVariant,
-                        plan.OperationsPerRun,plan.WarmupBatches,true,false,activeEpoch,target,context.Execute,DateTimeOffset.UtcNow.AddSeconds(plan.MaximumDurationSeconds)),ct);
+                        plan.OperationsPerRun,plan.WarmupBatches,true,false,activeEpoch,target,DateTimeOffset.UtcNow.AddSeconds(plan.MaximumDurationSeconds)),ct);
                     Policies.Validate(measurement);
                     if(measurement.ExecutionId!=operation.Id||measurement.RunId!=runId||measurement.BlockId!=blockId||measurement.Variant!=plan.HarnessVariant||
                         !measurement.Correct||!measurement.Quiescent||measurement.CompletedOperations!=plan.OperationsPerRun||
@@ -195,7 +192,7 @@ public sealed partial class LabService
                         runtime!,measurement,compilation!,artifactId!,codeBefore!,codeAfter!,restoredEpoch);
                     Catalog.Put(run.Id,"native_trial_run",run); runs.Add(run); return Task.FromResult(run.Id);
                 }
-                quiescent=await ExecuteMutationAsync(root,selected,body,grant,context.Execute,NativeGrant(grant,selected,root.NativeTransactionId),operation,deadline.Token,false,
+                quiescent=await ExecuteMutationAsync(root,selected,body,operation,deadline.Token,false,
                     new((_,_)=>Task.CompletedTask,Measure,Retain,"native_trial"),completeOperation:false);
                 var outcome=Record<MutationOutcome>(root.Id+"-outcome","mutation_outcome");
                 if(outcome.Failure is not null||!outcome.Restored||outcome.Tainted)

@@ -26,16 +26,6 @@ public sealed partial class LabService
             approvedProfilerPath,ProfilerAttachmentIdentity.Hash(binary),binary.Length,runtime,ProfilerAttachmentIdentity.ProfilerId,0x40024);
         Catalog.Put(plan.Id,"profiler_attachment_plan",plan); return plan;
     }
-    // Local CLI only; the grant authorizes the exact target session, plan, and approved native bytes.
-    public Grant IssueProfilerAttachmentGrant(string planId,int seconds,int maximumOperations=1)
-    {
-        var plan=Record<ProfilerAttachmentPlan>(planId,"profiler_attachment_plan");
-        if(seconds is <1 or >3600||maximumOperations!=1) throw new LabException("invalid_request","Profiler loading grants permit exactly one activation.");
-        VerifyAttachmentPlan(plan);
-        var grant=new Grant(Wire.Id("grant"),Catalog.Root,plan.Target.Id,plan.Target.StartTimeUtcTicks,Permission.AttachProfiler,
-            DateTimeOffset.UtcNow.AddSeconds(seconds),1,plan.ContentHash);
-        Catalog.Put(grant.Id,"grant",grant); return grant;
-    }
     private void VerifyAttachmentPlan(ProfilerAttachmentPlan plan)
     {
         ProfilerAttachmentIdentity.RequireHost(); targets.Verify(plan.Target,plan.Target.Epoch);
@@ -46,24 +36,21 @@ public sealed partial class LabService
         if(binary.Length!=plan.BinaryLength||ProfilerAttachmentIdentity.Hash(binary)!=plan.BinaryHash)
             throw new LabException("artifact_corrupt","Approved profiler bytes changed after attachment preparation.");
     }
-    public Operation StartProfilerAttachment(string planId,string grantId,string key)
+    public Operation StartProfilerAttachment(string planId,string key)
     {
-        var plan=Record<ProfilerAttachmentPlan>(planId,"profiler_attachment_plan"); var grant=Record<Grant>(grantId,"grant");
-        Policies.Authorize(grant,Catalog.Root,plan.Target,Permission.AttachProfiler,DateTimeOffset.UtcNow,plan.ContentHash);
+        var plan=Record<ProfilerAttachmentPlan>(planId,"profiler_attachment_plan");
         VerifyAttachmentPlan(plan);
-        return Start("profiler_attach",plan.Target,key,Wire.Hash(new { planId,plan.ContentHash,grantId }),async(operation,cancellation)=>
+        return Start("profiler_attach",plan.Target,key,Wire.Hash(new { planId,plan.ContentHash }),async(operation,cancellation)=>
         {
             bool submitted=false;
             try
             {
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 deadline.CancelAfter(TimeSpan.FromSeconds(plan.MaximumDurationSeconds)); deadline.Token.ThrowIfCancellationRequested();
-                Policies.Authorize(grant,Catalog.Root,plan.Target,Permission.AttachProfiler,DateTimeOffset.UtcNow,plan.ContentHash);
                 VerifyAttachmentPlan(plan);
                 if(ProfilerAttachmentIdentity.VerifyRuntime(plan.Target,true)!=plan.RuntimeHash) throw new LabException("target_identity_changed","Target runtime changed.");
                 if(plan.MaximumDurationSeconds>Limits.MaximumDurationSeconds) throw new LabException("resource_limit","Attachment exceeds workspace duration policy.");
                 if(!File.Exists(profilerAttachWorkerAssemblyPath)) throw new LabException("capability_unsupported","Packaged attachment worker is unavailable.");
-                Catalog.UseGrant(grant);
                 using var binary=ProfilerAttachmentIdentity.OpenBinary(plan.BinaryPath);
                 if(ProfilerAttachmentIdentity.Hash(binary)!=plan.BinaryHash) throw new LabException("artifact_corrupt","Profiler changed before activation.");
                 deadline.Token.ThrowIfCancellationRequested();
@@ -141,14 +128,13 @@ public sealed partial class LabService
         char[] buffer=new char[4096];
         while(await error.ReadAsync(buffer)>0) { } // Drain without retaining unbounded diagnostics.
     }
-    public async Task<ProfilerAttachmentReconciliation> ReconcileProfilerAttachmentAsync(string operationId,string grantId,CancellationToken cancellation=default)
+    public async Task<ProfilerAttachmentReconciliation> ReconcileProfilerAttachmentAsync(string operationId,CancellationToken cancellation=default)
     {
         var operation=Catalog.GetOperation(operationId);
         if(operation.Kind!="profiler_attach"||operation.State is not (OperationState.Tainted or OperationState.Interrupted))
             throw new LabException("invalid_request","Only an uncertain profiler attachment can be reconciled.");
         var intent=Record<System.Text.Json.JsonElement>(operationId+"-intent","profiler_attachment_intent");
         var plan=Record<ProfilerAttachmentPlan>(intent.GetProperty("plan_id").GetString()!,"profiler_attachment_plan");
-        var grant=Record<Grant>(grantId,"grant"); Policies.Authorize(grant,Catalog.Root,plan.Target,Permission.AttachProfiler,DateTimeOffset.UtcNow,plan.ContentHash);
         try
         {
             var committed=Record<System.Text.Json.JsonElement>(operationId+"-attachment-reconciled","profiler_attachment_reconciliation_commit");

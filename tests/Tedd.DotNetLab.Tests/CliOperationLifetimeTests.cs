@@ -22,20 +22,18 @@ public sealed class CliOperationLifetimeTests
         {
             TargetIdentity identity;
             ExperimentPlan plan;
-            Grant grant;
             await using(var service=new LabService(workspace.Root))
             {
                 identity=service.Discover().Single(item=>item.Identity.ProcessId==target.Id).Identity;
                 var scenario=(await service.ScenariosAsync(identity.Id,timeout.Token)).Scenarios.Single(s=>s.Id=="cpu-sum");
                 plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,
                     1,10,0,1,"quiet-validation",false,"descriptive",false,60,new()));
-                grant=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,120,4);
             }
 
             // Keep the accepted operation queued beyond the controller's idle timeout.
             measurement=await MachineMutex.AcquireAsync(MachineMutex.MeasurementName,timeout.Token);
             var request=new { action="start",target_id=identity.Id,expected_target_epoch="0",plan_id=plan.Id,
-                grant_id=grant.Id,idempotency_key="cli-survives-exit" };
+                idempotency_key="cli-survives-exit" };
             var accepted=(await Call(workspace.Root,request,timeout.Token)).Deserialize<Operation>(Wire.Json)!;
             Assert.Equal(OperationState.Running,accepted.State);
             await Task.Delay(TimeSpan.FromSeconds(6),timeout.Token);
@@ -53,7 +51,7 @@ public sealed class CliOperationLifetimeTests
 
             measurement=await MachineMutex.AcquireAsync(MachineMutex.MeasurementName,timeout.Token);
             var cancellable=(await Call(workspace.Root,new { action="start",target_id=identity.Id,expected_target_epoch="0",
-                plan_id=plan.Id,grant_id=grant.Id,idempotency_key="cli-explicit-cancel" },timeout.Token)).Deserialize<Operation>(Wire.Json)!;
+                plan_id=plan.Id,idempotency_key="cli-explicit-cancel" },timeout.Token)).Deserialize<Operation>(Wire.Json)!;
             Assert.Equal(OperationState.Running,cancellable.State);
             await Call(workspace.Root,new { action="cancel",operation_id=cancellable.Id },timeout.Token);
             var cancelled=await Wait(workspace.Root,cancellable.Id,timeout.Token);

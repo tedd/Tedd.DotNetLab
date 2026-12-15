@@ -11,7 +11,7 @@ public sealed class IndividualLatencyTests
 {
     private static readonly TargetIdentity Target=new("individual-test",1,1,"test","10.0.12","X64");
     private static RunRequest Request(string scenario,bool individual=true)=>new("execution","run","block",scenario,"baseline",5,0,true,false,0,Target,
-        new("grant","workspace",Target.Id,1,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddMinutes(1),10),DateTimeOffset.UtcNow.AddMinutes(1),RetainIndividualLatencies:individual);
+        DateTimeOffset.UtcNow.AddMinutes(1),RetainIndividualLatencies:individual);
     private sealed class Sync : ISynchronousScenario
     {
         public int Calls,CleanupCalls; public bool FailCompleted;
@@ -78,8 +78,7 @@ public sealed class IndividualLatencyTests
                 var handshake=await service.ScenariosAsync(identity.Id,CancellationToken.None); var scenario=handshake.Scenarios.Single(s=>s.Id=="cpu-sum");
                 var tools=new LabTools(service); var response=await tools.Experiment(new CreateIndividualLatencyPlan(scenario.Id,scenario.Version,scenario.InputHash,"baseline",25,1));
                 Assert.Equal("ok",response.Status); var plan=Wire.Deserialize<IndividualLatencyPlan>(response.Data!.Value.GetRawText());
-                var grant=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,120,1);
-                var operation=await service.StartIndividualLatenciesAsync(identity.Id,identity.Epoch,plan.Id,grant.Id,"individual",CancellationToken.None);
+                var operation=await service.StartIndividualLatenciesAsync(identity.Id,identity.Epoch,plan.Id,"individual",CancellationToken.None);
                 var complete=await ServiceTests.Wait(service,operation.Id); Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete)); runId=complete.ResultId!;
                 var run=service.Catalog.Get<IndividualLatencyRun>(runId); Assert.Null(run.Measurement.IndividualLatencies); Assert.True(service.Catalog.IsPinned(run.ArtifactId));
                 var measured=Wire.Deserialize<Measurement>(await File.ReadAllTextAsync(await service.Artifacts.VerifiedPathAsync(service.Catalog.Get<Artifact>(run.ArtifactId))));

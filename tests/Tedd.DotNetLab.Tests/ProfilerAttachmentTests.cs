@@ -36,22 +36,17 @@ public sealed class ProfilerAttachmentTests
                 Assert.Equal("ok",reply.Status); plan=reply.Data!.Value.Deserialize<ProfilerAttachmentPlan>(Wire.Json)!;
                 Assert.Equal(packagedBinary,plan.BinaryPath); Assert.Equal(64,plan.BinaryHash.Length);
             }
-            var start=new ProcessStartInfo("dotnet") { UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true };
-            foreach(string argument in new[]{Host,"grant-profiler-attach",workspace.Root,plan.Id,"120","1"}) start.ArgumentList.Add(argument);
-            using var cli=Process.Start(TestWorkspace.PinRuntime(start))!; var output=cli.StandardOutput.ReadToEndAsync(); var errors=cli.StandardError.ReadToEndAsync();
-            await cli.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); Assert.True(cli.ExitCode==0,await errors);
-            var grant=Wire.Deserialize<Grant>(await output); Assert.Equal(Permission.AttachProfiler,grant.Permission); Assert.Equal(plan.ContentHash,grant.ContentHash);
             string outcomeId;
             await using(var service=Service(workspace.Root,packagedBinary))
             {
                 var tools=new LabTools(service);
-                var accepted=await tools.Run(new StartProfilerAttachment(plan.Id,grant.Id,"approved-attach"));
+                var accepted=await tools.Run(new StartProfilerAttachment(plan.Id,"approved-attach"));
                 Assert.Equal("ok",accepted.Status); var operation=accepted.Data!.Value.Deserialize<Operation>(Wire.Json)!;
                 var finished=await ServiceTests.Wait(service,operation.Id); Assert.True(finished.State==OperationState.Completed,finished.ErrorCode);
                 var outcome=service.Catalog.Get<ProfilerAttachmentOutcome>(finished.ResultId!); outcomeId=outcome.Id;
                 Assert.Equal("attached",outcome.State); Assert.True(outcome.Handshake!.AttachmentComplete); Assert.False(outcome.Handshake.Startup);
                 Assert.Equal((uint)0x40024,outcome.Handshake.EventMaskLow);
-                Assert.Equal(operation.Id,service.StartProfilerAttachment(plan.Id,grant.Id,"approved-attach").Id);
+                Assert.Equal(operation.Id,service.StartProfilerAttachment(plan.Id,"approved-attach").Id);
                 Assert.Equal("profiler_conflict",Assert.Throws<LabException>(()=>service.PrepareProfilerAttachment(plan.Target.Id,0)).Code);
                 Assert.Equal(CapabilityState.Supported,service.Target(plan.Target.Id).Capabilities["native_inspection"].State);
                 var method=await CompilationControlTests.Prepare(service,target.Id); Assert.NotEmpty(method.InspectionId);
@@ -67,25 +62,8 @@ public sealed class ProfilerAttachmentTests
         finally { await Stop(target); }
     }
 
-    [Theory,InlineData(Permission.Observe),InlineData(Permission.ExecuteRegisteredScenario),
-        Case("UT-ATTACH-001","FR-003,FR-070","M4","Integration")]
-    public async Task OrdinaryGrantCannotSubmitProfilerLoad(Permission permission)
-    {
-        if(!OperatingSystem.IsWindows()) return;
-        using var workspace=new TestWorkspace(); using var target=await NativeAttachTests.Start(workspace.Root);
-        try
-        {
-            await using var service=Service(workspace.Root); var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
-            var plan=service.PrepareProfilerAttachment(identity.Id,0); var grant=service.IssueGrant(identity.Id,permission,120,1);
-            Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartProfilerAttachment(plan.Id,grant.Id,"denied")).Code);
-            Assert.Empty(service.Catalog.List("profiler_attachment_intent").Rows); ProfilerAttachmentIdentity.VerifyRuntime(identity,true);
-            Assert.Equal("capability_unsupported",Assert.Throws<LabException>(()=>service.IssueGrant(identity.Id,Permission.AttachProfiler,120,1)).Code);
-        }
-        finally { await Stop(target); }
-    }
-
     [Fact,Case("UT-ATTACH-002","FR-003,FR-070","M4","Integration")]
-    public async Task ExpiredDifferentPlanAndChangedBinaryAreRejectedBeforeIntent()
+    public async Task ChangedBinaryIsRejectedBeforeIntent()
     {
         if(!OperatingSystem.IsWindows()) return;
         using var workspace=new TestWorkspace(); using var target=await NativeAttachTests.Start(workspace.Root);
@@ -93,14 +71,9 @@ public sealed class ProfilerAttachmentTests
         try
         {
             await using var service=Service(workspace.Root,binary); var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
-            var plan=service.PrepareProfilerAttachment(identity.Id,0); var grant=service.IssueProfilerAttachmentGrant(plan.Id,120);
-            var second=service.PrepareProfilerAttachment(identity.Id,0);
-            Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartProfilerAttachment(second.Id,grant.Id,"wrong-plan")).Code);
-            var expired=grant with { Id="expired",ExpiresAt=DateTimeOffset.UtcNow.AddMinutes(-1) }; service.Catalog.Put(expired.Id,"grant",expired);
-            Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartProfilerAttachment(plan.Id,expired.Id,"expired")).Code);
-            Assert.Equal("invalid_request",Assert.Throws<LabException>(()=>service.IssueProfilerAttachmentGrant(plan.Id,120,2)).Code);
+            var plan=service.PrepareProfilerAttachment(identity.Id,0);
             using(var stream=new FileStream(binary,FileMode.Append)) stream.WriteByte(0);
-            Assert.Equal("artifact_corrupt",Assert.Throws<LabException>(()=>service.StartProfilerAttachment(plan.Id,grant.Id,"changed-binary")).Code);
+            Assert.Equal("artifact_corrupt",Assert.Throws<LabException>(()=>service.StartProfilerAttachment(plan.Id,"changed-binary")).Code);
             Assert.Empty(service.Catalog.List("profiler_attachment_intent").Rows); ProfilerAttachmentIdentity.VerifyRuntime(identity,true);
         }
         finally { await Stop(target); }
@@ -115,7 +88,7 @@ public sealed class ProfilerAttachmentTests
         {
             await using var service=Service(workspace.Root,worker:Path.Combine(workspace.Root,"missing.dll"));
             var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity; var plan=service.PrepareProfilerAttachment(identity.Id,0);
-            var grant=service.IssueProfilerAttachmentGrant(plan.Id,120); var operation=await ServiceTests.Wait(service,service.StartProfilerAttachment(plan.Id,grant.Id,"missing").Id);
+            var operation=await ServiceTests.Wait(service,service.StartProfilerAttachment(plan.Id,"missing").Id);
             Assert.Equal(OperationState.Failed,operation.State); Assert.Equal("capability_unsupported",operation.ErrorCode);
             Assert.Equal("not_submitted",service.Catalog.Get<ProfilerAttachmentOutcome>(operation.ResultId!).State);
             Assert.Empty(service.Catalog.List("profiler_attachment_intent").Rows); ProfilerAttachmentIdentity.VerifyRuntime(identity,true);
@@ -131,11 +104,10 @@ public sealed class ProfilerAttachmentTests
         using var workspace=new TestWorkspace(); using var target=await NativeAttachTests.Start(workspace.Root);
         try
         {
-            ProfilerAttachmentPlan plan; Grant grant; Operation operation;
+            ProfilerAttachmentPlan plan; Operation operation;
             await using(var service=Service(workspace.Root))
             {
                 var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity; plan=service.PrepareProfilerAttachment(identity.Id,0);
-                grant=service.IssueProfilerAttachmentGrant(plan.Id,120); service.Catalog.UseGrant(grant);
                 operation=service.Catalog.Accept("local","lost-ack","lost-ack","profiler_attach",identity.Id);
                 service.Catalog.AcquireLease(identity.Id,operation.Id); service.Catalog.Transition(operation.Id,OperationState.Running);
                 service.Catalog.Put(operation.Id+"-intent","profiler_attachment_intent",new { operation_id=operation.Id,plan_id=plan.Id,plan_hash=plan.ContentHash,target=plan.Target });
@@ -148,13 +120,12 @@ public sealed class ProfilerAttachmentTests
             await using var reopened=Service(workspace.Root); Assert.Equal(OperationState.Interrupted,reopened.Status(operation.Id).State);
             var blocked=reopened.Catalog.Accept("local","blocked","blocked","capture",plan.Target.Id);
             Assert.Equal("target_tainted",Assert.Throws<LabException>(()=>reopened.Catalog.AcquireLease(plan.Target.Id,blocked.Id)).Code);
-            var proof=await reopened.ReconcileProfilerAttachmentAsync(operation.Id,grant.Id); Assert.Equal(exit?"target_gone":"attached",proof.State);
-            Assert.Equal(proof,await reopened.ReconcileProfilerAttachmentAsync(operation.Id,grant.Id));
-            Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>reopened.Catalog.UseGrant(grant)).Code);
+            var proof=await reopened.ReconcileProfilerAttachmentAsync(operation.Id); Assert.Equal(exit?"target_gone":"attached",proof.State);
+            Assert.Equal(proof,await reopened.ReconcileProfilerAttachmentAsync(operation.Id));
             var next=reopened.Catalog.Accept("local","successor","successor","execution",plan.Target.Id);
             reopened.Catalog.AcquireLease(plan.Target.Id,next.Id); reopened.Catalog.Transition(next.Id,OperationState.Running);
             reopened.Catalog.Transition(next.Id,OperationState.Tainted);
-            Assert.Equal(proof,await reopened.ReconcileProfilerAttachmentAsync(operation.Id,grant.Id));
+            Assert.Equal(proof,await reopened.ReconcileProfilerAttachmentAsync(operation.Id));
             var later=reopened.Catalog.Accept("local","later","later","capture",plan.Target.Id);
             Assert.Equal("target_tainted",Assert.Throws<LabException>(()=>reopened.Catalog.AcquireLease(plan.Target.Id,later.Id)).Code);
         }
@@ -167,9 +138,8 @@ public sealed class ProfilerAttachmentTests
         using var workspace=new TestWorkspace(); await using var service=Service(workspace.Root); var tools=new LabTools(service);
         var response=await tools.InvokeAsync("lab.experiment","{\"action\":\"prepare_profiler_attachment\",\"target_id\":\"target\",\"expected_target_epoch\":\"0\",\"binary_path\":\"arbitrary.dll\"}");
         Assert.Equal("invalid_request",response.Code);
-        response=await tools.InvokeAsync("lab.run","{\"action\":\"attach_profiler\",\"plan_id\":\"plan\",\"grant_id\":\"grant\",\"idempotency_key\":\"key\",\"binary_path\":\"arbitrary.dll\"}");
+        response=await tools.InvokeAsync("lab.run","{\"action\":\"attach_profiler\",\"plan_id\":\"plan\",\"idempotency_key\":\"key\",\"binary_path\":\"arbitrary.dll\"}");
         Assert.Equal("invalid_request",response.Code);
-        response=await tools.InvokeAsync("lab.experiment","{\"action\":\"issue_profiler_attachment_grant\",\"plan_id\":\"plan\"}"); Assert.Equal("invalid_request",response.Code);
     }
 
     [Theory,InlineData("lost_ack",true),InlineData("stall",true),InlineData("stall",false),
@@ -183,26 +153,26 @@ public sealed class ProfilerAttachmentTests
             await File.WriteAllTextAsync(Path.Combine(workspace.Root,"attachment-fault-mode"),mode);
             string worker=Path.Combine(TestWorkspace.TaskRoot,"bin","Tedd.DotNetLab.ControllerFault","Release","net10.0","Tedd.DotNetLab.ControllerFault.dll");
             await using var service=Service(workspace.Root,worker:worker); var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
-            var plan=service.PrepareProfilerAttachment(identity.Id,0); var grant=service.IssueProfilerAttachmentGrant(plan.Id,120);
-            var operation=service.StartProfilerAttachment(plan.Id,grant.Id,"uncertain"); string ready=Path.Combine(workspace.Root,"attachment-fault-ready");
+            var plan=service.PrepareProfilerAttachment(identity.Id,0);
+            var operation=service.StartProfilerAttachment(plan.Id,"uncertain"); string ready=Path.Combine(workspace.Root,"attachment-fault-ready");
             using var readiness=new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while(!File.Exists(ready)) await Task.Delay(20,readiness.Token);
             int workerPid=Wire.Deserialize<JsonElement>(await File.ReadAllTextAsync(ready)).GetProperty("process_id").GetInt32();
             if(cancel) service.Cancel(operation.Id);
             var finished=await ServiceTests.Wait(service,operation.Id); Assert.Equal(OperationState.Tainted,finished.State);
             Assert.Equal("profiler_attach_unverified",finished.ErrorCode); Assert.Equal("unverified",service.Catalog.Get<ProfilerAttachmentOutcome>(finished.ResultId!).State);
-            Assert.Equal(operation.Id,service.StartProfilerAttachment(plan.Id,grant.Id,"uncertain").Id);
+            Assert.Equal(operation.Id,service.StartProfilerAttachment(plan.Id,"uncertain").Id);
             try { using var process=Process.GetProcessById(workerPid); Assert.True(process.HasExited); } catch(ArgumentException) { }
             var blocked=service.Catalog.Accept("local","blocked-after-cancel","blocked-after-cancel","capture",identity.Id);
             Assert.Equal("target_tainted",Assert.Throws<LabException>(()=>service.Catalog.AcquireLease(identity.Id,blocked.Id)).Code);
             if(mode=="lost_ack")
             {
-                var reconciled=await service.ReconcileProfilerAttachmentAsync(operation.Id,grant.Id); Assert.Equal("attached",reconciled.State);
+                var reconciled=await service.ReconcileProfilerAttachmentAsync(operation.Id); Assert.Equal("attached",reconciled.State);
                 Assert.True((await service.ProfilerAsync(identity.Id,CancellationToken.None)).AttachmentComplete);
             }
             else
             {
-                await Stop(target); Assert.Equal("target_gone",(await service.ReconcileProfilerAttachmentAsync(operation.Id,grant.Id)).State);
+                await Stop(target); Assert.Equal("target_gone",(await service.ReconcileProfilerAttachmentAsync(operation.Id)).State);
             }
         }
         finally { await Stop(target); }

@@ -24,15 +24,14 @@ Use BenchmarkDotNet for isolated, repeatable method benchmarks. It controls pilo
 ```powershell
 dotnetlab scaffold D:\Workspaces\AI\sum-benchmark --engine benchmarkdotnet
 dotnet build D:\Workspaces\AI\sum-benchmark\ScratchBench.csproj -c Release
-dotnetlab grant-scratch D:\Workspaces\AI\sum-lab D:\Workspaces\AI\sum-benchmark 900 2
 ```
 
 Replace the generated `Baseline` and `Candidate` methods with representative work. Each `[Benchmark]` invocation performs one operation and returns its result. `GlobalSetup` prepares inputs and checks both implementations against an independent oracle outside timed work. Benchmarks must tolerate repeated invocations; mutable state requiring resets needs an explicit BenchmarkDotNet lifecycle design.
 
-Pass the returned execute grant to `lab.run`:
+Run the built benchmark assembly through `lab.run`:
 
 ```json
-{"request":{"action":"benchmarkdotnet","executable_path":"D:\\Workspaces\\AI\\sum-benchmark\\bin\\Release\\net10.0\\ScratchBench.dll","grant_id":"grant-id","idempotency_key":"sum-bdn-1","filter":"*","job":"default","launch_count":2,"maximum_duration_seconds":600}}
+{"request":{"action":"benchmarkdotnet","executable_path":"D:\\Workspaces\\AI\\sum-benchmark\\bin\\Release\\net10.0\\ScratchBench.dll","idempotency_key":"sum-bdn-1","filter":"*","job":"default","launch_count":2,"maximum_duration_seconds":600}}
 ```
 
 Poll `lab.run` action `status` with the operation ID, then read its `result_id` through `lab.query` view `record`. Results include mean, median, standard deviation, standard error, BenchmarkDotNet's confidence interval, observed launch and sample counts, allocated bytes per operation, and GC counts with their operation denominator. Full JSON retains pilot, overhead, warmup, and workload observations; CSV measurement exports and generated build files remain on disk. `artifact_ids` exposes sealed JSON reports and process logs through `artifact_slice`. Failed runs retain logs and any reports produced.
@@ -53,14 +52,14 @@ dotnet run --project D:\Workspaces\AI\sum-benchmark\ScratchBench.csproj -c Relea
 
 The harness doubles the pilot batch size until it reaches the target duration or operation limit, confirms a qualifying pilot duration, checks warmup convergence, evaluates an empty-call timer floor, and collects the frozen number of actual iterations. Defaults are a 20 ms target, 6–40 warmup batches, and 15 actual batches. `Prepare` and `Cleanup` run once; every workload batch receives `Reset` and `Validate` outside its timed interval. A synchronous application-thread scenario runs the entire lifecycle through its dispatcher and can occupy that thread for the session duration.
 
-Create a plan through `lab.experiment`, then execute it with an `execute_registered_scenario` grant:
+Create a plan through `lab.experiment`, then execute it through `lab.run`:
 
 ```json
 {"request":{"action":"create_live_benchmark_plan","target_id":"target-id","expected_target_epoch":"0","scenario_id":"parse-orders","variant":"baseline","maximum_duration_seconds":120}}
 ```
 
 ```json
-{"request":{"action":"live_benchmark","plan_id":"live-plan-id","grant_id":"grant-id","idempotency_key":"parse-baseline-1"}}
+{"request":{"action":"live_benchmark","plan_id":"live-plan-id","idempotency_key":"parse-baseline-1"}}
 ```
 
 Poll `lab.run` action `status`; read the returned result with `lab.query` view `record`. For the candidate plan, supply the baseline's `result_id` as `calibration_result_id`. This freezes the same operations per iteration for both implementations. The reference must come from the same process session, runtime, and scenario inputs. Optional `policy` fields bound per-iteration and total operations, warmup, sample count, target duration, variability, and drift. Freeze these choices before collecting candidate measurements.

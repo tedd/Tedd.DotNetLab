@@ -75,18 +75,13 @@ public sealed class BenchmarkDotNetTests
     }
 
     [Fact]
-    public async Task BenchmarkRun_RejectsOutOfGrantPathsBeforeLaunching()
+    public async Task BenchmarkRun_RejectsInvalidPlanAndFilterBeforeLaunching()
     {
         using var workspace = new TestWorkspace();
         await using var service = new LabService(workspace.Root, collectControllerResources: false);
-        string scratch = Path.Combine(workspace.Root, "scratch");
-        Directory.CreateDirectory(scratch);
-        var grant = service.IssueScratchGrantPair(scratch, 120, 2).ExecuteGrant;
         var tools = new LabTools(service);
-        var response = await tools.Run(new StartBenchmarkDotNet(Path.Combine(workspace.Root, "outside.dll"), grant.Id, "outside"));
-        Assert.Equal("permission_denied", response.Code);
-        Assert.Equal("invalid_plan", (await tools.Run(new StartBenchmarkDotNet("x", grant.Id, "bad", LaunchCount: 0))).Code);
-        Assert.Equal("invalid_request", (await tools.Run(new StartBenchmarkDotNet("x", grant.Id, "bad-filter", Filter: "@args.rsp"))).Code);
+        Assert.Equal("invalid_plan", (await tools.Run(new StartBenchmarkDotNet("x", "bad", LaunchCount: 0))).Code);
+        Assert.Equal("invalid_request", (await tools.Run(new StartBenchmarkDotNet("x", "bad-filter", Filter: "@args.rsp"))).Code);
     }
 
     [Fact]
@@ -109,9 +104,8 @@ public sealed class BenchmarkDotNetTests
         }
 
         await using var service = new LabService(Path.Combine(workspace.Root, "catalog"), collectControllerResources: false);
-        var grant = service.IssueScratchGrantPair(scratch, 600, 4).ExecuteGrant;
         var tools = new LabTools(service);
-        var request = new StartBenchmarkDotNet(scaffold.ExpectedOutputDllPath, grant.Id, "bdn-short", "*Baseline*", "short", 2, 240);
+        var request = new StartBenchmarkDotNet(scaffold.ExpectedOutputDllPath, "bdn-short", "*Baseline*", "short", 2, 240);
         var response = await tools.Run(request);
         Assert.Equal("ok", response.Status);
         var operation = response.Data!.Value.Deserialize<Operation>(Wire.Json)!;

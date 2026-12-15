@@ -63,7 +63,7 @@ public sealed class LabTools(LabService service)
         },Wire.Json);
     }
 
-        [Description("Discover local targets, qualified capabilities, capture profiles, or registered scenarios. Discovery does not grant execution permission.")]
+        [Description("Discover local targets, qualified capabilities, capture profiles, or registered scenarios.")]
     public Task<LabResponse> Discover(DiscoverRequest request)=>Respond(async()=>request switch
     {
         DiscoverTargets targets=>TargetPage(targets),
@@ -88,7 +88,7 @@ public sealed class LabTools(LabService service)
         InspectOfflineNative native=>await service.DecodeAsync(native.ArtifactId),
         InspectNativeDiff diff=>await service.DiffAsync(diff.OriginalArtifactId,diff.CandidateArtifactId,diff.Limit),
         InspectNative native=>await service.InspectLiveAsync(native.TargetId,native.MethodId,Integer(native.ExpectedTargetEpoch),
-            native.GrantId,native.ModuleLoadId,CancellationToken.None),
+            native.ModuleLoadId,CancellationToken.None),
         _=>throw new LabException("invalid_request","Invalid inspection action.")
     });
 
@@ -136,16 +136,16 @@ public sealed class LabTools(LabService service)
     });
     public Task<LabResponse> Patch(PatchRequest request)=>Respond(async()=>request switch
     {
-        PreflightCil preflight=>await service.PreflightCilAsync(preflight.TargetId,Integer(preflight.ExpectedTargetEpoch),preflight.CandidateId,preflight.GrantId),
-        ApplyCil apply=>await service.ApplyCilAsync(apply.TargetId,Integer(apply.ExpectedTargetEpoch),apply.CandidateId,apply.GrantId,
-            apply.ExecutionGrantId,apply.ScenarioId,apply.IdempotencyKey,apply.SetupOperations,apply.MaximumDurationSeconds),
-        RestoreCil restore=>await service.RestoreCilAsync(restore.TransactionId,Integer(restore.ExpectedTargetEpoch),restore.GrantId,restore.ExecutionGrantId,restore.IdempotencyKey),
-        RecoverMutation recovery=>await service.RecoverMutationAsync(recovery.TransactionId,Integer(recovery.ExpectedTargetEpoch),recovery.GrantId,recovery.ExecutionGrantId,recovery.IdempotencyKey),
+        PreflightCil preflight=>await service.PreflightCilAsync(preflight.TargetId,Integer(preflight.ExpectedTargetEpoch),preflight.CandidateId),
+        ApplyCil apply=>await service.ApplyCilAsync(apply.TargetId,Integer(apply.ExpectedTargetEpoch),apply.CandidateId,
+            apply.ScenarioId,apply.IdempotencyKey,apply.SetupOperations,apply.MaximumDurationSeconds),
+        RestoreCil restore=>await service.RestoreCilAsync(restore.TransactionId,Integer(restore.ExpectedTargetEpoch),restore.IdempotencyKey),
+        RecoverMutation recovery=>await service.RecoverMutationAsync(recovery.TransactionId,Integer(recovery.ExpectedTargetEpoch),recovery.IdempotencyKey),
         PrepareProbe probe=>await service.RegisterProbeAsync(probe.InspectionId,probe.BaseIlHash,probe.Timing,probe.Threads,probe.MaximumNesting,probe.TrackExceptions),
-        FlushProbe probe=>await service.FlushProbesAsync(probe.TargetId,Integer(probe.ExpectedTargetEpoch),probe.CandidateId,probe.GrantId,probe.Restart),
+        FlushProbe probe=>await service.FlushProbesAsync(probe.TargetId,Integer(probe.ExpectedTargetEpoch),probe.CandidateId,probe.Restart),
         PrepareOriginalControl control=>await service.PrepareOriginalBodyControlAsync(control.InspectionId),
-        RunCompilationControl control=>await service.StartCompilationControlAsync(control.PlanId,control.MutationGrantId,control.ExecutionGrantId,control.InspectionGrantId,control.IdempotencyKey),
-        RunNativeTrial trial=>await service.StartNativeTrialAsync(trial.PlanId,trial.OriginalGrantId,trial.CandidateGrantId,trial.ExecutionGrantId,trial.InspectionGrantId,trial.IdempotencyKey),
+        RunCompilationControl control=>await service.StartCompilationControlAsync(control.PlanId,control.IdempotencyKey),
+        RunNativeTrial trial=>await service.StartNativeTrialAsync(trial.PlanId,trial.IdempotencyKey),
         _=>throw new LabException("invalid_request","Invalid patch action.")
     });
 
@@ -161,34 +161,34 @@ public sealed class LabTools(LabService service)
         int effectiveWaitMs=request.WaitMs??(request.WaitSeconds.HasValue?request.WaitSeconds.Value*1000:0);
         async Task<object> DispatchAsync()=>request switch
         {
-            StartProfilerAttachment attach=>service.StartProfilerAttachment(attach.PlanId,attach.GrantId,attach.IdempotencyKey),
-            ReconcileProfilerAttachment attach=>await service.ReconcileProfilerAttachmentAsync(attach.OperationId,attach.GrantId),
+            StartProfilerAttachment attach=>service.StartProfilerAttachment(attach.PlanId,attach.IdempotencyKey),
+            ReconcileProfilerAttachment attach=>await service.ReconcileProfilerAttachmentAsync(attach.OperationId),
             StartCapture capture=>service.StartCapture(capture.TargetId,Integer(capture.ExpectedTargetEpoch),capture.Profile,
-                capture.DurationSeconds,capture.GrantId,capture.IdempotencyKey),
+                capture.DurationSeconds,capture.IdempotencyKey),
             StartExecution execution=>await service.StartExecutionAsync(execution.TargetId,Integer(execution.ExpectedTargetEpoch),
-                execution.PlanId,execution.GrantId,execution.IdempotencyKey,CancellationToken.None,execution.ObservationGrantId),
+                execution.PlanId,execution.IdempotencyKey,CancellationToken.None),
             OperationStatus status=>service.Status(status.OperationId),
             CancelOperation cancel=>service.Cancel(cancel.OperationId),
             StopCapture stop=>service.StopCapture(stop.OperationId),
-            StartConfirmation confirmation=>service.StartConfirmation(confirmation.PlanId,confirmation.GrantId,confirmation.IdempotencyKey),
-            StartExport export=>service.StartExport(export.PlanId,export.GrantId,export.IdempotencyKey),
+            StartConfirmation confirmation=>service.StartConfirmation(confirmation.PlanId,confirmation.IdempotencyKey),
+            StartExport export=>service.StartExport(export.PlanId,export.IdempotencyKey),
             StartBundleImport import=>service.StartBundleImport(import.PlanId,import.IdempotencyKey),
             StartImportedCaptureAnalysis import=>service.StartImportedCaptureAnalysis(import.MemberId,import.IdempotencyKey),
-            StartDeletion deletion=>service.StartDeletion(deletion.PlanId,deletion.GrantId,deletion.IdempotencyKey),
+            StartDeletion deletion=>service.StartDeletion(deletion.PlanId,deletion.IdempotencyKey),
             StartArtifactRecovery recovery=>service.StartArtifactRecovery(recovery.IdempotencyKey,recovery.MaximumEntries,Integer(recovery.MaximumVerifiedBytes),recovery.MaximumDurationSeconds),
             StartCatalogBackup backup=>service.StartCatalogBackup(backup.IdempotencyKey),
             CheckpointCatalog checkpoint=>service.Catalog.Checkpoint(checkpoint.Truncate),
-            StartReferenceRelease release=>service.StartReferenceRelease(release.PlanId,release.GrantId,release.IdempotencyKey),
+            StartReferenceRelease release=>service.StartReferenceRelease(release.PlanId,release.IdempotencyKey),
             StartStackAnalysis stacks=>service.StartStackAnalysis(stacks.CaptureId,stacks.IdempotencyKey,stacks.Policy),
             StartTraceAnalysis trace=>service.StartTraceAnalysis(trace.CaptureId,trace.IdempotencyKey),
             StartQuantileComparison quantile=>service.StartQuantileComparison(quantile.DatasetId,quantile.IdempotencyKey),
-            StartIndividualLatencies latency=>await service.StartIndividualLatenciesAsync(latency.TargetId,Integer(latency.ExpectedTargetEpoch),latency.PlanId,latency.GrantId,latency.IdempotencyKey,CancellationToken.None),
+            StartIndividualLatencies latency=>await service.StartIndividualLatenciesAsync(latency.TargetId,Integer(latency.ExpectedTargetEpoch),latency.PlanId,latency.IdempotencyKey,CancellationToken.None),
             StartNativeSeriesComparison series=>service.StartNativeSeriesComparison(series.DatasetId,series.IdempotencyKey),
             RegisterNativeSeriesResults series=>service.StartNativeSeriesRegistration(series.PlanId,series.ResultIds,series.IdempotencyKey),
-            StartJitDisasm disasm=>service.StartJitDisasm(disasm.MethodFilter,disasm.ScenarioId,disasm.Variant,disasm.GrantId,disasm.IdempotencyKey,disasm.BuildId,disasm.ExecutablePath,disasm.Operations,disasm.WarmupBatches,disasm.TieredPgo,disasm.MaximumDurationSeconds),
-            StartBenchmarkDotNet benchmark=>service.StartBenchmarkDotNet(benchmark.ExecutablePath,benchmark.GrantId,benchmark.IdempotencyKey,benchmark.Filter,benchmark.Job,benchmark.LaunchCount,benchmark.MaximumDurationSeconds),
-            StartLiveBenchmark live=>await service.StartLiveBenchmarkAsync(live.PlanId,live.GrantId,live.IdempotencyKey),
-            StartLiveBenchmarkBatch batch=>await service.StartLiveBenchmarkBatchAsync(batch.TargetId,Integer(batch.ExpectedTargetEpoch),batch.Scenarios,batch.GrantId,batch.IdempotencyKey,batch.Policy,batch.MaximumDurationSeconds),
+            StartJitDisasm disasm=>service.StartJitDisasm(disasm.MethodFilter,disasm.ScenarioId,disasm.Variant,disasm.IdempotencyKey,disasm.BuildId,disasm.ExecutablePath,disasm.Operations,disasm.WarmupBatches,disasm.TieredPgo,disasm.MaximumDurationSeconds),
+            StartBenchmarkDotNet benchmark=>service.StartBenchmarkDotNet(benchmark.ExecutablePath,benchmark.IdempotencyKey,benchmark.Filter,benchmark.Job,benchmark.LaunchCount,benchmark.MaximumDurationSeconds),
+            StartLiveBenchmark live=>await service.StartLiveBenchmarkAsync(live.PlanId,live.IdempotencyKey),
+            StartLiveBenchmarkBatch batch=>await service.StartLiveBenchmarkBatchAsync(batch.TargetId,Integer(batch.ExpectedTargetEpoch),batch.Scenarios,batch.IdempotencyKey,batch.Policy,batch.MaximumDurationSeconds),
             _=>throw new LabException("invalid_request","Invalid run action.")
         };
         object result;

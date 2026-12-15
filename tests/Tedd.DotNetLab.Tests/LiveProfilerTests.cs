@@ -22,11 +22,10 @@ public sealed class LiveProfilerTests
                 $"Target {process.Id}, exited={process.HasExited}; raw={published.Length}/{published.Contains(process.Id)}, registry={registry.Count}/{registry.Any(t=>t.Identity.ProcessId==process.Id)}, service={discovered.Count}.");
             var target=discovered.Single(t=>t.Identity.ProcessId==process.Id).Identity;
             await service.ProfilerAsync(target.Id,CancellationToken.None);
-            var grant=service.IssueGrant(target.Id,Permission.InspectLiveCode,60,3);
             var build=await service.ImportAsync(Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll"),
                 "application/vnd.microsoft.portable-executable");
             var method=Assert.Single((await service.MethodsAsync(build.Id,"NativeFixture.Value",100,null)).Rows);
-            var response=await new Tedd.DotNetLab.Mcp.LabTools(service).Inspect(new Tedd.DotNetLab.Mcp.InspectNative(target.Id,method.Id,"0",grant.Id));
+            var response=await new Tedd.DotNetLab.Mcp.LabTools(service).Inspect(new Tedd.DotNetLab.Mcp.InspectNative(target.Id,method.Id,"0"));
             Assert.Equal("ok",response.Status);
             var operation=response.Data!.Value.Deserialize<Operation>(Wire.Json)!;
             var timeout=DateTimeOffset.UtcNow.AddSeconds(15);
@@ -58,7 +57,6 @@ public sealed class LiveProfilerTests
             var handshake=await harness.HandshakeAsync(target,CancellationToken.None);
             var scenario=handshake.Scenarios.First(s=>!s.IsAsync);
             var run=new Tedd.DotNetLab.Contracts.RunRequest("exec","run","block",scenario.Id,"baseline",1000000,0,true,false,0,handshake.Target,
-                new("execute",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddMinutes(1),1),
                 DateTimeOffset.UtcNow.AddSeconds(30));
             var running=harness.ExecuteAsync(run,CancellationToken.None);
             var client=new ProfilerClient();

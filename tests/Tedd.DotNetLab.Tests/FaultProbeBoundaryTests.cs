@@ -22,10 +22,9 @@ public sealed class FaultProbeBoundaryTests
             string hash=Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(image)));
             var method=Assert.Single(PeInspector.Methods(image,hash,"NativeFixture.Divide").Rows);
             var client=new ProfilerClient();
-            var inspect=new Grant("inspect",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,DateTimeOffset.UtcNow.AddMinutes(3),1);
             var selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=hash,signature=method.SignatureHex };
             var source=(await client.SendAsync(target,new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,process_id=process.Id,
-                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,grant=inspect,selector },CancellationToken.None)).Deserialize<NativeSnapshotReply>(Wire.Json)!;
+                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,selector },CancellationToken.None)).Deserialize<NativeSnapshotReply>(Wire.Json)!;
             var references=PeInspector.ProbeReferences(image); var policy=NativeBodyPolicy.Resolve(source.OriginalBody,method,image);
             var locals=PeInspector.ProbeReturnSignature(image,policy.LocalCount);
             policy=policy with { Calls=[..policy.Calls!,new(references.EnterToken,1,false,true),new(references.ExitToken,1,false,true),
@@ -49,11 +48,8 @@ public sealed class FaultProbeBoundaryTests
                 if(corruption=="return_local") body[12+rewrite.Verification.Instructions.First(i=>i.Opcode==0x13).Offset+1]++;
                 if(corruption=="local_signature") localToken=0x1100ffff;
                 if(corruption=="exceptional_reference") exceptional=references.ExitToken;
-                string scope=method.ModuleMvid+"/"+method.Token+"/"+hash;
-                var grant=new Grant(Wire.Id("invalid-probe"),workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InstallProbes,
-                    DateTimeOffset.UtcNow.AddMinutes(3),1,Convert.ToHexStringLower(SHA256.HashData(body)),scope);
                 var request=new { schema_version=Wire.Version,action="preflight",target_id=target.Id,process_id=process.Id,
-                    start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,grant,selector,transaction_id=Wire.Id("preflight"),
+                    start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,selector,transaction_id=Wire.Id("preflight"),
                     body,base_il_hash=source.OriginalBodyHash,probe=true,probe_id=0,helper_hash=helperHash,enter_token=references.EnterToken,
                     exit_token=references.ExitToken,exceptional_exit_token=exceptional,probe_local_signature=localToken,
                     probe_local_count=locals.Count,return_local=fault.ReturnLocal };

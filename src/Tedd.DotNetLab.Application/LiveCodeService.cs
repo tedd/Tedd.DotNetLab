@@ -44,7 +44,7 @@ public sealed partial class LabService
             RuntimeInstance=reply.TargetId,RuntimeVersion=reply.Runtime,Architecture=reply.Architecture,Epoch=reply.Epoch },Capabilities=capabilities });
         return reply;
     }
-    public async Task<Operation> InspectLiveAsync(string targetId,string methodId,long epoch,string grantId,
+    public async Task<Operation> InspectLiveAsync(string targetId,string methodId,long epoch,
         string? moduleLoadId,CancellationToken cancellation)
     {
         await ProfilerAsync(targetId,cancellation);
@@ -55,14 +55,14 @@ public sealed partial class LabService
         if(Catalog.Get(methodId).Kind!="method") throw new LabException("invalid_request","Expected a retained method identity.");
         var method=Catalog.Get<StoredMethod>(methodId);
         if(method.Generic||!method.HasBody) throw new LabException("capability_unsupported","Method is outside the native subset.");
-        var grant=Authorize(grantId,target.Identity,Permission.InspectLiveCode);
+        targets.Verify(target.Identity,epoch);
         var request=new { schema_version=Wire.Version,action="snapshot",target_id=targetId,process_id=target.Identity.ProcessId,
-            start_time_utc_ticks=target.Identity.StartTimeUtcTicks,expected_target_epoch=epoch,grant,
+            start_time_utc_ticks=target.Identity.StartTimeUtcTicks,expected_target_epoch=epoch,
             selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=method.ModuleHash,
                 signature=method.SignatureHex,module_load_id=moduleLoadId??"" } };
         return Start("native_inspection",target.Identity,Wire.Id("inspect"),Wire.Hash(request),async(operation,token)=>
         {
-            var reply=await AcquireNativeSnapshotAsync(target.Identity,request,grant,operation.Id,token);
+            var reply=await AcquireNativeSnapshotAsync(target.Identity,request,operation.Id,token);
             if(reply.CodeRewrittenForInspection||reply.Perturbation.RuntimeSuspended)
                 throw new LabException("invalid_snapshot","Unexpected inspection perturbation.");
             var artifacts=new List<string>();

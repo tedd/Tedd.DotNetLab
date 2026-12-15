@@ -206,8 +206,6 @@ def setup():
 
 def explore(diagnostic=False):
     with target(diagnostic=diagnostic) as identity:
-        grant = cli("grant", catalog, identity["process_id"], "execute_registered_scenario", 1200, 100)
-        observation = cli("grant", catalog, identity["process_id"], "observe", 1200, 10) if diagnostic else None
         with Mcp() as m:
             save("capabilities-" + str(diagnostic), m.call("lab.discover", {"action": "capabilities", "target_id": identity["id"]}))
             scenarios = m.call("lab.discover", {"action": "scenarios", "target_id": identity["id"]})
@@ -221,8 +219,7 @@ def explore(diagnostic=False):
                     "input_hash": scenario["input_hash"], "variants": ["baseline", "candidate"], "blocks": 1 if diagnostic else 10,
                     "operations_per_run": count, "warmup_batches": 2, "seed": "20261015", "profile": "cpu-diagnostic" if diagnostic else "quiet-validation",
                     "independent_blocks": False, "confirmatory": False, "maximum_duration_seconds": 300})
-                request = {"action": "start", "target_id": identity["id"], "expected_target_epoch": identity["epoch"], "plan_id": plan["id"], "grant_id": grant["id"], "idempotency_key": "wildcard-" + uuid.uuid4().hex}
-                if observation: request["observation_grant_id"] = observation["id"]
+                request = {"action": "start", "target_id": identity["id"], "expected_target_epoch": identity["epoch"], "plan_id": plan["id"], "idempotency_key": "wildcard-" + uuid.uuid4().hex}
                 operation = m.call("lab.run", request); result = m.poll(operation)
                 execution = m.record(result)
                 save(("diagnostic-" if diagnostic else "execution-") + shape, execution)
@@ -268,12 +265,10 @@ def confirm():
                 "experiment": experiment, "exploratory_evidence_ids": [r["execution_id"] for r in read("exploration")]})
             plans.append({"shape": shape, "plan": plan})
         save("confirmation-plans", plans)
-    grants = {v["plan"]["id"]: cli("grant-confirmation", catalog, v["plan"]["id"], 3600, 20) for v in plans}
-    with Mcp() as m:
         results = []
         for item in plans:
             plan = item["plan"]
-            operation = m.call("lab.run", {"action": "start_confirmation", "plan_id": plan["id"], "grant_id": grants[plan["id"]]["id"], "idempotency_key": "wildcard-confirm-" + plan["id"]})
+            operation = m.call("lab.run", {"action": "start_confirmation", "plan_id": plan["id"], "idempotency_key": "wildcard-confirm-" + plan["id"]})
             execution_id = m.poll(operation)
             execution = m.record(execution_id)
             sessions = [m.record(identity) for identity in execution["session_ids"]]
@@ -315,13 +310,12 @@ def analyze():
 def native():
     image = cli("import", catalog, root / "candidate" / "bin" / "WildcardRig.dll", "application/vnd.microsoft.portable-executable")
     with target("candidate", diagnostic=True) as identity:
-        execute = cli("grant", catalog, identity["process_id"], "execute_registered_scenario", 300, 4)
         with Mcp() as m:
             scenarios = m.call("lab.discover", {"action": "scenarios", "target_id": identity["id"]})
             scenario = next(s for s in scenarios["scenarios"] if s["id"] == "wildcard-dense-4096")
             plan = m.call("lab.experiment", {"action": "create_individual_latency_plan", "scenario_id": scenario["id"], "scenario_version": scenario["version"],
                 "input_hash": scenario["input_hash"], "variant": "candidate", "operations": 64, "warmup_batches": 1, "maximum_duration_seconds": 60})
-            result = m.poll(m.call("lab.run", {"action": "individual_latencies", "target_id": identity["id"], "expected_target_epoch": "0", "plan_id": plan["id"], "grant_id": execute["id"], "idempotency_key": "wildcard-individual"}))
+            result = m.poll(m.call("lab.run", {"action": "individual_latencies", "target_id": identity["id"], "expected_target_epoch": "0", "plan_id": plan["id"], "idempotency_key": "wildcard-individual"}))
             save("individual-result", m.record(result))
             save("individual-latencies", m.call("lab.query", {"view": "individual_latency_slice", "run_id": result, "count": 64}))
             methods = m.call("lab.inspect", {"action": "methods", "artifact_id": image["id"], "filter": "Tedd.CompiledSegments.Window", "limit": 10})
@@ -330,14 +324,10 @@ def native():
             save("method-il", m.call("lab.inspect", {"action": "il", "artifact_id": image["id"], "method_token": method["token"]}))
             attachment = m.call("lab.experiment", {"action": "prepare_profiler_attachment", "target_id": identity["id"], "expected_target_epoch": "0"})
             save("attachment-plan", attachment)
-        grant = cli("grant-profiler-attach", catalog, attachment["id"], 120, 1)
-        with Mcp() as m:
-            operation = m.call("lab.run", {"action": "attach_profiler", "plan_id": attachment["id"], "grant_id": grant["id"], "idempotency_key": "wildcard-native-attachment"})
+            operation = m.call("lab.run", {"action": "attach_profiler", "plan_id": attachment["id"], "idempotency_key": "wildcard-native-attachment"})
             outcome = m.record(m.poll(operation)); save("attachment", outcome)
             save("profiler", m.call("lab.discover", {"action": "profiler", "target_id": identity["id"]}))
-        inspect = cli("grant", catalog, identity["process_id"], "inspect_live_code", 120, 2)
-        with Mcp() as m:
-            operation = m.call("lab.inspect", {"action": "native", "target_id": identity["id"], "method_id": method["id"], "expected_target_epoch": "0", "grant_id": inspect["id"]})
+            operation = m.call("lab.inspect", {"action": "native", "target_id": identity["id"], "method_id": method["id"], "expected_target_epoch": "0"})
             snapshot = m.record(m.poll(operation)); save("native-inspection", snapshot)
         print("Individual latency, offline method/IL, profiler attachment and native inspection: passed", flush=True)
 
@@ -371,9 +361,7 @@ def archive():
         plan = m.call("lab.experiment", {"action": "prepare_export", "record_ids": sorted(set(records)), "artifact_ids": sorted(set(artifacts)), "privacy_filtered": False,
             "maximum_bundle_bytes": "134217728", "maximum_duration_seconds": 120})
         save("export-plan", plan)
-    grant = cli("grant-export", catalog, plan["id"], 180, 1, "--include-raw-traces")
-    with Mcp() as m:
-        identity = m.poll(m.call("lab.run", {"action": "start_export", "plan_id": plan["id"], "grant_id": grant["id"], "idempotency_key": "wildcard-export"}))
+        identity = m.poll(m.call("lab.run", {"action": "start_export", "plan_id": plan["id"], "idempotency_key": "wildcard-export"}))
         result = m.record(identity); save("export-result", result)
         save("export-verification", m.call("lab.query", {"view": "verify_export", "result_id": identity}))
         (root / "evidence.zip").write_bytes(m.artifact(result["artifact_id"]))

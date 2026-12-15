@@ -72,24 +72,6 @@ public static class Policies
         if(local<=0||1-local/2>=1||1-local>=1)
             throw new LabException("invalid_plan","Local alpha cannot be represented by the qualified binary64 interval procedure.");
     }
-    public static void Authorize(Grant grant, string workspace, TargetIdentity target, Permission permission,
-        DateTimeOffset now, string? hash = null,string? methodScope=null)
-    {
-        if (grant.ExpiresAt <= now)
-            throw new LabException("permission_denied", $"Grant '{grant.Id}' expired at {grant.ExpiresAt:O}.");
-        if (grant.MaximumOperations <= 0)
-            throw new LabException("permission_denied", $"Grant '{grant.Id}' has invalid maximum_operations ({grant.MaximumOperations}).");
-        if (grant.Workspace != workspace)
-            throw new LabException("permission_denied", $"Grant '{grant.Id}' belongs to a different workspace.");
-        if (grant.Permission != permission)
-            throw new LabException("permission_denied", $"Grant '{grant.Id}' authorizes '{grant.Permission}', not '{permission}'.");
-        if (grant.TargetId != target.Id || grant.StartTimeUtcTicks != target.StartTimeUtcTicks)
-            throw new LabException("permission_denied", $"Grant '{grant.Id}' is bound to target '{grant.TargetId}', not '{target.Id}'.");
-        if (grant.ContentHash != hash)
-            throw new LabException("permission_denied", $"Grant '{grant.Id}' content scope does not match the requested payload.");
-        if (grant.MethodScope != methodScope)
-            throw new LabException("permission_denied", $"Grant '{grant.Id}' method scope does not match the requested method.");
-    }
     public static void Validate(MetricPolicy policy)
     {
         var definition=Metrics.Define(policy.Metric);

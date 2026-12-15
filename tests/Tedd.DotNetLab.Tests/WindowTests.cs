@@ -113,9 +113,7 @@ public sealed class WindowTests
                 var identity=service.Discover().Single(item=>item.Identity.ProcessId==target.Id).Identity;
                 var scenario=(await service.ScenariosAsync(identity.Id,CancellationToken.None)).Scenarios.Single(item=>item.Id=="gc-window");
                 var plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,10,256,1,42,"baseline-context",false,"",false,60,new()));
-                var execute=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,120,20);
-                var observe=service.IssueGrant(identity.Id,Permission.Observe,120,1);
-                var completed=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,0,plan.Id,execute.Id,"gc-window",CancellationToken.None,observe.Id)).Id);
+                var completed=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,0,plan.Id,"gc-window",CancellationToken.None)).Id);
                 Assert.True(completed.State==OperationState.Completed,completed.ErrorCode);
                 var execution=service.Catalog.Get<ExecutionRecord>(completed.ResultId!); runId=execution.RunIds[execution.RunIds.Count/2];
                 var index=service.Catalog.List("analysis").Rows.Select(row=>Wire.Deserialize<AnalysisIndex>(row.Json)).Single(item=>item.CaptureId==execution.CaptureId);

@@ -54,19 +54,6 @@ public sealed class McpTests
         {
             var connections=await Task.WhenAll(Connect(workspace.Root,timeout.Token,shared:true),Connect(workspace.Root,timeout.Token,shared:true));
             first=connections[0]; second=connections[1];
-            var grantStart=RuntimeSupport.ControllerStartInfo(); grantStart.UseShellExecute=false;
-            grantStart.RedirectStandardOutput=true; grantStart.RedirectStandardError=true;
-            grantStart.ArgumentList.Add(Path.Combine(TestWorkspace.TaskRoot,"bin","Tedd.DotNetLab.Host","Release","net10.0","Tedd.DotNetLab.Host.dll"));
-            foreach(string argument in new[]{"grant",workspace.Root,Environment.ProcessId.ToString(),"observe","60","1"}) grantStart.ArgumentList.Add(argument);
-            using(var grantCli=Process.Start(grantStart)!)
-            {
-                string output=await grantCli.StandardOutput.ReadToEndAsync(timeout.Token);
-                string error=await grantCli.StandardError.ReadToEndAsync(timeout.Token);
-                await grantCli.WaitForExitAsync(timeout.Token); Assert.True(grantCli.ExitCode==0,error);
-                var grant=Wire.Deserialize<Grant>(output);
-                var retained=await Call(second,"lab.inspect",new { action="record",id=grant.Id },timeout.Token);
-                Assert.Contains(grant.Id,retained.ToString());
-            }
             var record=await Call(first,"lab.experiment",new { action="create_hypothesis",mechanism="shared-catalog",prediction="visible-to-both",evidence_ids=Array.Empty<string>() },timeout.Token);
             string id=record.GetProperty("id").GetString()!;
             var inspected=await Call(second,"lab.inspect",new { action="record",id },timeout.Token);
@@ -180,7 +167,7 @@ public sealed class McpTests
             var tools=await client.ListToolsAsync(cancellationToken:timeout.Token);
             Assert.Equal(new[]{"lab.compare","lab.discover","lab.experiment","lab.inspect","lab.patch","lab.query","lab.run"},tools.Select(item=>item.Name).Order());
             var patch=tools.Single(item=>item.Name=="lab.patch"); Assert.Contains("recover_interrupted",patch.JsonSchema.ToString()); Assert.Contains("track_exceptions",patch.JsonSchema.ToString());
-            var result=await client.CallToolAsync("lab.patch",new Dictionary<string,object?> { ["request"]=JsonSerializer.SerializeToElement<PatchRequest>(new PreflightCil("not-a-target","0","not-a-candidate","not-a-grant"),Wire.Json) },cancellationToken:timeout.Token);
+            var result=await client.CallToolAsync("lab.patch",new Dictionary<string,object?> { ["request"]=JsonSerializer.SerializeToElement<PatchRequest>(new PreflightCil("not-a-target","0","not-a-candidate"),Wire.Json) },cancellationToken:timeout.Token);
             Assert.True(result.IsError); var response=Wire.Deserialize<LabResponse>(Assert.Single(result.Content.OfType<TextContentBlock>()).Text);
             Assert.Equal("record_not_found",response.Code);
         }
@@ -194,7 +181,7 @@ public sealed class McpTests
         {
             try
             {
-                var result=await client.CallToolAsync("lab.patch",new Dictionary<string,object?> { ["request"]=JsonSerializer.SerializeToElement<PatchRequest>(new PreflightCil("target","0","candidate","grant"),Wire.Json) },cancellationToken:timeout.Token);
+                var result=await client.CallToolAsync("lab.patch",new Dictionary<string,object?> { ["request"]=JsonSerializer.SerializeToElement<PatchRequest>(new PreflightCil("target","0","candidate"),Wire.Json) },cancellationToken:timeout.Token);
                 Assert.True(result.IsError);
             }
             catch(ModelContextProtocol.McpException rejected) { Assert.Contains("lab.patch",rejected.Message); }
@@ -219,14 +206,12 @@ public sealed class McpTests
         using var workspace=new TestWorkspace(); using var target=await ProfilerTests.StartNativeTarget(workspace.Root);
         try
         {
-            string targetId,candidateId,mutationGrantId,executeGrantId;
+            string targetId,candidateId;
             await using(var prepared=new LabService(workspace.Root))
             {
                 var source=await CompilationControlTests.Prepare(prepared,target.Id);
                 var candidate=await CompilationAdmissionTests.Candidate(prepared,source.InspectionId,source.Candidate.OriginalIlHash);
                 targetId=source.Target.Id; candidateId=candidate.Id;
-                mutationGrantId=prepared.IssueMutationGrant(targetId,candidate.Id,120,8).Id;
-                executeGrantId=prepared.IssueGrant(targetId,Permission.ExecuteRegisteredScenario,120,8).Id;
             }
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));
             await using var client=await Connect(workspace.Root,timeout.Token,nativeExtension:true);
@@ -243,11 +228,11 @@ public sealed class McpTests
                 return Wire.Deserialize<MutationOutcome>(record.GetProperty("json").GetString()!);
             }
             var applied=await Finish(await Call(client,"lab.patch",new { action="apply",target_id=targetId,expected_target_epoch="0",candidate_id=candidateId,
-                grant_id=mutationGrantId,execution_grant_id=executeGrantId,scenario_id="native-value",idempotency_key="stdio-native-apply",setup_operations=10 },timeout.Token));
+                scenario_id="native-value",idempotency_key="stdio-native-apply",setup_operations=10 },timeout.Token));
             var candidateOutcome=await Outcome(applied); Assert.True(candidateOutcome.Measurable&&!candidateOutcome.Tainted); Assert.False(candidateOutcome.PromotionEligible);
             var restored=await Finish(await Call(client,"lab.patch",new { action="restore_original",transaction_id=candidateOutcome.Id[..^8],
-                expected_target_epoch=candidateOutcome.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),grant_id=mutationGrantId,
-                execution_grant_id=executeGrantId,idempotency_key="stdio-native-restore" },timeout.Token));
+                expected_target_epoch=candidateOutcome.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                idempotency_key="stdio-native-restore" },timeout.Token));
             var original=await Outcome(restored); Assert.True(original.Restored&&!original.Tainted&&!original.Measurable); Assert.False(original.PromotionEligible);
             Assert.True(original.Epoch>candidateOutcome.Epoch);
         }
@@ -260,13 +245,11 @@ public sealed class McpTests
         using var target=await CaptureTests.StartTarget(workspace.Root);
         try
         {
-            string targetId,grantId,observeId;
+            string targetId;
             await using(var init=new LabService(workspace.Root))
             {
                 var identity=init.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
                 targetId=identity.Id;
-                grantId=init.IssueGrant(targetId,Permission.ExecuteRegisteredScenario,120,20).Id;
-                observeId=init.IssueGrant(targetId,Permission.Observe,120,1).Id;
             }
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));
             string hypothesisId,comparisonId;
@@ -284,7 +267,7 @@ public sealed class McpTests
                     independence_justification="Synthetic blocks in a fixed laboratory scenario.",maximum_duration_seconds=30 },timeout.Token);
                 string planId=plan.GetProperty("id").GetString()!;
                 var accepted=await Call(client,"lab.run",new { action="start",target_id=targetId,expected_target_epoch="0",
-                    plan_id=planId,grant_id=grantId,idempotency_key="mcp-exec" },timeout.Token);
+                    plan_id=planId,idempotency_key="mcp-exec" },timeout.Token);
                 string operationId=accepted.GetProperty("id").GetString()!;
                 JsonElement status;
                 do
@@ -297,7 +280,7 @@ public sealed class McpTests
                 comparisonId=comparison[0].GetProperty("id").GetString()!;
                 Assert.False(comparison[0].GetProperty("promotion_eligible").GetBoolean());
                 var capture=await Call(client,"lab.run",new { action="start_capture",target_id=targetId,expected_target_epoch="0",
-                    profile="baseline-context",duration_seconds=1,grant_id=observeId,idempotency_key="mcp-cap" },timeout.Token);
+                    profile="baseline-context",duration_seconds=1,idempotency_key="mcp-cap" },timeout.Token);
                 operationId=capture.GetProperty("id").GetString()!;
                 do
                 {
@@ -360,7 +343,7 @@ public sealed class McpTests
         Assert.Equal("invalid_request",response.Code);
         var oversized=await tools.InvokeAsync("lab.query","{\"view\":\"history\",\"kind\":\"hypothesis\",\"limit\":1001}");
         Assert.Equal("resource_limit",oversized.Code);
-        var missing=await tools.Inspect(new InspectNative("x","y","0","g"));
+        var missing=await tools.Inspect(new InspectNative("x","y","0"));
         Assert.Equal("record_not_found",missing.Code);
     }
 
@@ -510,10 +493,6 @@ public sealed class McpTests
         // 2. `dotnetlab call ... --request ... --wait` + `lab.query` `view="operation"`
         try
         {
-            string grantId;
-            await using (var svc = new LabService(workspace.Root))
-                grantId = svc.IssueScratchGrant(scratchDir, Permission.ExecuteRegisteredScenario, 120, 2).Id;
-
             string reqJson = Wire.Serialize(new
             {
                 action = "capture_jit_disasm",
@@ -521,7 +500,6 @@ public sealed class McpTests
                 scenario_id = "scratch-bench",
                 variant = "baseline",
                 executable_path = dllPath,
-                grant_id = grantId,
                 idempotency_key = "cli-wait-1",
                 operations = 100,
                 warmup_batches = 2

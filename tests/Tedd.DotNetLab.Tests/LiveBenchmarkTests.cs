@@ -12,9 +12,8 @@ public sealed class LiveBenchmarkTests
     private static readonly TargetIdentity Target=new("live-test",1,1,"live-test","10.0.15","x64");
     private static LiveBenchmarkPolicy FastPolicy => new(MaximumOperationsPerIteration:1024,TargetIterationMilliseconds:1,
         MeasurementIterations:6,MinimumWarmupIterations:6,MaximumWarmupIterations:8,OverheadIterations:5);
-    private static Tedd.DotNetLab.Contracts.RunRequest Request(TargetIdentity target,string workspace="workspace")=>
+    private static Tedd.DotNetLab.Contracts.RunRequest Request(TargetIdentity target)=>
         new("execution","run","block","live-test","baseline",1,0,true,true,target.Epoch,target,
-            new("grant",workspace,target.Id,target.StartTimeUtcTicks,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddMinutes(1),10),
             DateTimeOffset.UtcNow.AddSeconds(30));
 
     [Fact,Case("UT-LIVE-BENCH-001","FR-037","M7","Unit")]
@@ -87,13 +86,13 @@ public sealed class LiveBenchmarkTests
         using var cancellation=new CancellationTokenSource();
         try
         {
-            var run=client.BenchmarkAsync(Request(host.Target,workspace.Root),FastPolicy,cancellation.Token);
+            var run=client.BenchmarkAsync(Request(host.Target),FastPolicy,cancellation.Token);
             await scenario.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal("lease_conflict",(await Assert.ThrowsAsync<LabException>(()=>client.ExecuteAsync(Request(host.Target,workspace.Root),CancellationToken.None))).Code);
+            Assert.Equal("lease_conflict",(await Assert.ThrowsAsync<LabException>(()=>client.ExecuteAsync(Request(host.Target),CancellationToken.None))).Code);
             cancellation.Cancel(); var session=await run.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal("cancelled",session.Failure); Assert.True(session.Quiescent); Assert.Equal(1,scenario.Cleaned);
             scenario.WaitForCancellation=false;
-            Assert.True((await client.ExecuteAsync(Request(host.Target,workspace.Root),CancellationToken.None)).Correct);
+            Assert.True((await client.ExecuteAsync(Request(host.Target),CancellationToken.None)).Correct);
         }
         finally { cancellation.Cancel(); hostCancellation.Cancel(); await listener; }
     }
@@ -250,12 +249,11 @@ public sealed class LiveBenchmarkTests
             await using(var service=new LabService(workspace.Root,collectControllerResources:false))
             {
                 var target=service.Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
-                var grant=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,120,10);
                 var baseline=await service.CreateLiveBenchmarkPlanAsync(target.Id,0,"cpu-sum",policy:FastPolicy);
-                var b=await Measure(service,baseline,grant); baselineId=b.Id;
+                var b=await Measure(service,baseline); baselineId=b.Id;
                 var candidate=await service.CreateLiveBenchmarkPlanAsync(target.Id,0,"cpu-sum","candidate",FastPolicy,calibrationResultId:b.Id);
-                var c=await Measure(service,candidate,grant); candidateId=c.Id;
-                var repeat=await Measure(service,candidate,grant);
+                var c=await Measure(service,candidate); candidateId=c.Id;
+                var repeat=await Measure(service,candidate);
                 Assert.Equal(b.OperationsPerIteration,c.OperationsPerIteration);
                 Assert.NotEqual(b.Modification.Id,c.Modification.Id);
                 var groups=await service.AggregateLiveBenchmarksAsync([b.Id,c.Id,repeat.Id]);
@@ -273,14 +271,14 @@ public sealed class LiveBenchmarkTests
                 await Assert.ThrowsAsync<LabException>(()=>service.AggregateLiveBenchmarksAsync([b.Id,b.Id]));
                 var incompatible=await service.CreateLiveBenchmarkPlanAsync(target.Id,0,"cpu-sum","candidate",
                     FastPolicy with { OperationsPerIteration=b.OperationsPerIteration==1?2:1 });
-                var wrong=await Measure(service,incompatible,grant);
+                var wrong=await Measure(service,incompatible);
                 await Assert.ThrowsAsync<LabException>(()=>service.CompareLiveBenchmarksAsync([b.Id],[wrong.Id]));
                 var limited=await service.CreateLiveBenchmarkPlanAsync(target.Id,0,"cpu-sum",policy:FastPolicy with { OperationsPerIteration=1,MaximumTotalOperations=2 });
-                var failed=await ServiceTests.Wait(service,(await service.StartLiveBenchmarkAsync(limited.Id,grant.Id,"limited")).Id);
+                var failed=await ServiceTests.Wait(service,(await service.StartLiveBenchmarkAsync(limited.Id,"limited")).Id);
                 Assert.Equal(OperationState.Failed,failed.State); failedId=failed.ResultId!;
                 var partial=service.Catalog.Get<LiveBenchmarkResult>(failedId);
                 Assert.Equal("resource_limit",partial.Failure); Assert.Equal("invalid",partial.Summary!.Quality); Assert.NotNull(partial.ArtifactId);
-                Assert.Equal(failed.Id,(await service.StartLiveBenchmarkAsync(limited.Id,grant.Id,"limited")).Id);
+                Assert.Equal(failed.Id,(await service.StartLiveBenchmarkAsync(limited.Id,"limited")).Id);
                 await Assert.ThrowsAsync<LabException>(()=>service.AggregateLiveBenchmarksAsync([failedId]));
                 var response=await new LabTools(service).Query(new QueryLiveBenchmarkSummary([b.Id,c.Id])); Assert.Equal("ok",response.Status);
             }
@@ -305,39 +303,36 @@ public sealed class LiveBenchmarkTests
             var prepared=await CompilationControlTests.Prepare(service,process.Id);
             var control=await CompilationAdmissionTests.Control(service,prepared.Target,prepared.Candidate);
             var candidate=await CompilationAdmissionTests.Candidate(service,prepared.InspectionId,prepared.Candidate.OriginalIlHash);
-            var execute=service.IssueGrant(prepared.Target.Id,Permission.ExecuteRegisteredScenario,300,20);
-            var originalGrant=service.IssueMutationGrant(prepared.Target.Id,prepared.Candidate.Id,300,4);
-            var changedGrant=service.IssueMutationGrant(prepared.Target.Id,candidate.Id,300,4);
-            async Task<MutationOutcome> Apply(CilCandidateRecord selected,Grant mutation,long epoch)
+            async Task<MutationOutcome> Apply(CilCandidateRecord selected,long epoch)
             {
-                var op=await service.ApplyCilAsync(prepared.Target.Id,epoch,selected.Id,mutation.Id,execute.Id,"native-value",Wire.Id("live-apply"));
+                var op=await service.ApplyCilAsync(prepared.Target.Id,epoch,selected.Id,"native-value",Wire.Id("live-apply"));
                 var done=await ServiceTests.Wait(service,op.Id); Assert.True(done.State==OperationState.Completed,Wire.Serialize(done));
                 return service.Catalog.Get<MutationOutcome>(done.ResultId!);
             }
-            async Task<MutationOutcome> Restore(MutationOutcome applied,Grant mutation)
+            async Task<MutationOutcome> Restore(MutationOutcome applied)
             {
-                var op=await service.RestoreCilAsync(applied.Id[..^8],applied.Epoch,mutation.Id,execute.Id,Wire.Id("live-restore"));
+                var op=await service.RestoreCilAsync(applied.Id[..^8],applied.Epoch,Wire.Id("live-restore"));
                 var done=await ServiceTests.Wait(service,op.Id); Assert.True(done.State==OperationState.Completed,Wire.Serialize(done));
                 return service.Catalog.Get<MutationOutcome>(done.ResultId!);
             }
-            var original=await Apply(prepared.Candidate,originalGrant,control.RestoredEpoch);
+            var original=await Apply(prepared.Candidate,control.RestoredEpoch);
             var policy=FastPolicy with { MaximumOperationsPerIteration=1_000_000 };
             var baselinePlan=await service.CreateLiveBenchmarkPlanAsync(prepared.Target.Id,original.Epoch,"native-value",policy:policy,
                 mutationId:original.Id[..^8],compilationControlId:control.Id);
-            var baseline=await Measure(service,baselinePlan,execute);
-            var restored=await Restore(original,originalGrant);
-            var changed=await Apply(candidate,changedGrant,restored.Epoch);
-            Assert.Equal("stale_epoch",(await Assert.ThrowsAsync<LabException>(()=>service.StartLiveBenchmarkAsync(baselinePlan.Id,execute.Id,"stale"))).Code);
+            var baseline=await Measure(service,baselinePlan);
+            var restored=await Restore(original);
+            var changed=await Apply(candidate,restored.Epoch);
+            Assert.Equal("stale_epoch",(await Assert.ThrowsAsync<LabException>(()=>service.StartLiveBenchmarkAsync(baselinePlan.Id,"stale"))).Code);
             var changedPlan=await service.CreateLiveBenchmarkPlanAsync(prepared.Target.Id,changed.Epoch,"native-value",policy:policy,
                 calibrationResultId:baseline.Id,mutationId:changed.Id[..^8],compilationControlId:control.Id);
-            var first=await Measure(service,changedPlan,execute); var second=await Measure(service,changedPlan,execute);
+            var first=await Measure(service,changedPlan); var second=await Measure(service,changedPlan);
             Assert.Equal(candidate.Id,first.Modification.CandidateId); Assert.Equal(candidate.BodyHash,first.Modification.BodyHash);
             Assert.Equal(changed.Id[..^8],first.Modification.MutationId);
-            var reverted=await Restore(changed,changedGrant);
-            var reapplied=await Apply(candidate,changedGrant,reverted.Epoch);
+            var reverted=await Restore(changed);
+            var reapplied=await Apply(candidate,reverted.Epoch);
             var reappliedPlan=await service.CreateLiveBenchmarkPlanAsync(prepared.Target.Id,reapplied.Epoch,"native-value",policy:policy,
                 calibrationResultId:baseline.Id,mutationId:reapplied.Id[..^8],compilationControlId:control.Id);
-            var third=await Measure(service,reappliedPlan,execute);
+            var third=await Measure(service,reappliedPlan);
             Assert.Equal(first.Modification.Id,third.Modification.Id); Assert.NotEqual(first.Modification.MutationId,third.Modification.MutationId);
             var groups=await service.AggregateLiveBenchmarksAsync([baseline.Id,first.Id,second.Id,third.Id]);
             Assert.Equal(2,groups.Count);
@@ -346,14 +341,14 @@ public sealed class LiveBenchmarkTests
             Assert.Null(modified.Modification.MutationId);
             var contrast=await service.CompareLiveBenchmarksAsync([baseline.Id],[first.Id,second.Id,third.Id]);
             Assert.True(contrast.Ratio>0); Assert.False(contrast.PromotionEligible);
-            await Restore(reapplied,changedGrant);
+            await Restore(reapplied);
         }
         finally { if(!process.HasExited) process.Kill(true); await process.WaitForExitAsync(); }
     }
 
-    private static async Task<LiveBenchmarkResult> Measure(LabService service,LiveBenchmarkPlan plan,Grant grant)
+    private static async Task<LiveBenchmarkResult> Measure(LabService service,LiveBenchmarkPlan plan)
     {
-        var operation=await service.StartLiveBenchmarkAsync(plan.Id,grant.Id,Wire.Id("measure"));
+        var operation=await service.StartLiveBenchmarkAsync(plan.Id,Wire.Id("measure"));
         var done=await ServiceTests.Wait(service,operation.Id);
         Assert.True(done.State==OperationState.Completed,Wire.Serialize(done));
         return service.Catalog.Get<LiveBenchmarkResult>(done.ResultId!);

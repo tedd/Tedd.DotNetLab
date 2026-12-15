@@ -26,38 +26,33 @@ public sealed class LiveProbeTests
             var method=Assert.Single(PeInspector.Methods(dll,moduleHash,"NativeFixture.Value").Rows);
             var references=PeInspector.ProbeReferences(dll);
             var native=new ProfilerClient();
-            var inspectionGrant=new Grant("inspect",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,DateTimeOffset.UtcNow.AddMinutes(2),2);
             var source=(await native.SendAsync(target,new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,process_id=target.ProcessId,
-                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,grant=inspectionGrant,
+                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,
                 selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=method.ModuleHash,signature=method.SignatureHex } },CancellationToken.None))
                 .Deserialize<NativeSnapshotReply>(Wire.Json)!;
             var policy=new CilPolicy(method.ModuleMvid,method.Token,method.SignatureHex,true,false,false,0,
                 Calls:[new(references.EnterToken,1,false,true),new(references.ExitToken,1,false,true)]);
             byte[] body=CilProbeRewriter.Rewrite(source.OriginalBody,policy,0,references.EnterToken,references.ExitToken).Body;
             string hash=Convert.ToHexStringLower(SHA256.HashData(body)); string scope=method.ModuleMvid+"/"+method.Token+"/"+moduleHash;
-            var grant=new Grant("probe",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InstallProbes,DateTimeOffset.UtcNow.AddMinutes(2),20,hash,scope);
             object Command(string action,long epoch,string? helperHash=null)=>new { schema_version=Wire.Version,action,target_id=target.Id,process_id=target.ProcessId,
-                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,grant,transaction_id="probe-transaction",body,
+                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,transaction_id="probe-transaction",body,
                 base_il_hash=source.OriginalBodyHash,probe=true,probe_id=0,helper_hash=helperHash??handshake.ProbeHelper!.ModuleHash,
                 enter_token=references.EnterToken,exit_token=references.ExitToken,
                 selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=moduleHash,signature=method.SignatureHex } };
             Assert.Equal("helper_identity_changed",(await Assert.ThrowsAsync<LabException>(()=>native.SendAsync(target,Command("preflight",0,new string('0',64)),CancellationToken.None))).Code);
             await native.SendAsync(target,Command("preflight",0),CancellationToken.None);
-            await harness.ProbeAsync(target,new("begin",0,grant,hash,scope,Timing:timing),CancellationToken.None);
+            await harness.ProbeAsync(target,new("begin",0,hash,scope,Timing:timing),CancellationToken.None);
             var submitted=await native.SendAsync(target,Command("apply",0),CancellationToken.None);
             long epoch=long.Parse(submitted.GetProperty("epoch").GetString()!);
-            Assert.Equal("permission_denied",(await Assert.ThrowsAsync<LabException>(()=>harness.ProbeAsync(target,
-                new("stop",epoch,grant with { MaximumOperations=21 },hash,scope),CancellationToken.None))).Code);
-            var execute=new Grant("execute",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddMinutes(2),10);
             Tedd.DotNetLab.Contracts.RunRequest Run(long current,int count)=>new("exec","run","block","native-value","candidate",count,0,true,false,current,
-                target with { Epoch=current },execute,DateTimeOffset.UtcNow.AddSeconds(30),scope);
+                target with { Epoch=current },DateTimeOffset.UtcNow.AddSeconds(30),scope);
             Assert.True((await harness.SetupAsync(Run(epoch,5),CancellationToken.None)).Correct);
             await native.SendAsync(target,Command("verify_mutation",epoch),CancellationToken.None);
-            var setup=(await harness.ProbeAsync(target,new("stop",epoch,grant,hash,scope),CancellationToken.None)).Deserialize<ProbeSnapshot>(Wire.Json)!;
+            var setup=(await harness.ProbeAsync(target,new("stop",epoch,hash,scope),CancellationToken.None)).Deserialize<ProbeSnapshot>(Wire.Json)!;
             Assert.True(setup.Complete); Assert.Equal(5,setup.Rows.Sum(r=>r.Entered));
-            await harness.ProbeAsync(target,new("begin",epoch,grant,hash,scope,Timing:timing),CancellationToken.None);
+            await harness.ProbeAsync(target,new("begin",epoch,hash,scope,Timing:timing),CancellationToken.None);
             Assert.True((await harness.ExecuteAsync(Run(epoch,1000),CancellationToken.None)).Correct);
-            var snapshot=(await harness.ProbeAsync(target,new("stop",epoch,grant,hash,scope),CancellationToken.None)).Deserialize<ProbeSnapshot>(Wire.Json)!;
+            var snapshot=(await harness.ProbeAsync(target,new("stop",epoch,hash,scope),CancellationToken.None)).Deserialize<ProbeSnapshot>(Wire.Json)!;
             Assert.True(snapshot.Complete); Assert.Equal(1000,snapshot.Rows.Sum(r=>r.Entered)); Assert.Equal(1000,snapshot.Rows.Sum(r=>r.NormallyCompleted));
             Assert.Equal(0,snapshot.Rows.Sum(r=>r.InFlight)); Assert.Equal(0,snapshot.FirstUseThreads);
             if(timing) Assert.True(snapshot.Rows.Sum(r=>r.NormalElapsedTicks)>0); else Assert.All(snapshot.Rows,r=>Assert.Null(r.NormalElapsedTicks));

@@ -53,7 +53,7 @@ public sealed partial class LabService
     private static ExperimentPlan IndividualCompilationPlan(IndividualLatencyPlan plan)=>new(plan.Id,plan.ScenarioId,plan.ScenarioVersion,plan.InputHash,
         [plan.Variant],1,plan.Operations,plan.WarmupBatches,0,"quiet-validation",false,"Individual-operation collection.",false,plan.MaximumDurationSeconds,new(),
         CompilationControl:plan.CompilationControl,TargetRuntimeVersion:plan.TargetRuntimeVersion);
-    public async Task<Operation> StartIndividualLatenciesAsync(string targetId,long epoch,string planId,string grantId,string key,CancellationToken cancellation)
+    public async Task<Operation> StartIndividualLatenciesAsync(string targetId,long epoch,string planId,string key,CancellationToken cancellation)
     {
         var plan=Record<IndividualLatencyPlan>(planId,"individual_latency_plan"); var handshake=await ScenariosAsync(targetId,cancellation);
         var target=Target(targetId).Identity; if(target.Epoch!=epoch||handshake.Tainted) throw new LabException("stale_epoch","Target epoch or health differs.");
@@ -71,16 +71,14 @@ public sealed partial class LabService
         var compilationPlan=IndividualCompilationPlan(plan);
         var control=plan.CompilationControl is null?null:await VerifyCompilationControlAsync(plan.CompilationControl,cancellation);
         var compilation=await CompilationRegimeAsync(target,handshake.Runtime,compilationPlan,scenario,control,cancellation);
-        var grant=await AuthorizeTargetOrScratchAsync(grantId,target,Permission.ExecuteRegisteredScenario,handshake,cancellation);
-        return Start("individual_latencies",target,key,Wire.Hash(new { planId,plan_hash=Wire.Hash(plan),target,grantId }),async(operation,token)=>
+        return Start("individual_latencies",target,key,Wire.Hash(new { planId,plan_hash=Wire.Hash(plan),target }),async(operation,token)=>
         {
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token); deadline.CancelAfter(TimeSpan.FromSeconds(plan.MaximumDurationSeconds));
             if(Wire.Hash(await CompilationRegimeAsync(target,handshake.Runtime,compilationPlan,scenario,control,deadline.Token))!=Wire.Hash(compilation))
                 throw new LabException("not_comparable","Compilation state changed before individual timing.");
-            await ReauthorizeTargetOrScratchAsync(grant,target,Permission.ExecuteRegisteredScenario,handshake,deadline.Token); Catalog.UseGrant(grant);
+            targets.Verify(target,epoch);
             string runId=Wire.Id("individual-run");
-            var targetGrant=BindTargetGrant(grant,target);
-            var request=new RunRequest(operation.Id,runId,runId,plan.ScenarioId,plan.Variant,plan.Operations,plan.WarmupBatches,true,false,epoch,target,targetGrant,
+            var request=new RunRequest(operation.Id,runId,runId,plan.ScenarioId,plan.Variant,plan.Operations,plan.WarmupBatches,true,false,epoch,target,
                 DateTimeOffset.UtcNow.AddSeconds(plan.MaximumDurationSeconds),RetainIndividualLatencies:true);
             var measured=await ExecuteMeasuredAsync(request,deadline.Token);
             string observer=scenario.IsAsync?"harness_async_individual_stopwatch/v1":"harness_sync_individual_stopwatch/v1";

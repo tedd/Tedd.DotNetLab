@@ -37,25 +37,12 @@ public sealed partial class LabService
         Catalog.Put(plan.Id,"export_plan",plan); return plan;
     }
     private static TargetIdentity ExportTarget(ExportPlan plan)=>new(plan.Id,0,0,plan.Id,"workspace","local");
-    // Local CLI only. Raw-trace permission is an explicit separate choice, never inferred from a selected record.
-    public Grant IssueExportGrant(string planId,int seconds,int maximumOperations,bool allowRawTrace=false)
+    public Operation StartExport(string planId,string key)
     {
         var plan=Record<ExportPlan>(planId,"export_plan");
-        if(seconds is <1 or >3600||maximumOperations is <1 or >1000)
-            throw new LabException("invalid_request","Invalid export grant lifetime or budget.");
-        if(!plan.PrivacyFiltered&&plan.Artifacts.Count>0&&!allowRawTrace)
-            throw new LabException("permission_denied","Unfiltered artifact bytes require explicit raw-evidence consent; a media-type label cannot prove that content is nonsensitive.");
-        var grant=new Grant(Wire.Id("grant"),Catalog.Root,plan.Id,0,Permission.ExportEvidence,DateTimeOffset.UtcNow.AddSeconds(seconds),maximumOperations,plan.ContentHash);
-        Catalog.Put(grant.Id,"grant",grant); return grant;
-    }
-    public Operation StartExport(string planId,string grantId,string key)
-    {
-        var plan=Record<ExportPlan>(planId,"export_plan"); var grant=Record<Grant>(grantId,"grant");
-        Policies.Authorize(grant,Catalog.Root,ExportTarget(plan),Permission.ExportEvidence,DateTimeOffset.UtcNow,plan.ContentHash);
         if(plan.MaximumDurationSeconds>Limits.MaximumDurationSeconds) throw new LabException("resource_limit","Export exceeds workspace duration policy.");
-        return Start("export",ExportTarget(plan),key,Wire.Hash(new { planId,plan_hash=plan.ContentHash,grantId }),async(operation,cancellation)=>
+        return Start("export",ExportTarget(plan),key,Wire.Hash(new { planId,plan_hash=plan.ContentHash }),async(operation,cancellation)=>
         {
-            Policies.Authorize(grant,Catalog.Root,ExportTarget(plan),Permission.ExportEvidence,DateTimeOffset.UtcNow,plan.ContentHash); Catalog.UseGrant(grant);
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation); deadline.CancelAfter(TimeSpan.FromSeconds(plan.MaximumDurationSeconds));
             var entries=new List<ExportEntry>(); var omissions=new List<ExportOmission>(); string incoming=Artifacts.CreateIncoming(operation.Id);
             var sourceRecords=plan.Records.Select(reference=>

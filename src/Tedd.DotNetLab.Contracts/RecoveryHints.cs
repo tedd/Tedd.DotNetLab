@@ -17,7 +17,7 @@ public static class RecoveryHints
         "type_layout_changed" =>
             "Keep existing type layouts and field contracts unchanged for in-process replacement. A layout change requires a normal rebuild and a new target session.",
         "permission_denied" =>
-            "Have the human operator verify target access and issue a valid grant for the exact action, target, content, and budget. Discovery does not grant permission; do not elevate automatically.",
+            "Verify target access, workspace permissions, and plan/scope preconditions before retrying.",
         "record_not_found" =>
             "Locate an existing record in this workspace's bounded history or use the ID returned by the accepted operation; do not substitute an unrelated record.",
         "invalid_cursor" =>
@@ -25,11 +25,11 @@ public static class RecoveryHints
         "revision_conflict" or "stale_revision" =>
             "Read the current revision, review the changed record, and submit a new intentional update with that revision.",
         "stale_epoch" or "target_identity_changed" or "target_gone" =>
-            "Rediscover the target and verify PID/start identity, runtime, and epoch. Revalidate plans and grants; do not redirect the original request to a reused PID.",
+            "Rediscover the target and verify PID/start identity, runtime, and epoch. Revalidate plans; do not redirect the original request to a reused PID.",
         "target_busy" or "lease_conflict" =>
-            "Inspect the owning operation and wait for verified terminal cleanup. Recheck target identity, epoch, and grant scope before any new operation.",
+            "Inspect the owning operation and wait for verified terminal cleanup. Recheck target identity and epoch before any new operation.",
         "target_tainted" or "recovery_unverified" or "restore_unknown" =>
-            "Inspect the durable operation and mutation journal. Keep the target isolated; use explicit qualified recovery only with matching evidence and grants, otherwise dispose of the target. Do not resume measurements automatically.",
+            "Inspect the durable operation and mutation journal. Keep the target isolated; use explicit qualified recovery only with matching evidence, otherwise dispose of the target. Do not resume measurements automatically.",
         "profiler_timeout" or "profiler_disconnected" or "invalid_profiler_response" =>
             "Inspect operation state and the durable mutation journal before acting. Submission may have occurred; do not resend a mutation or assume restoration. Keep an uncertain target isolated.",
         "artifact_expired" or "artifact_missing" =>

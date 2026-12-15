@@ -24,26 +24,17 @@ Call `lab.experiment` with `action=record_investigation`, `area`, `approach`, `s
 
 Use `dead_end`, `inconclusive`, `supported`, or `abandoned` to record the disposition. Use `pr_open`, `pr_merged`, or `pr_closed` with an HTTPS `pull_request_url` for PR coverage. Each revision is a complete snapshot. Carry forward applicable notes, links, and `evidence_ids` when updating it. Write Markdown notes with the code revision, workload and runtime, intervention, outcome, and conditions that would justify revisiting the work. Reference retained catalog records using `evidence_ids`. Use `lab.query` with `view=record`, `id`, and `revision` to read a prior snapshot.
 
-## Prepare and authorize
+## Prepare an export
 
 An export saves an explicit selection of evidence locally.
 
-`lab.experiment` with `action=prepare_export` takes `record_ids`, `artifact_ids`, `privacy_filtered`, `maximum_bundle_bytes`, and `maximum_duration_seconds`. The byte limit is an exact decimal Int64 string; defaults are 1 GiB and 300 seconds. The combined inclusion list is distinct and bounded to 1,000 items. Complete selected artifact hashes are verified; selected record revisions and hashes are frozen. Later narrative revisions do not alter the plan. A selection of control grants is rejected.
+`lab.experiment` with `action=prepare_export` takes `record_ids`, `artifact_ids`, `privacy_filtered`, `maximum_bundle_bytes`, and `maximum_duration_seconds`. The byte limit is an exact decimal Int64 string; defaults are 1 GiB and 300 seconds. The combined inclusion list is distinct and bounded to 1,000 items. Complete selected artifact hashes are verified; selected record revisions and hashes are frozen. Later narrative revisions do not alter the plan.
 
-The default privacy-filtered policy exports record identity/kind/revision/hash metadata and omits record payloads and original artifact bytes. It records every omission in the manifest. This policy does not attempt to remove sensitive strings from arbitrary binary traces, code, or JSON, and it is not an anonymization claim. An artifact omitted by this policy is not silently advertised as included. Source hashes remain distinct from hashes of redacted exported metadata.
-
-The local CLI issues an exact-plan grant:
-
-```text
-dotnetlab grant-export <workspace> <plan-id> <seconds> <maximum-operations>
-dotnetlab grant-export <workspace> <plan-id> <seconds> <maximum-operations> --include-raw-traces
-```
-
-Issue the grant while no workspace controller is running, then restart the MCP controller. The second form explicitly permits the selected original artifact bytes for an unfiltered export. All opaque original artifacts require that consent, regardless of their media-type label; retagging a trace or embedding it in another artifact does not remove the consent boundary. An unfiltered record-only plan requires the ordinary exact-plan export grant. MCP has no grant-issuance action.
+The default privacy-filtered policy exports record identity/kind/revision/hash metadata and omits record payloads and original artifact bytes. It records every omission in the manifest. This policy does not attempt to remove sensitive strings from arbitrary binary traces, code, or JSON, and it is not an anonymization claim. An artifact omitted by this policy is not silently advertised as included. Source hashes remain distinct from hashes of redacted exported metadata. Setting `privacy_filtered=false` explicitly includes the selected record payloads and original artifact bytes in the bundle.
 
 ## Create and verify
 
-`lab.run` with `action=start_export` takes the plan ID, grant ID, and idempotency key. It returns a durable operation ID promptly. Grants bind workspace, exact plan hash, expiry, and operation budget, using the separate `export_evidence` permission. A repeated key returns the original operation; a changed request hash is rejected. Cancellation, duration, disk reserve, and streaming byte limits are explicit.
+`lab.run` with `action=start_export` takes the plan ID and idempotency key. It returns a durable operation ID promptly. A repeated key returns the original operation; a changed request hash is rejected. Cancellation, duration, disk reserve, and streaming byte limits are explicit.
 
 The bundle is a content-addressed ZIP artifact. Record entry names are generated hashes, so record IDs cannot create traversal paths. Original artifact entries use their SHA-256 hashes. The manifest contains the schema and policy versions, inclusion/omission lists, source and exported hashes, source record revisions, lengths, media types, and redaction flags. Older bundles can omit the source revision; import preserves that revision as unknown. Only the explicit inclusion list is exported; the bundle does not claim a complete dependency closure for unselected records or artifacts.
 
@@ -59,13 +50,13 @@ The local CLI `import <workspace> <path> application/zip` seals an explicitly su
 
 Import supports the versioned single-disk export ZIP layout with at most 1,000 selected members plus the manifest. Central-directory metadata is bounded before ZIP member enumeration; split/ZIP64 layouts are rejected. The reader rejects duplicate paths, traversal, unsupported schemas/policies, forged control-authority members, inconsistent revisions/privacy/omissions, checksum failures, and actual decompressed bytes exceeding the declared bounds. It writes generated content-addressed artifacts without extracting caller-controlled filenames. Every original or redacted record payload retains its exact bytes; unfiltered record JSON also verifies against its semantic catalog hash.
 
-After complete verification and durable artifact sealing, imported member indexes, artifact manifests/pins, import result, terminal operation status, and owned-lease release publish in one catalog transaction. Failure or cancellation cannot publish a partially successful member set. Staged files from an interruption remain subject to ordinary artifact recovery. Imported source IDs/kinds/revisions are data fields under new local member IDs; they never overwrite local notebook records, grants, targets, candidates, or completed operations. Qualification is `imported_hash_verified_origin_unverified`: hashes establish integrity, not authenticity or certification of the source experiment.
+After complete verification and durable artifact sealing, imported member indexes, artifact manifests/pins, import result, terminal operation status, and owned-lease release publish in one catalog transaction. Failure or cancellation cannot publish a partially successful member set. Staged files from an interruption remain subject to ordinary artifact recovery. Imported source IDs/kinds/revisions are data fields under new local member IDs; they never overwrite local notebook records, targets, candidates, or completed operations. Qualification is `imported_hash_verified_origin_unverified`: hashes establish integrity, not authenticity or certification of the source experiment.
 
 `lab.query.verify_bundle_import` takes the result ID and verifies its retained receipt, input archive, members, and payload hashes. `imported_members` takes `import_id`, a page limit up to 100, and an import-bound cursor. Each member links the original source identity/revision/hash and its local payload artifact. Use ordinary `record` and `artifact_slice` views for bounded review. Redacted records expose metadata only, and omitted raw payloads remain explicitly unavailable. Imported manifests and selected payloads are pinned.
 
 ## Reprocess an imported capture
 
-An unfiltered bundle can include a completed capture record and its referenced raw NetTrace artifact. `lab.run.analyze_imported_capture` takes that imported capture member ID and an idempotency key. The job verifies the import, capture payload, supported exact profile, and included raw bytes; no source process or original controller needs to be running. Missing raw bytes or a redacted capture returns `not_collected`. It creates a separate local capture/analysis lineage and preserves the archived process identity for offline interpretation, without publishing a live target or grant.
+An unfiltered bundle can include a completed capture record and its referenced raw NetTrace artifact. `lab.run.analyze_imported_capture` takes that imported capture member ID and an idempotency key. The job verifies the import, capture payload, supported exact profile, and included raw bytes; no source process or original controller needs to be running. Missing raw bytes or a redacted capture returns `not_collected`. It creates a separate local capture/analysis lineage and preserves the archived process identity for offline interpretation, without publishing a live target.
 
 Use the resulting analysis ID with ordinary GC, counter, metric, and availability queries. Imported-source analyses retain `imported_source_origin_unverified` and partial availability even when parsing succeeds. A later reanalysis produces new derived evidence; previous analysis indexes remain immutable. A requested timing/count metric unsupported by the retained evidence remains `not_collected`; import does not certify exact invocation timing or grant promotion eligibility.
 
@@ -75,27 +66,17 @@ Use the resulting analysis ID with ordinary GC, counter, metric, and availabilit
 
 `action=prepare_deletion` takes a distinct `artifact_ids` selection and a `reason`, with at most 1,000 artifacts. It can select other artifact types explicitly. Baseline, confirmation, comparison, native recovery, and export pins prevent deletion. `action=pin_evidence` takes an artifact ID and an existing record's `owner_id`; each owner retains an independent indefinite reference. Catalog references can also carry an explicit expiry. Repeating a reference can extend its lifetime but cannot shorten it, and advances its persistent revision. `lab.query` with `view=artifact_retention` reports pins, active owner count, and deletion state. `view=artifact_references` takes the artifact ID, a page limit up to 100, and an optional artifact-bound cursor; it reports owner and reference revisions from a consistent page read. This live view can change between page requests.
 
-After reviewing the plan, the local CLI issues the separate permission:
-
-```text
-dotnetlab grant-deletion <workspace> <plan-id> <seconds> <maximum-operations>
-```
-
-`lab.run` with `action=start_deletion` takes `plan_id`, `grant_id`, and `idempotency_key`. The grant binds the workspace, complete selection and policy hash, expiry, and operation budget. The catalog rechecks every protection and consumes the grant in the same transaction that commits the complete batch of deletion intents. A new pin or reference established after planning prevents the entire batch from starting.
+After reviewing the plan, `lab.run` with `action=start_deletion` takes `plan_id` and `idempotency_key`. The catalog rechecks every protection in the same transaction that commits the complete batch of deletion intents. A new pin or reference established after planning prevents the entire batch from starting.
 
 Cancellation applies before the intent commits. After commitment, the controller finishes file removal; interruption leaves durable pending intents that startup retries without widening the original authorized selection. A committed tombstone blocks later references, pins, reads, and resealing identical content. Physical removal and its audit event are idempotent. The immutable artifact manifest, plan, summaries, and decisions remain available; new raw-dependent reads return `artifact_expired`. Successful deletion results include the exact plan hash and removed byte count. A filesystem failure can leave a pending intent for startup retry and an unsuccessful original operation; it does not fabricate successful completion.
 
 ## Release user references
 
-`lab.experiment` with `action=prepare_reference_release` takes `selection` as 1–100 distinct `{artifact_id, owner_id}` pairs and a bounded `reason`. It freezes each reference's revision and expiry together with its owner's record revision and hash. The local CLI issues an exact-plan `delete_evidence` grant:
+`lab.experiment` with `action=prepare_reference_release` takes `selection` as 1–100 distinct `{artifact_id, owner_id}` pairs and a bounded `reason`. It freezes each reference's revision and expiry together with its owner's record revision and hash.
 
-```text
-dotnetlab grant-release <workspace> <plan-id> <seconds> <maximum-operations>
-```
+`lab.run` with `action=release_references` takes `plan_id` and `idempotency_key`. Re-pinning, extending a reference, revising its owner, or releasing and recreating the same pair invalidates the prior selection. The catalog validates the whole batch before committing any release. Reference changes, audit events, the immutable result, terminal status, and owned-lease release share one transaction; a failed attempt leaves them unchanged.
 
-`lab.run` with `action=release_references` takes `plan_id`, `grant_id`, and `idempotency_key`. Re-pinning, extending a reference, revising its owner, or releasing and recreating the same pair invalidates the prior selection. The catalog validates the whole batch before committing any release. Grant consumption, reference changes, audit events, the immutable result, terminal status, and owned-lease release share one transaction; a failed attempt leaves them unchanged.
-
-Releasing one owner preserves other owners' references. It does not remove artifact bytes, manifests, owner records, or protected system pins. Raw-byte deletion requires a separate reviewed deletion plan and grant. Persistent reference revisions survive release and re-creation, preventing an old grant from applying to a newly established promise. System baseline, confirmation, comparison, recovery, and export pins cannot be released by this interface.
+Releasing one owner preserves other owners' references. It does not remove artifact bytes, manifests, owner records, or protected system pins. Raw-byte deletion requires a separate reviewed deletion plan. Persistent reference revisions survive release and re-creation, preventing an old plan from applying to a newly established promise. System baseline, confirmation, comparison, recovery, and export pins cannot be released by this interface.
 
 ## Artifact recovery inventory
 

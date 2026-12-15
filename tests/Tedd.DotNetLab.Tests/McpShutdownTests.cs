@@ -64,20 +64,19 @@ public sealed class McpShutdownTests
     [Fact,Case("UT-OP-012,CT-MCP-SHUTDOWN-002","FR-011,FR-013,FR-038,FR-072","M3","Integration")]
     public async Task EofDuringCaptureDrainsOwnedSessionAndRetainsTruthfulTerminalEvidence()
     {
-        using var workspace=new TestWorkspace(); using var target=await CaptureTests.StartTarget(); string targetId,grantId;
+        using var workspace=new TestWorkspace(); using var target=await CaptureTests.StartTarget(); string targetId;
         try
         {
             await using(var setup=new LabService(workspace.Root))
             {
                 var identity=setup.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity; targetId=identity.Id;
-                grantId=setup.IssueGrant(targetId,Permission.Observe,60,1).Id;
             }
             using var server=Start(workspace.Root); var errors=server.StandardError.ReadToEndAsync();
             try
             {
                 await Initialize(server);
                 var accepted=await Tool(server,2,"lab.run",new { action="start_capture",target_id=targetId,expected_target_epoch="0",
-                    profile="baseline-context",duration_seconds=30,grant_id=grantId,idempotency_key="eof-capture" });
+                    profile="baseline-context",duration_seconds=30,idempotency_key="eof-capture" });
                 string operationId=accepted.GetProperty("id").GetString()!;
                 using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10)))
                 {

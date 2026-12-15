@@ -40,11 +40,10 @@ public sealed class MutationServiceTests
             await using var service=new LabService(workspace.Root);
             var target=service.Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
             await service.ProfilerAsync(target.Id,CancellationToken.None);
-            var inspectGrant=service.IssueGrant(target.Id,Permission.InspectLiveCode,90,3);
             var build=await service.ImportAsync(Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll"),
                 "application/vnd.microsoft.portable-executable");
             var method=Assert.Single((await service.MethodsAsync(build.Id,"NativeFixture.Value",100,null)).Rows);
-            var inspection=await Finish(service,await service.InspectLiveAsync(target.Id,method.Id,0,inspectGrant.Id,null,CancellationToken.None));
+            var inspection=await Finish(service,await service.InspectLiveAsync(target.Id,method.Id,0,null,CancellationToken.None));
             Assert.Equal(OperationState.Completed,inspection.State);
             var row=service.Catalog.Get<JsonElement>(inspection.ResultId!);
             var manifest=service.Catalog.Get<Artifact>(row.GetProperty("manifest_artifact_id").GetString()!);
@@ -54,21 +53,17 @@ public sealed class MutationServiceTests
             await File.WriteAllTextAsync(inputPath,Wire.Serialize(new CilInput(Wire.Version,body,"integer expression fixture")));
             var input=await service.ImportAsync(inputPath,"application/json");
             var candidate=await service.RegisterCilAsync(input.Id,inspection.ResultId!,snapshot.OriginalBodyHash,[]);
-            var mutation=service.IssueMutationGrant(target.Id,candidate.Id,90,10);
-            var execution=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,90,10);
             var tools=new Tedd.DotNetLab.Mcp.LabTools(service);
-            var denied=await tools.Patch(new Tedd.DotNetLab.Mcp.ApplyCil(target.Id,"0",candidate.Id,inspectGrant.Id,execution.Id,"native-value","wrong-permission"));
-            Assert.Equal("permission_denied",denied.Code);
-            var preview=await tools.Patch(new Tedd.DotNetLab.Mcp.PreflightCil(target.Id,"0",candidate.Id,mutation.Id));
+            var preview=await tools.Patch(new Tedd.DotNetLab.Mcp.PreflightCil(target.Id,"0",candidate.Id));
             Assert.Equal("ok",preview.Status);
-            var operation=await Finish(service,await service.ApplyCilAsync(target.Id,0,candidate.Id,mutation.Id,execution.Id,"native-value","apply"));
+            var operation=await Finish(service,await service.ApplyCilAsync(target.Id,0,candidate.Id,"native-value","apply"));
             var outcome=service.Catalog.Get<MutationOutcome>(operation.ResultId!);
             Assert.False(outcome.PromotionEligible); Assert.False(outcome.Tainted);
             Assert.Equal(!incorrect,outcome.Measurable); Assert.Equal(incorrect,outcome.Restored);
             Assert.Equal(incorrect?OperationState.Failed:OperationState.Completed,operation.State);
-            Assert.Equal(operation.Id,(await service.ApplyCilAsync(target.Id,0,candidate.Id,mutation.Id,execution.Id,"native-value","apply")).Id);
+            Assert.Equal(operation.Id,(await service.ApplyCilAsync(target.Id,0,candidate.Id,"native-value","apply")).Id);
             Assert.Equal("idempotency_conflict",(await Assert.ThrowsAsync<LabException>(()=>service.ApplyCilAsync(target.Id,0,candidate.Id,
-                mutation.Id,execution.Id,"native-value","apply",101))).Code);
+                "native-value","apply",101))).Code);
             var root=service.Catalog.List("mutation").Rows.Select(r=>Wire.Deserialize<MutationRoot>(r.Json)).Single(r=>r.OperationId==operation.Id);
             var events=service.Catalog.List("mutation_event").Rows.Select(r=>Wire.Deserialize<MutationEvent>(r.Json))
                 .Where(e=>e.TransactionId==root.Id).OrderBy(e=>e.Sequence).ToArray();
@@ -77,7 +72,7 @@ public sealed class MutationServiceTests
             for(int i=1;i<events.Length;i++) Assert.Equal(Wire.Hash(events[i-1]),events[i].PreviousHash);
             if(!incorrect)
             {
-                var restored=await Finish(service,await service.RestoreCilAsync(root.Id,outcome.Epoch,mutation.Id,execution.Id,"restore"));
+                var restored=await Finish(service,await service.RestoreCilAsync(root.Id,outcome.Epoch,"restore"));
                 Assert.Equal(OperationState.Completed,restored.State);
                 var restoredOutcome=service.Catalog.Get<MutationOutcome>(restored.ResultId!);
                 Assert.True(restoredOutcome.Restored); Assert.False(restoredOutcome.Measurable); Assert.False(restoredOutcome.Tainted);

@@ -25,9 +25,9 @@ public sealed class RetentionTests
         var plan=service.PrepareRetention(new(0,0));
         Assert.Equal(384,plan.RetainedRawTraceBytes); Assert.Equal(256,plan.ProjectedRawTraceBytes); Assert.True(plan.QuotaPressure);
         Assert.Equal(new[]{expired.Id},plan.Artifacts.Select(a=>a.Id)); Assert.Contains(pinned.Id,plan.ProtectedArtifactIds!); Assert.Contains(owned.Id,plan.ProtectedArtifactIds!);
-        var grant=service.IssueDeletionGrant(plan.Id,120,1); var operation=service.StartDeletion(plan.Id,grant.Id,"retention");
+        var operation=service.StartDeletion(plan.Id,"retention");
         var complete=await ServiceTests.Wait(service,operation.Id); Assert.Equal(OperationState.Completed,complete.State);
-        Assert.Equal(operation.Id,service.StartDeletion(plan.Id,grant.Id,"retention").Id);
+        Assert.Equal(operation.Id,service.StartDeletion(plan.Id,"retention").Id);
         Assert.Equal("artifact_expired",(await Assert.ThrowsAsync<LabException>(()=>service.Artifacts.VerifiedPathAsync(expired))).Code);
         await service.Artifacts.VerifiedPathAsync(pinned); await service.Artifacts.VerifiedPathAsync(owned); await service.Artifacts.VerifiedPathAsync(summary);
         Assert.Equal(expired,service.Catalog.Get<Artifact>(expired.Id)); Assert.Equal("deleted",service.Catalog.Retention(expired.Id).DeletionState);
@@ -51,9 +51,9 @@ public sealed class RetentionTests
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
         var first=await Create(service,10); var second=await Create(service,11);
-        var plan=service.PrepareDeletion([first.Id,second.Id],"operator review"); var grant=service.IssueDeletionGrant(plan.Id,120,1);
+        var plan=service.PrepareDeletion([first.Id,second.Id],"operator review");
         service.Catalog.Pin(second.Id,"confirmation_input");
-        var failed=await ServiceTests.Wait(service,service.StartDeletion(plan.Id,grant.Id,"pin-race").Id);
+        var failed=await ServiceTests.Wait(service,service.StartDeletion(plan.Id,"pin-race").Id);
         Assert.Equal(OperationState.Failed,failed.State); Assert.Equal("evidence_protected",failed.ErrorCode);
         Assert.Null(service.Catalog.Retention(first.Id).DeletionState); Assert.Null(service.Catalog.Retention(second.Id).DeletionState);
         await service.Artifacts.VerifiedPathAsync(first); await service.Artifacts.VerifiedPathAsync(second);
@@ -67,7 +67,7 @@ public sealed class RetentionTests
         {
             artifact=await Create(service,12); var summary=service.Hypothesis("stored summary","historical decision",[]); summaryId=summary.Id;
             var plan=service.PrepareDeletion([artifact.Id],"crash fixture");
-            service.Catalog.BeginArtifactDeletion(plan.Id,plan.ContentHash,[artifact.Id],service.IssueDeletionGrant(plan.Id,120,1));
+            service.Catalog.BeginArtifactDeletion(plan.Id,plan.ContentHash,[artifact.Id]);
             Assert.Equal("artifact_expired",(await Assert.ThrowsAsync<LabException>(()=>service.Artifacts.VerifiedPathAsync(artifact))).Code);
             Assert.Equal("artifact_expired",Assert.Throws<LabException>(()=>service.Catalog.Pin(artifact.Id,"late-pin")).Code);
             Assert.Equal("artifact_expired",Assert.Throws<LabException>(()=>service.PinEvidence(artifact.Id,summary.Id)).Code);
@@ -82,22 +82,14 @@ public sealed class RetentionTests
         Assert.Equal("artifact_expired",(await Assert.ThrowsAsync<LabException>(()=>recovered.Artifacts.SealAsync(incoming,artifact.MediaType,"fixture",true,1024))).Code);
     }
     [Fact,Case("UT-SEC-007","FR-070,FR-072","M3","Integration")]
-    public async Task DeleteEvidence_RequiresExactPermissionScopeExpiryAndOperationBudget()
+    public async Task DeleteEvidence_PreparesQueriesAndCompletesDeletion()
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
         var artifact=await Create(service,13); var plan=service.PrepareDeletion([artifact.Id],"selected bytes");
-        var grant=service.IssueDeletionGrant(plan.Id,120,1);
-        foreach(var changed in new[]{grant with { Permission=Permission.Observe },grant with { ContentHash=Wire.Hash("other selection") },grant with { ExpiresAt=DateTimeOffset.UtcNow.AddSeconds(-1) }})
-        {
-            var wrong=changed with { Id=Wire.Id("grant") }; service.Catalog.Put(wrong.Id,"grant",wrong);
-            Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartDeletion(plan.Id,wrong.Id,wrong.Id)).Code);
-        }
         var tools=new LabTools(service);
         var prepared=await tools.Experiment(new PrepareRetention("0",0)); Assert.Equal("ok",prepared.Status);
         var queried=await tools.Query(new QueryRetention(artifact.Id)); Assert.Equal("ok",queried.Status);
-        var operation=service.StartDeletion(plan.Id,grant.Id,"authorized"); Assert.Equal(OperationState.Completed,(await ServiceTests.Wait(service,operation.Id)).State);
-        var exhausted=await ServiceTests.Wait(service,service.StartDeletion(plan.Id,grant.Id,"second-use").Id);
-        Assert.Equal("permission_denied",exhausted.ErrorCode);
+        var operation=service.StartDeletion(plan.Id,"authorized"); Assert.Equal(OperationState.Completed,(await ServiceTests.Wait(service,operation.Id)).State);
     }
     [Fact,Case("UT-ART-011","FR-072","M3","Integration")]
     public async Task TimedOwner_ExpiresWithoutErasingItsRecord()

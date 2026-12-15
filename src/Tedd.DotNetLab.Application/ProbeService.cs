@@ -64,35 +64,34 @@ public sealed partial class LabService
         }
         return CilProbeRewriter.Rewrite(configuration.BaseBody,policy,0,configuration.EnterToken,configuration.ExitToken);
     }
-    private Task<JsonElement> ProbeControlAsync(TargetIdentity target,long epoch,CilCandidateRecord candidate,Grant parent,string transaction,string action,CancellationToken cancellation)
+    private Task<JsonElement> ProbeControlAsync(TargetIdentity target,long epoch,CilCandidateRecord candidate,string action,CancellationToken cancellation)
     {
         var config=candidate.Probe??throw new LabException("invalid_request","Candidate has no probe plan.");
-        var grant=parent with { Id="helper-"+Wire.Hash(new {parent.Id,transaction,candidate.ContentHash})[..32],MaximumOperations=16 };
-        return harness.ProbeAsync(target with { Epoch=epoch },new(action,epoch,grant,candidate.ContentHash,candidate.Scope,1,config.Timing,
+        return harness.ProbeAsync(target with { Epoch=epoch },new(action,epoch,candidate.ContentHash,candidate.Scope,1,config.Timing,
             config.Threads,config.MaximumNesting),cancellation);
     }
-    public async Task<object> FlushProbesAsync(string targetId,long epoch,string candidateId,string grantId,bool restart=true,CancellationToken cancellation=default)
+    public async Task<object> FlushProbesAsync(string targetId,long epoch,string candidateId,bool restart=true,CancellationToken cancellation=default)
     {
         var candidate=CilCandidate(candidateId);
         if(candidate.Probe is null) throw new LabException("invalid_request","Expected a selected probe plan.");
         await ProfilerAsync(targetId,cancellation); var target=Target(targetId).Identity;
         if(target.Epoch!=epoch) throw new LabException("stale_epoch","Probe flush epoch differs.");
-        var grant=MutationGrant(grantId,target,candidate); string id=Wire.Id("probe-flush");
-        var operation=Catalog.Accept("local",id,Wire.Hash(new {targetId,epoch,candidateId,grantId,restart}),"probe_flush",targetId,Workspace.Policy.Id);
+        targets.Verify(target,epoch);
+        string id=Wire.Id("probe-flush");
+        var operation=Catalog.Accept("local",id,Wire.Hash(new {targetId,epoch,candidateId,restart}),"probe_flush",targetId,Workspace.Policy.Id);
         try { Catalog.AcquireLease(targetId,operation.Id); }
         catch(LabException error) { Catalog.Transition(operation.Id,OperationState.Failed,error:error.Code); throw; }
         Catalog.Transition(operation.Id,OperationState.Running);
         try
         {
-            Catalog.UseGrant(grant);
-            var snapshot=await ProbeControlAsync(target,epoch,candidate,grant,id,"stop",cancellation);
+            var snapshot=await ProbeControlAsync(target,epoch,candidate,"stop",cancellation);
             var artifact=await Artifacts.WriteJsonAsync(operation.Id,snapshot,"probe-helper/1"); Upsert(artifact.Id,"artifact",artifact); Catalog.Pin(artifact.Id,"probe_evidence");
             string evidenceId=Wire.Id("probe-evidence");
             Catalog.Put(evidenceId,"probe_evidence",new { id=evidenceId,target,candidate_id=candidate.Id,candidate.ContentHash,artifact_id=artifact.Id,
                 mode=candidate.Probe.Timing?"inclusive_elapsed":"count",exception_coverage=candidate.Probe.ExceptionCoverage,
                 inliner_coverage=candidate.Inliners is {Count:>0}?"frozen-caller-closure/compilation-verified":"excluded_or_observed_empty",
                 affected_callers=candidate.Inliners??[],snapshot });
-            if(restart) await ProbeControlAsync(target,epoch,candidate,grant,id,"begin",cancellation);
+            if(restart) await ProbeControlAsync(target,epoch,candidate,"begin",cancellation);
             Catalog.Transition(operation.Id,OperationState.Completed,evidenceId);
             return new { evidence_id=evidenceId,artifact_id=artifact.Id,complete=snapshot.GetProperty("complete").GetBoolean(),
                 entered=snapshot.GetProperty("rows").EnumerateArray().Sum(r=>r.GetProperty("entered").GetInt64FromString()),restarted=restart };

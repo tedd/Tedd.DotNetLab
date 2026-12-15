@@ -10,4 +10,4 @@ public record ImportedEvidenceMember(string Id,string ImportId,string SourcePath
 public record BundleImportResult(string Id,string OperationId,string PlanId,string PlanHash,string BundleArtifactId,string BundleHash,
     string ManifestArtifactId,string ManifestHash,int Records,int Artifacts,int OmittedPayloads,bool PrivacyFiltered,
     string Qualification="imported_hash_verified_origin_unverified",
-    string Meaning="Selected archive payloads retained for offline review; hashes establish byte integrity, not origin, live target identity, grants, or experiment certification.");
+    string Meaning="Selected archive payloads retained for offline review; hashes establish byte integrity, not origin, live target identity, or experiment certification.");

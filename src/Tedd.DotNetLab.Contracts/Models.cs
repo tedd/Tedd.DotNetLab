@@ -4,7 +4,6 @@ namespace Tedd.DotNetLab.Contracts;
 
 public enum CapabilityState { Supported, Unsupported, Unknown, Blocked }
 public enum Availability { Available, Partial, NotCollected, NotSupported, NotApplicable, Invalid, ArtifactExpired }
-public enum Permission { Observe, ExecuteRegisteredScenario, InspectLiveCode, InstallProbes, ReplaceIl, DeleteEvidence, LaunchRegisteredBuild, ExportEvidence, AttachProfiler }
 public enum OperationState { Accepted, Running, CancellationRequested, Completed, Failed, Interrupted, Tainted }
 public enum CaptureState { Created, Opening, Collecting, Stopping, Draining, Sealed, Incomplete, Failed }
 public enum EffectClass { Improved, Regressed, EquivalentWithinMargin, Inconclusive, NotComparable, Invalid }
@@ -15,8 +14,6 @@ public record TargetIdentity(string Id, int ProcessId, long StartTimeUtcTicks, s
     string RuntimeVersion, string Architecture, long Epoch = 0);
 public record TargetInfo(TargetIdentity Identity, string Name, IReadOnlyDictionary<string, Capability> Capabilities,
     string ObserverState = "other_observers_unknown");
-public record Grant(string Id, string Workspace, string TargetId, long StartTimeUtcTicks, Permission Permission,
-    DateTimeOffset ExpiresAt, int MaximumOperations, string? ContentHash = null,string? MethodScope=null);
 public record ProviderSpec(string Name, long Keywords, int Level, IReadOnlyDictionary<string, string> Arguments);
 public record CaptureProfile(string Name, string Version, IReadOnlyList<ProviderSpec> Providers,
     int BufferMiB, bool Rundown, IReadOnlyList<string> DataClasses)
@@ -44,7 +41,7 @@ public record ScenarioDescriptor(string Id, string Version, string InputHash, Re
     IReadOnlyList<string>? MutationScopes=null,IReadOnlyDictionary<string,int>? MutationInvocationsPerOperation=null);
 public record RunRequest(string ExecutionId, string RunId, string BlockId, string ScenarioId, string Variant,
     int OperationCount, int WarmupBatches, bool ResetAfterWarmup, bool MeasureThreadAllocation,
-    long ExpectedEpoch, TargetIdentity Target, Grant Grant, DateTimeOffset Deadline,string? ExpectedMethodScope=null,IReadOnlyList<string>? ExpectedCallerScopes=null,
+    long ExpectedEpoch, TargetIdentity Target, DateTimeOffset Deadline,string? ExpectedMethodScope=null,IReadOnlyList<string>? ExpectedCallerScopes=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RetainIndividualLatencies=false);
 public record IndividualLatencyVector(string ObserverIdentity,string ObservationType,long Frequency,IReadOnlyList<long> ElapsedTicks,
     string Meaning="One completed operation per timer interval; observer costs and waiting remain included; no assumed overhead subtraction.");

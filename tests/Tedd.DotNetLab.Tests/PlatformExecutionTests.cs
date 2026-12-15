@@ -24,8 +24,8 @@ public sealed class PlatformExecutionTests
                 Assert.Equal(OperatingSystem.IsWindows()?"windows":"linux",handshake.Runtime!.OperatingSystemFamily);
                 var plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,2,100,1,
                     73,"quiet-validation",false,"Single-process qualification; no independent-population claim.",false,30,new()));
-                var grant=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,120,4); var tools=new LabTools(service);
-                var request=new StartExecution(identity.Id,"0",plan.Id,grant.Id,"platform-execution");
+                var tools=new LabTools(service);
+                var request=new StartExecution(identity.Id,"0",plan.Id,"platform-execution");
                 var accepted=await tools.Run(request); Assert.Equal("ok",accepted.Status);
                 var operation=accepted.Data!.Value.Deserialize<Operation>(Wire.Json)!;
                 var complete=await ServiceTests.Wait(service,operation.Id); Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete));
@@ -49,27 +49,12 @@ public sealed class PlatformExecutionTests
                     Assert.Equal(Wire.Hash(measured),Wire.Hash(retained));
                 }
                 Assert.All(service.Compare(executionId),comparison=>Assert.False(comparison.PromotionEligible));
-                Assert.Equal("capability_unsupported",Assert.Throws<LabException>(()=>service.IssueGrant(identity.Id,Permission.InspectLiveCode,60,1)).Code);
             }
             target.Kill(true); await target.WaitForExitAsync();
             await using var reopened=new LabService(workspace.Root);
             Assert.Equal("completed",reopened.Catalog.Get<ExecutionRecord>(executionId).State);
             foreach(var pair in hashes) Assert.Equal(pair.Value,reopened.Catalog.Get(pair.Key).Hash);
             Assert.All(reopened.Compare(executionId),comparison=>Assert.False(comparison.PromotionEligible));
-        }
-        finally { if(!target.HasExited) target.Kill(true); await target.WaitForExitAsync(); }
-    }
-    [Fact,Case("UT-SEC-004","FR-037,FR-062,FR-070","M7","Integration")]
-    public async Task PublicExecutionCannotUseObservationAuthorityOrConsumeAnOperation()
-    {
-        using var workspace=new TestWorkspace(); using var target=await CaptureTests.StartTarget(workspace.Root);
-        try
-        {
-            await using var service=new LabService(workspace.Root); var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
-            var observe=service.IssueGrant(identity.Id,Permission.Observe,60,1);
-            var reply=await new LabTools(service).Run(new StartExecution(identity.Id,"0","unused-plan",observe.Id,"denied-platform-execution"));
-            Assert.Equal("error",reply.Status); Assert.Equal("permission_denied",reply.Code);
-            Assert.Empty(service.Catalog.List("operation").Rows); Assert.Empty(service.Catalog.List("run").Rows);
         }
         finally { if(!target.HasExited) target.Kill(true); await target.WaitForExitAsync(); }
     }

@@ -14,7 +14,7 @@ public record BenchmarkDotNetResult(string Id, string State, string ExecutablePa
 
 public sealed partial class LabService
 {
-    public Operation StartBenchmarkDotNet(string executablePath, string grantId, string idempotencyKey,
+    public Operation StartBenchmarkDotNet(string executablePath, string idempotencyKey,
         string filter = "*", string job = "default", int launchCount = 2, int maximumDurationSeconds = 600)
     {
         if (string.IsNullOrWhiteSpace(filter) || filter.Length > 256 || filter[0] is '-' or '@' || filter.Any(char.IsControl) ||
@@ -24,17 +24,15 @@ public sealed partial class LabService
             maximumDurationSeconds < 1 || maximumDurationSeconds > Math.Min(3600, Limits.MaximumDurationSeconds))
             throw new LabException("invalid_plan", "Invalid BenchmarkDotNet job, launch count, or duration budget.");
 
-        var grant = Record<Grant>(grantId, "grant");
-        string executable = AuthorizeScratchExecutable(grant, executablePath);
-        string hash = Wire.Hash(new { executable, grantId, filter, job, launchCount, maximumDurationSeconds });
-        var target = new TargetIdentity("benchmarkdotnet-" + grant.TargetId, 0, 0, "benchmarkdotnet", RuntimeSupport.Current, "X64");
+        string executable = ValidateManagedExecutable(executablePath);
+        string hash = Wire.Hash(new { executable, filter, job, launchCount, maximumDurationSeconds });
+        var target = new TargetIdentity("benchmarkdotnet-" + Wire.Hash(new { executable })[..24], 0, 0, "benchmarkdotnet", RuntimeSupport.Current, "X64");
         return Start("benchmarkdotnet", target, idempotencyKey, hash, async (operation, cancellation) =>
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(TimeSpan.FromSeconds(maximumDurationSeconds));
             using var permit = await activityScheduler.EnterMeasurementAsync(deadline.Token);
-            executable = AuthorizeScratchExecutable(grant, executable);
-            Catalog.UseGrant(grant);
+            executable = ValidateManagedExecutable(executable);
 
             string directory = Path.Combine(Catalog.Root, "benchmarks", operation.Id);
             VerifyDirectoryAncestors(directory);

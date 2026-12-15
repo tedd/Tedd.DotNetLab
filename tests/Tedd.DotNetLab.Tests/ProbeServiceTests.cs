@@ -23,12 +23,11 @@ public sealed class ProbeServiceTests
             await using var service=new LabService(workspace.Root); var tools=new LabTools(service);
             var target=service.Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
             await service.ProfilerAsync(target.Id,CancellationToken.None);
-            var observe=service.IssueGrant(target.Id,Permission.InspectLiveCode,90,3);
             var image=await service.ImportAsync(Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll"),
                 "application/vnd.microsoft.portable-executable");
             string scenarioId="native-"+methodName.ToLowerInvariant();
             var method=Assert.Single((await service.MethodsAsync(image.Id,"NativeFixture."+methodName,100,null)).Rows);
-            var inspection=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,observe.Id,null,CancellationToken.None)).Id);
+            var inspection=await ServiceTests.Wait(service,(await service.InspectLiveAsync(target.Id,method.Id,0,null,CancellationToken.None)).Id);
             var record=service.Catalog.Get<JsonElement>(inspection.ResultId!);
             var artifact=service.Catalog.Get<Artifact>(record.GetProperty("manifest_artifact_id").GetString()!);
             var source=Wire.Deserialize<NativeSnapshotReply>(await File.ReadAllTextAsync(await service.Artifacts.VerifiedPathAsync(artifact)));
@@ -45,19 +44,16 @@ public sealed class ProbeServiceTests
                 Assert.Equal("invalid_cil",(await Assert.ThrowsAsync<LabException>(()=>service.RegisterCilAsync(plan.BodyArtifactId,
                     inspection.ResultId!,source.OriginalBodyHash,[]))).Code);
             }
-            var permission=service.IssueMutationGrant(target.Id,plan.Id,90,10);
-            Assert.Equal(Permission.InstallProbes,permission.Permission);
-            var execute=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,90,10);
-            var apply=await tools.Patch(new ApplyCil(target.Id,"0",plan.Id,permission.Id,execute.Id,scenarioId,"install-probe"));
+            var apply=await tools.Patch(new ApplyCil(target.Id,"0",plan.Id,scenarioId,"install-probe"));
             Assert.Equal("ok",apply.Status); var operation=apply.Data!.Value.Deserialize<Operation>(Wire.Json)!;
             operation=await ServiceTests.Wait(service,operation.Id);
             Assert.True(operation.State==OperationState.Completed,operation.ErrorCode);
             var outcome=service.Catalog.Get<MutationOutcome>(operation.ResultId!); Assert.True(outcome.Measurable);
             var current=target with { Epoch=outcome.Epoch };
             var run=new Tedd.DotNetLab.Contracts.RunRequest("probe-exec","probe-run","probe-block",scenarioId,"candidate",500,0,true,false,
-                current.Epoch,current,execute,DateTimeOffset.UtcNow.AddSeconds(30),plan.Scope);
+                current.Epoch,current,DateTimeOffset.UtcNow.AddSeconds(30),plan.Scope);
             Assert.True((await new HarnessClient().ExecuteAsync(run,CancellationToken.None)).Correct);
-            var flush=await tools.Patch(new FlushProbe(target.Id,current.Epoch.ToString(),plan.Id,permission.Id));
+            var flush=await tools.Patch(new FlushProbe(target.Id,current.Epoch.ToString(),plan.Id));
             Assert.True(flush.Status=="ok",flush.Code+": "+flush.Message); Assert.Equal((500*multiplier).ToString(),flush.Data!.Value.GetProperty("entered").GetString());
             Assert.True(flush.Data.Value.GetProperty("complete").GetBoolean());
             var evidence=service.Catalog.Get<JsonElement>(flush.Data.Value.GetProperty("evidence_id").GetString()!);
@@ -80,17 +76,17 @@ public sealed class ProbeServiceTests
             var quiet=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,1,10,0,42,
                 "quiet-validation",false,"",false,30,new()));
             Assert.Equal("observer_mismatch",(await Assert.ThrowsAsync<LabException>(()=>service.StartExecutionAsync(target.Id,current.Epoch,
-                quiet.Id,execute.Id,"quiet-with-probes",CancellationToken.None))).Code);
+                quiet.Id,"quiet-with-probes",CancellationToken.None))).Code);
             var diagnostic=service.Plan(quiet with { Id="",Profile="targeted-probes" });
-            var measured=await ServiceTests.Wait(service,(await service.StartExecutionAsync(target.Id,current.Epoch,diagnostic.Id,execute.Id,
+            var measured=await ServiceTests.Wait(service,(await service.StartExecutionAsync(target.Id,current.Epoch,diagnostic.Id,
                 "targeted-execution",CancellationToken.None)).Id);
             Assert.Equal(OperationState.Completed,measured.State);
             var session=service.Catalog.Get<ExecutionRecord>(measured.ResultId!);
             Assert.All(session.RunIds,id=>Assert.Contains(plan.ContentHash,service.Catalog.Get<RunRecord>(id).ObserverState));
-            var second=await tools.Patch(new FlushProbe(target.Id,current.Epoch.ToString(),plan.Id,permission.Id));
+            var second=await tools.Patch(new FlushProbe(target.Id,current.Epoch.ToString(),plan.Id));
             Assert.Equal("ok",second.Status); Assert.Equal((20*multiplier).ToString(),second.Data!.Value.GetProperty("entered").GetString());
             var root=service.Catalog.List("mutation").Rows.Select(r=>Wire.Deserialize<MutationRoot>(r.Json)).Single(r=>r.OperationId==operation.Id);
-            var restore=await tools.Patch(new RestoreCil(root.Id,current.Epoch.ToString(),permission.Id,execute.Id,"restore-probe"));
+            var restore=await tools.Patch(new RestoreCil(root.Id,current.Epoch.ToString(),"restore-probe"));
             Assert.Equal("ok",restore.Status); var restored=await ServiceTests.Wait(service,restore.Data!.Value.Deserialize<Operation>(Wire.Json)!.Id);
             Assert.Equal(OperationState.Completed,restored.State); Assert.True(service.Catalog.Get<MutationOutcome>(restored.ResultId!).Restored);
             Assert.False((await service.ScenariosAsync(target.Id,CancellationToken.None)).ProbeHelper!.Active);

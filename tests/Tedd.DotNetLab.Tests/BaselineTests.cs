@@ -15,8 +15,7 @@ public sealed class BaselineTests
         var scenario=(await service.ScenariosAsync(identity.Id,CancellationToken.None)).Scenarios.Single(item=>item.Id=="cpu-sum");
         var plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,10,500,1,42,"quiet-validation",true,
             "Declared independent laboratory blocks.",false,30,new()));
-        var grant=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,120,100);
-        var completed=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,0,plan.Id,grant.Id,Wire.Id("key"),CancellationToken.None)).Id);
+        var completed=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,0,plan.Id,Wire.Id("key"),CancellationToken.None)).Id);
         Assert.True(completed.State==OperationState.Completed,completed.ErrorCode);
         return(plan,service.Catalog.Get<ExecutionRecord>(completed.ResultId!),identity.Id);
     }
@@ -42,8 +41,7 @@ public sealed class BaselineTests
                 var changed=service.SetBaselineAlias("primary",replacement.Id,alias.Revision); Assert.Equal(2,changed.Revision);
                 Assert.Equal("revision_conflict",Assert.Throws<LabException>(()=>service.SetBaselineAlias("primary",first.Id,alias.Revision)).Code);
                 Assert.Throws<LabException>(()=>service.Catalog.Put(first.Id,"baseline",first with { Role="changed" },1));
-                var grant=service.IssueGrant(source.TargetId,Permission.ExecuteRegisteredScenario,120,20);
-                var completed=await ServiceTests.Wait(service,(await service.StartExecutionAsync(source.TargetId,0,frozen.Id,grant.Id,"frozen-alias",CancellationToken.None)).Id);
+                var completed=await ServiceTests.Wait(service,(await service.StartExecutionAsync(source.TargetId,0,frozen.Id,"frozen-alias",CancellationToken.None)).Id);
                 Assert.True(completed.State==OperationState.Completed,completed.ErrorCode);
                 Assert.Equal(first.Id,service.Catalog.Get<ExperimentPlan>(frozen.Id).Baseline!.Id);
                 Assert.Equal(firstHash,service.Catalog.Get(first.Id).Hash);
@@ -79,9 +77,8 @@ public sealed class BaselineTests
             var reference=service.Catalog.Get<JsonElement>(id+"-measurement");
             string artifactId=reference.GetProperty("artifact_id").GetString()!; Assert.True(service.Catalog.IsPinned(artifactId));
             service.Artifacts.Delete(service.Catalog.Get<Artifact>(artifactId));
-            var grant=service.IssueGrant(source.TargetId,Permission.ExecuteRegisteredScenario,120,20);
             int before=service.Catalog.List("execution").Rows.Count;
-            Assert.Equal("artifact_expired",(await Assert.ThrowsAsync<LabException>(()=>service.StartExecutionAsync(source.TargetId,0,plan.Id,grant.Id,"expired-baseline",CancellationToken.None))).Code);
+            Assert.Equal("artifact_expired",(await Assert.ThrowsAsync<LabException>(()=>service.StartExecutionAsync(source.TargetId,0,plan.Id,"expired-baseline",CancellationToken.None))).Code);
             Assert.Equal(before,service.Catalog.List("execution").Rows.Count);
         }
         finally { if(!target.HasExited) { target.Kill(true); await target.WaitForExitAsync(); } }
@@ -105,9 +102,8 @@ public sealed class BaselineTests
             var ids=source.Execution.RunIds.Where(id=>service.Catalog.Get<RunRecord>(id).Measurement.Variant=="baseline").ToArray();
             var baseline=await service.CreateBaselineAsync(ids,"control"); var plan=service.Plan(source.Plan,baselineId:baseline.Id);
             await File.AppendAllTextAsync(Path.Combine(directory,"LabWorkload.runtimeconfig.json"),"\n");
-            var grant=service.IssueGrant(source.TargetId,Permission.ExecuteRegisteredScenario,120,20);
             int before=service.Catalog.List("execution").Rows.Count;
-            Assert.Equal("baseline_mismatch",(await Assert.ThrowsAsync<LabException>(()=>service.StartExecutionAsync(source.TargetId,0,plan.Id,grant.Id,"changed-settings",CancellationToken.None))).Code);
+            Assert.Equal("baseline_mismatch",(await Assert.ThrowsAsync<LabException>(()=>service.StartExecutionAsync(source.TargetId,0,plan.Id,"changed-settings",CancellationToken.None))).Code);
             Assert.Equal(before,service.Catalog.List("execution").Rows.Count);
         }
         finally { if(!target.HasExited) { target.Kill(true); await target.WaitForExitAsync(); } }

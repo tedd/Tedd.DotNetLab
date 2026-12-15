@@ -91,8 +91,7 @@ public sealed class FactorialTests
                 Assert.Equal("invalid_plan",Assert.Throws<LabException>(()=>service.Plan(plan with { Analysis=new(FamilySize:3) })).Code);
                 var wrong=service.Candidate("wrong combination","wrong-build",[a.Id]);
                 Assert.Equal("invalid_plan",Assert.Throws<LabException>(()=>service.Plan(plan with { Factorial=design with { CombinationId=wrong.Id } })).Code);
-                var grant=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,120,40);
-                var done=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,0,plan.Id,grant.Id,"four-arm",CancellationToken.None)).Id);
+                var done=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,0,plan.Id,"four-arm",CancellationToken.None)).Id);
                 Assert.True(done.State==OperationState.Completed,done.ErrorCode); executionId=done.ResultId!;
                 var execution=service.Catalog.Get<ExecutionRecord>(executionId); Assert.Equal(40,execution.RunIds.Count);
                 var comparison=await tools.Compare(new(executionId,IncludeFactorial:true)); Assert.True(comparison.Status=="ok",Wire.Serialize(comparison));

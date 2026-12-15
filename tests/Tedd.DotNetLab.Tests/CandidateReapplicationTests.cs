@@ -25,16 +25,15 @@ public sealed class CandidateReapplicationTests
                 if(attach)
                 {
                     var target=service.Discover().Single(row=>row.Identity.ProcessId==process.Id).Identity;
-                    var plan=service.PrepareProfilerAttachment(target.Id,0); var grant=service.IssueProfilerAttachmentGrant(plan.Id,120);
-                    Assert.Equal(OperationState.Completed,(await ServiceTests.Wait(service,service.StartProfilerAttachment(plan.Id,grant.Id,"load").Id)).State);
+                    var plan=service.PrepareProfilerAttachment(target.Id,0);
+                    Assert.Equal(OperationState.Completed,(await ServiceTests.Wait(service,service.StartProfilerAttachment(plan.Id,"load").Id)).State);
                 }
                 var prepared=await CompilationControlTests.Prepare(service,process.Id,methodName); var tools=new LabTools(service);
-                var targetId=prepared.Target.Id; var inspect=service.IssueGrant(targetId,Permission.InspectLiveCode,240,8);
-                var execute=service.IssueGrant(targetId,Permission.ExecuteRegisteredScenario,240,12);
+                var targetId=prepared.Target.Id;
                 var snapshots=new List<string>();
                 async Task<(string Id,NativeSnapshotReply Reply)> Capture(long epoch)
                 {
-                    var operation=await ServiceTests.Wait(service,(await service.InspectLiveAsync(targetId,prepared.Candidate.Method.Id,epoch,inspect.Id,null,CancellationToken.None)).Id);
+                    var operation=await ServiceTests.Wait(service,(await service.InspectLiveAsync(targetId,prepared.Candidate.Method.Id,epoch,null,CancellationToken.None)).Id);
                     Assert.True(operation.State==OperationState.Completed,Wire.Serialize(operation));
                     var row=service.Catalog.Get<JsonElement>(operation.ResultId!); var manifest=service.Catalog.Get<Artifact>(row.GetProperty("manifest_artifact_id").GetString()!);
                     snapshots.Add(manifest.Id); Assert.True(service.Catalog.IsPinned(manifest.Id));
@@ -45,9 +44,9 @@ public sealed class CandidateReapplicationTests
                     var artifact=await service.Artifacts.WriteJsonAsync("reapplication-input",new CilInput(Wire.Version,body,"Equivalent integer-expression candidate."),"qualification");
                     service.Catalog.Put(artifact.Id,"artifact",artifact); return await service.RegisterCilAsync(artifact.Id,acquisition,baseline,components);
                 }
-                async Task<(Operation Operation,MutationRoot Root,MutationOutcome Outcome,JsonElement Native)> Apply(CilCandidateRecord candidate,Grant grant,long epoch,string key)
+                async Task<(Operation Operation,MutationRoot Root,MutationOutcome Outcome,JsonElement Native)> Apply(CilCandidateRecord candidate,long epoch,string key)
                 {
-                    var accepted=await tools.Patch(new ApplyCil(targetId,epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),candidate.Id,grant.Id,execute.Id,scenario,key));
+                    var accepted=await tools.Patch(new ApplyCil(targetId,epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),candidate.Id,scenario,key));
                     Assert.True(accepted.Status=="ok",Wire.Serialize(accepted)); var operation=await ServiceTests.Wait(service,accepted.Data!.Value.Deserialize<Operation>(Wire.Json)!.Id);
                     Assert.True(operation.State==OperationState.Completed,Wire.Serialize(operation));
                     var outcome=service.Catalog.Get<MutationOutcome>(operation.ResultId!); var root=service.Catalog.Get<MutationRoot>(outcome.Id[..^8]);
@@ -60,9 +59,9 @@ public sealed class CandidateReapplicationTests
                     Assert.All(native.GetProperty("affected_callers").EnumerateArray(),caller=>Assert.True(caller.GetProperty("compilation_observed").GetBoolean()));
                     return(operation,root,outcome,native);
                 }
-                async Task<MutationRoot> Restore(MutationRoot source,MutationOutcome applied,Grant grant,string key)
+                async Task<MutationRoot> Restore(MutationRoot source,MutationOutcome applied,string key)
                 {
-                    var accepted=await tools.Patch(new RestoreCil(source.Id,applied.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),grant.Id,execute.Id,key));
+                    var accepted=await tools.Patch(new RestoreCil(source.Id,applied.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),key));
                     Assert.True(accepted.Status=="ok",Wire.Serialize(accepted)); var operation=await ServiceTests.Wait(service,accepted.Data!.Value.Deserialize<Operation>(Wire.Json)!.Id);
                     Assert.True(operation.State==OperationState.Completed,Wire.Serialize(operation)); var result=service.Catalog.Get<MutationOutcome>(operation.ResultId!);
                     Assert.True(result.Restored&&!result.Tainted&&!result.Measurable); Assert.False(result.PromotionEligible);
@@ -79,31 +78,30 @@ public sealed class CandidateReapplicationTests
                 byte[] bodyA=inline?[0x1e,0x02,0x1f,40,0x17,0x58,0x58,0x2a]:[0x16,0x1f,40,0x18,0x58,0x2a];
                 byte[] bodyB=inline?[0x1e,0x02,0x1f,39,0x18,0x58,0x58,0x2a]:[0x16,0x1f,39,0x19,0x58,0x2a];
                 var candidateA=await Candidate(bodyA,prepared.InspectionId,prepared.Candidate.OriginalIlHash,[]);
-                Assert.Equal(inline?1:0,candidateA.Inliners!.Count); var grantA=service.IssueMutationGrant(targetId,candidateA.Id,240,8);
-                var first=await Apply(candidateA,grantA,0,"candidate-a"); var aCode=await Capture(first.Outcome.Epoch);
+                Assert.Equal(inline?1:0,candidateA.Inliners!.Count);
+                var first=await Apply(candidateA,0,"candidate-a"); var aCode=await Capture(first.Outcome.Epoch);
                 Assert.Contains(aCode.Reply.Snapshots,snapshot=>snapshot.RejitId!="0"&&snapshot.CurrentIlHash==candidateA.BodyHash);
                 var candidateB=await Candidate(bodyB,aCode.Id,candidateA.BodyHash,[candidateA.Id]);
                 Assert.Equal(candidateA.OriginalIlHash,candidateB.OriginalIlHash); Assert.NotEqual(candidateA.BodyHash,candidateB.BodyHash);
-                var grantB=service.IssueMutationGrant(targetId,candidateB.Id,240,8);
-                var second=await Apply(candidateB,grantB,first.Outcome.Epoch,"candidate-b"); var bCode=await Capture(second.Outcome.Epoch);
+                var second=await Apply(candidateB,first.Outcome.Epoch,"candidate-b"); var bCode=await Capture(second.Outcome.Epoch);
                 Assert.Contains(bCode.Reply.Snapshots,snapshot=>snapshot.RejitId!="0"&&snapshot.CurrentIlHash==candidateB.BodyHash);
                 Assert.NotEqual(first.Native.GetProperty("rejit_id").GetString(),second.Native.GetProperty("rejit_id").GetString());
-                var originalRestore=await Restore(second.Root,second.Outcome,grantB,"restore-original"); originalRestoreRootId=originalRestore.Id;
+                var originalRestore=await Restore(second.Root,second.Outcome,"restore-original"); originalRestoreRootId=originalRestore.Id;
                 long restoredEpoch=service.Target(targetId).Identity.Epoch;
                 Assert.Equal(second.Outcome.Epoch+1,restoredEpoch);
                 var restoredCode=await Capture(restoredEpoch);
                 Assert.Equal(candidateA.OriginalIlHash,restoredCode.Reply.OriginalBodyHash);
-                var reapplied=await Apply(candidateA,grantA,restoredEpoch,"reapply-earlier-a"); reapplicationRootId=reapplied.Root.Id;
+                var reapplied=await Apply(candidateA,restoredEpoch,"reapply-earlier-a"); reapplicationRootId=reapplied.Root.Id;
                 Assert.NotEqual(first.Root.Id,reapplied.Root.Id); Assert.NotEqual(first.Root.NativeTransactionId,reapplied.Root.NativeTransactionId);
                 Assert.Null(reapplied.Root.RestoresTransactionId); Assert.Equal(candidateA.Id,reapplied.Root.CandidateId);
                 Assert.NotEqual(first.Native.GetProperty("rejit_id").GetString(),reapplied.Native.GetProperty("rejit_id").GetString());
-                var replay=await service.ApplyCilAsync(targetId,restoredEpoch,candidateA.Id,grantA.Id,execute.Id,scenario,"reapply-earlier-a"); Assert.Equal(reapplied.Operation.Id,replay.Id);
+                var replay=await service.ApplyCilAsync(targetId,restoredEpoch,candidateA.Id,scenario,"reapply-earlier-a"); Assert.Equal(reapplied.Operation.Id,replay.Id);
                 var reapplication=service.Catalog.RecordsByPrefix("mutation_event",reapplied.Root.Id+"-event-").Select(row=>Wire.Deserialize<MutationEvent>(row.Json)).ToArray();
                 Assert.Contains(reapplication,item=>item.Phase=="request_submitted"); Assert.Contains(reapplication,item=>item.Phase=="compilation_observed");
                 Assert.DoesNotContain(reapplication,item=>item.Phase=="restoring");
                 var reappliedCode=await Capture(reapplied.Outcome.Epoch);
                 Assert.Contains(reappliedCode.Reply.Snapshots,snapshot=>snapshot.RejitId==reapplied.Native.GetProperty("rejit_id").GetString()&&snapshot.CurrentIlHash==candidateA.BodyHash);
-                await Restore(reapplied.Root,reapplied.Outcome,grantA,"restore-final-original"); artifactIds=snapshots.ToArray();
+                await Restore(reapplied.Root,reapplied.Outcome,"restore-final-original"); artifactIds=snapshots.ToArray();
             }
             process.StandardInput.Close(); await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)); Assert.Equal(0,process.ExitCode);
             await using var reopened=new LabService(workspace.Root);

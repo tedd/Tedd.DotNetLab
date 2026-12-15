@@ -72,14 +72,14 @@ var service=new LabService(workspace,mutationJournalCommitted:item=>
     }
 });
 Operation operation=request.RecoverTransactionId is not null
-    ?await service.RecoverMutationAsync(request.RecoverTransactionId,request.Epoch,request.GrantId,request.ExecutionGrantId,"crash-recover")
+    ?await service.RecoverMutationAsync(request.RecoverTransactionId,request.Epoch,"crash-recover")
     :request.TransactionId is null
-    ?await service.ApplyCilAsync(request.TargetId,request.Epoch,request.CandidateId,request.GrantId,request.ExecutionGrantId,request.ScenarioId,"crash-apply")
-    :await service.RestoreCilAsync(request.TransactionId,request.Epoch,request.GrantId,request.ExecutionGrantId,"crash-restore");
+    ?await service.ApplyCilAsync(request.TargetId,request.Epoch,request.CandidateId,request.ScenarioId,"crash-apply")
+    :await service.RestoreCilAsync(request.TransactionId,request.Epoch,"crash-restore");
 while(!Lifecycle.Terminal((operation=service.Status(operation.Id)).State)) await Task.Delay(10);
 // Join the worker before publishing fallback output; crash checkpoints precede terminal publication.
 await service.DisposeAsync();
 Console.WriteLine(Wire.Serialize(operation)); Environment.ExitCode=72;
 
-record FaultRequest(string Workspace,string TargetId,long Epoch,string CandidateId,string GrantId,string ExecutionGrantId,
+record FaultRequest(string Workspace,string TargetId,long Epoch,string CandidateId,
     string ScenarioId,string Checkpoint,string? TransactionId=null,string? RecoverTransactionId=null);

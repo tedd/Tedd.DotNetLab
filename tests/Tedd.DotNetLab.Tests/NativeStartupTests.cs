@@ -43,8 +43,7 @@ public sealed class NativeStartupTests
                         Assert.Equal(CapabilityState.Supported,service.Target(target.Id).Capabilities[capability].State);
                     var handshake=await service.ScenariosAsync(target.Id,timeout.Token); var scenario=handshake.Scenarios.Single(s=>s.Id=="cpu-sum");
                     var plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,1,10,0,5,"quiet-validation",false,"Startup qualification only.",false,30,new()));
-                    var grant=service.IssueGrant(target.Id,Permission.ExecuteRegisteredScenario,60,2);
-                    var execution=await ServiceTests.Wait(service,(await service.StartExecutionAsync(target.Id,0,plan.Id,grant.Id,"configured-profiler",timeout.Token)).Id);
+                    var execution=await ServiceTests.Wait(service,(await service.StartExecutionAsync(target.Id,0,plan.Id,"configured-profiler",timeout.Token)).Id);
                     Assert.Equal(OperationState.Completed,execution.State);
                     var runs=service.Catalog.List("run").Rows; Assert.Equal(scenario.Variants.Count,runs.Count);
                     Assert.All(runs,run=>Assert.Contains("original_normal_compile",run.Json));

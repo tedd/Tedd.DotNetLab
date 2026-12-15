@@ -25,8 +25,8 @@ public sealed class ConfirmationTests
             if(failure=="cancel") throw new OperationCanceledException("controlled staging cancellation");
             File.WriteAllText(path,"controlled staged corruption");
         });
-        var plan=await Plan(service); var grant=service.IssueConfirmationGrant(plan.Id,120,20);
-        var done=await ServiceTests.Wait(service,service.StartConfirmation(plan.Id,grant.Id,"staging-failure").Id);
+        var plan=await Plan(service);
+        var done=await ServiceTests.Wait(service,service.StartConfirmation(plan.Id,"staging-failure").Id);
         Assert.Equal(OperationState.Failed,done.State); Assert.NotNull(staged); Assert.False(File.Exists(staged));
         Assert.Empty(Directory.GetDirectories(Path.Combine(workspace.Root,"launches")));
         Assert.Empty(service.Catalog.List("normal_build_launch").Rows);
@@ -93,8 +93,7 @@ public sealed class ConfirmationTests
         string manifestVersion=service.Catalog.Get<NormalBuild>(plan.BaselineBuildId).RuntimeVersion;
         Assert.StartsWith("11.0.",manifestVersion,StringComparison.Ordinal);
         RuntimeSupport.ResolveRuntimeDirectory(manifestVersion,"Minor",out string expectedRuntime);
-        var grant=service.IssueConfirmationGrant(plan.Id,120,20);
-        var complete=await ServiceTests.Wait(service,service.StartConfirmation(plan.Id,grant.Id,"net11-confirmation").Id);
+        var complete=await ServiceTests.Wait(service,service.StartConfirmation(plan.Id,"net11-confirmation").Id);
         Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete));
         var result=service.Catalog.Get<ConfirmationExecution>(complete.ResultId!); Assert.Equal(20,result.SessionIds.Count);
         foreach(string id in result.SessionIds)
@@ -109,8 +108,8 @@ public sealed class ConfirmationTests
     public async Task FreshNormalBuild_UsesFrozenPrimaryMetricAndNeverProjectsAbsoluteBytesAsRatios(string metric)
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
-        var policy=PrimaryObjectiveTests.Policy(metric); var plan=await Plan(service,primary:policy); var grant=service.IssueConfirmationGrant(plan.Id,120,20);
-        var complete=await ServiceTests.Wait(service,service.StartConfirmation(plan.Id,grant.Id,"primary-holdout").Id);
+        var policy=PrimaryObjectiveTests.Policy(metric); var plan=await Plan(service,primary:policy);
+        var complete=await ServiceTests.Wait(service,service.StartConfirmation(plan.Id,"primary-holdout").Id);
         Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete)); var decision=await service.CompareConfirmationAsync(complete.ResultId!);
         var comparison=service.Catalog.Get<Comparison>(decision.ComparisonId); Assert.Equal(policy,comparison.PrimaryEffect!.Policy);
         var vector=await service.ReadObjectivesAsync(decision.ObjectiveVectorId!); Assert.Equal(vector.PromotionEligible,decision.PromotionEligible);
@@ -131,14 +130,13 @@ public sealed class ConfirmationTests
             var hypothesis=service.Catalog.Get<Hypothesis>(reference.Id);
             service.Hypothesis(hypothesis.Mechanism,"Revised exploratory narrative.",[],hypothesis.Id,reference.Revision);
             Assert.Equal(reference.Hash,service.Catalog.Get(reference.Id,reference.Revision).Hash);
-            var grant=service.IssueConfirmationGrant(plan.Id,120,20);
             // Controller environment injection must not propagate into any owned child.
             string? prior=Environment.GetEnvironmentVariable("DOTNET_STARTUP_HOOKS");
             Operation started;
             try
             {
                 Environment.SetEnvironmentVariable("DOTNET_STARTUP_HOOKS",Path.Combine(workspace.Root,"unregistered-hook.dll"));
-                var reply=await tools.Run(new StartConfirmation(plan.Id,grant.Id,"holdout"));
+                var reply=await tools.Run(new StartConfirmation(plan.Id,"holdout"));
                 Assert.True(reply.Status=="ok",Wire.Serialize(reply));
                 started=reply.Data!.Value.Deserialize<Operation>(Wire.Json)!;
                 var done=await ServiceTests.Wait(service,started.Id);
@@ -169,8 +167,8 @@ public sealed class ConfirmationTests
             Assert.Equal(EffectClass.Improved,comparison.EffectClass); Assert.True(decision.PromotionEligible);
             Assert.True(comparison.DifferenceIntervalRatio!.Upper<plan.Experiment.Analysis.UsefulImprovementRatio);
             decisionId=decision.Id; comparisonId=comparison.Id;
-            Assert.Equal(started.Id,service.StartConfirmation(plan.Id,grant.Id,"holdout").Id);
-            Assert.Equal("idempotency_conflict",Assert.Throws<LabException>(()=>service.StartConfirmation(plan.Id,grant.Id,"extra-samples")).Code);
+            Assert.Equal(started.Id,service.StartConfirmation(plan.Id,"holdout").Id);
+            Assert.Equal("idempotency_conflict",Assert.Throws<LabException>(()=>service.StartConfirmation(plan.Id,"extra-samples")).Code);
             Assert.Throws<LabException>(()=>service.Catalog.Put(plan.Id,"confirmation_plan",plan with { Experiment=plan.Experiment with { Blocks=20 } },1));
         }
         await using var reopened=new LabService(workspace.Root);
@@ -181,30 +179,20 @@ public sealed class ConfirmationTests
         Assert.Equal("artifact_expired",(await Assert.ThrowsAsync<LabException>(()=>reopened.CompareConfirmationAsync(executionId))).Code);
     }
     [Fact,Case("UT-SEC-004","FR-055,FR-070","M6","Integration")]
-    public async Task Confirmation_GrantScopeAndUnsupportedGuardrails_CannotBypassFrozenPolicy()
+    public async Task Confirmation_UnsupportedGuardrails_CannotBypassFrozenPolicy()
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
         var plan=await Plan(service);
         Assert.Equal("invalid_plan",Assert.Throws<LabException>(()=>service.Plan(plan.Experiment)).Code);
         Assert.Equal("invalid_plan",Assert.Throws<LabException>(()=>service.FreezeConfirmation(plan with { Experiment=plan.Experiment with { GuardrailMetrics=["gc.pause"] } })).Code);
-        Assert.Equal("invalid_request",Assert.Throws<LabException>(()=>service.IssueConfirmationGrant(plan.Id,60,19)).Code);
-        var expired=new Grant(Wire.Id("grant"),service.Catalog.Root,plan.Id,0,Permission.LaunchRegisteredBuild,DateTimeOffset.UtcNow.AddSeconds(-1),20,plan.ContentHash);
-        service.Catalog.Put(expired.Id,"grant",expired);
-        Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartConfirmation(plan.Id,expired.Id,"expired")).Code);
-        var wrong=expired with { Id=Wire.Id("grant"),ExpiresAt=DateTimeOffset.UtcNow.AddMinutes(1),Permission=Permission.ExecuteRegisteredScenario };
-        service.Catalog.Put(wrong.Id,"grant",wrong);
-        Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartConfirmation(plan.Id,wrong.Id,"wrong-class")).Code);
-        var wrongHash=wrong with { Id=Wire.Id("grant"),Permission=Permission.LaunchRegisteredBuild,ContentHash=Wire.Hash("another-plan") };
-        service.Catalog.Put(wrongHash.Id,"grant",wrongHash);
-        Assert.Equal("permission_denied",Assert.Throws<LabException>(()=>service.StartConfirmation(plan.Id,wrongHash.Id,"wrong-hash")).Code);
         Assert.Empty(service.Catalog.List("normal_build_launch").Rows);
     }
     [Theory,InlineData("normal-wrong"),InlineData("normal-slow"),Case("UT-HAR-004","FR-037,FR-055","M6","Integration")]
     public async Task Confirmation_FailedCorrectnessOrCancellation_JoinsOwnedProcessAndRejectsInference(string scenario)
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
-        var plan=await Plan(service,scenario); var grant=service.IssueConfirmationGrant(plan.Id,120,20);
-        var operation=service.StartConfirmation(plan.Id,grant.Id,"failed-holdout");
+        var plan=await Plan(service,scenario);
+        var operation=service.StartConfirmation(plan.Id,"failed-holdout");
         if(scenario=="normal-slow")
         {
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -246,8 +234,7 @@ public sealed class ConfirmationTests
             var target=Wire.Deserialize<TargetIdentity>((await process.StandardOutput.ReadLineAsync(deadline.Token))!);
             var client=new Tedd.DotNetLab.Harness.HarnessClient();
             Assert.True((await client.HandshakeAsync(target,deadline.Token)).Runtime!.OwnedProcess);
-            var grant=new Grant(Wire.Id("grant"),workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddSeconds(10),3);
-            var request=new Tedd.DotNetLab.Contracts.RunRequest("exec","run","block","normal-sum","baseline",64,1,true,true,0,target,grant,DateTimeOffset.UtcNow.AddSeconds(5));
+            var request=new Tedd.DotNetLab.Contracts.RunRequest("exec","run","block","normal-sum","baseline",64,1,true,true,0,target,DateTimeOffset.UtcNow.AddSeconds(5));
             Assert.True((await client.ExecuteAsync(request,deadline.Token)).Correct);
             Assert.Equal("process_budget_exhausted",(await Assert.ThrowsAsync<LabException>(()=>client.ExecuteAsync(request with { RunId="extra-sample" },deadline.Token))).Code);
             process.StandardInput.Close(); // EOF also occurs when the controller exits abruptly.
@@ -259,12 +246,12 @@ public sealed class ConfirmationTests
     public async Task NormalBuild_ModifiedSealedCode_IsRejectedBeforeProcessLaunch()
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
-        var plan=await Plan(service); var grant=service.IssueConfirmationGrant(plan.Id,120,20);
+        var plan=await Plan(service);
         var build=service.Catalog.Get<NormalBuild>(plan.BaselineBuildId);
         var artifact=service.Catalog.Get<Artifact>(build.Files.Single(f=>f.Name==build.EntryAssembly).ArtifactId);
         string path=await service.Artifacts.VerifiedPathAsync(artifact);
         await File.WriteAllBytesAsync(path,[0,1,2]);
-        var operation=service.StartConfirmation(plan.Id,grant.Id,"corrupted-build");
+        var operation=service.StartConfirmation(plan.Id,"corrupted-build");
         var done=await ServiceTests.Wait(service,operation.Id);
         Assert.Equal(OperationState.Failed,done.State); Assert.Equal("artifact_corrupt",done.ErrorCode);
         Assert.Empty(service.Catalog.List("normal_build_launch").Rows);
@@ -275,8 +262,7 @@ public sealed class ConfirmationTests
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
         var policy=ObjectiveTests.Gc(descriptive);
         var plan=await Plan(service,guardrails:[policy]);
-        var grant=service.IssueConfirmationGrant(plan.Id,120,20);
-        var operation=service.StartConfirmation(plan.Id,grant.Id,"guarded-holdout");
+        var operation=service.StartConfirmation(plan.Id,"guarded-holdout");
         var completed=await ServiceTests.Wait(service,operation.Id);
         Assert.True(completed.State==OperationState.Completed,Wire.Serialize(completed));
         var decision=await service.CompareConfirmationAsync(completed.ResultId!);
@@ -298,8 +284,8 @@ public sealed class ConfirmationTests
     public async Task NormalBuildBaselineAlias_FreezeBindsOriginalSelectionAndCollectsNewSessions()
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
-        var initial=await Plan(service); var firstGrant=service.IssueConfirmationGrant(initial.Id,120,20);
-        var first=await ServiceTests.Wait(service,service.StartConfirmation(initial.Id,firstGrant.Id,"baseline-source").Id);
+        var initial=await Plan(service);
+        var first=await ServiceTests.Wait(service,service.StartConfirmation(initial.Id,"baseline-source").Id);
         Assert.True(first.State==OperationState.Completed,Wire.Serialize(first));
         var execution=service.Catalog.Get<ConfirmationExecution>(first.ResultId!);
         var controls=execution.SessionIds.Where(id=>service.Catalog.Get<NormalBuildSession>(id).Variant==initial.BaselineVariant).ToArray();
@@ -308,8 +294,7 @@ public sealed class ConfirmationTests
         var frozen=service.FreezeConfirmation(initial,baselineAliasId:alias.Id);
         var changed=await service.CreateBaselineAsync(controls,"reviewed_normal_control");
         service.SetBaselineAlias("normal-control",changed.Id,alias.Revision);
-        var grant=service.IssueConfirmationGrant(frozen.Id,120,20);
-        var completed=await ServiceTests.Wait(service,service.StartConfirmation(frozen.Id,grant.Id,"frozen-normal-control").Id);
+        var completed=await ServiceTests.Wait(service,service.StartConfirmation(frozen.Id,"frozen-normal-control").Id);
         Assert.True(completed.State==OperationState.Completed,Wire.Serialize(completed));
         var retained=service.Catalog.Get<ConfirmationExecution>(completed.ResultId!);
         Assert.Equal(baseline.Id,service.Catalog.Get<ConfirmationPlan>(frozen.Id).Experiment.Baseline!.Id);

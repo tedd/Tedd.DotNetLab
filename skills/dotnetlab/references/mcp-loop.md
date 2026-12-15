@@ -1,6 +1,6 @@
 # MCP Core Loop, Connection & Profiling
 
-Reference for connecting to DotNetLab, issuing scoped CLI grants, profiling bottlenecks via EventPipe, managing the hypothesis notebook, and running controlled 2-arm or $2\times 2$ factorial experiments.
+Reference for connecting to DotNetLab, profiling bottlenecks via EventPipe, managing the hypothesis notebook, and running controlled 2-arm or $2\times 2$ factorial experiments.
 
 ## 1. Launch, Runtime Matrix & Client Setup
 
@@ -15,29 +15,7 @@ Reference for connecting to DotNetLab, issuing scoped CLI grants, profiling bott
   - **Targets & Normal Builds:** Managed target execution, EventPipe capture, fresh normal-build confirmation, and native `ICorProfilerInfo12` inspection/probes/ReJIT accept **any CoreCLR `.NET 6.0` or later** runtime (`.NET 6`, `.NET 8`, `.NET 9`, `.NET 10`, `.NET 11` RCs/previews, `.NET 12+`) on Windows/Linux x64. Live profiler attach (`attach_profiler`) is supported on Windows x64 CoreCLR `.NET 6.0+`. Raw `corerun.exe` (`12.0.0-dev`) is supported on Windows x64 `quiet-validation` with leased CoreLib/CoreCLR/JIT SHA-256 hashes at epoch `"0"`.
   - **Client Installer:** `dotnet <Host.dll> install [all|codex|claude|cursor|antigravity] --workspace <abs-path>` configures Codex, Claude Code, Cursor, and Google Antigravity (`agy`) without clobbering unrelated MCP servers.
 
-## 2. Scoped CLI Grants
-
-Issue CLI grants directly for operations within the user's authorized task. Use short expiries and sufficient operation budgets for the planned work and restoration. Manual approval is optional: if the user requests it, present the exact command and wait for approval before issuing the grant, or let the user run it. Discovery alone does not authorize unrelated targets or actions. Grant commands are:
-
-```text
-<host> grant <workspace> <pid> observe <seconds> <max-ops>
-<host> grant <workspace> <pid> execute_registered_scenario <seconds> <max-ops>
-<host> grant <workspace> <pid> inspect_live_code <seconds> <max-ops>
-<host> grant-confirmation <workspace> <confirmation-plan-id> <seconds> <max-ops>
-<host> grant-scratch <workspace> <scratch-dir> [observe|execute_registered_scenario] <seconds> <max-ops>
-<host> grant-build <workspace> <normal-build-id> <seconds> <max-ops>
-```
-
-- **Live Grant Forwarding:** While a `connect` shared controller is running, CLI commands against the same workspace (`grant*`, `import`, `call`, …) are **forwarded to the live controller** over the current-user-only pipe—no disconnect is needed. Only a dedicated `serve` controller (or a stale lock) still requires stopping the controller first.
-- **Grant Request Sequence:**
-  1. Ensure no jobs are running against the target you want granted.
-  2. Run the exact CLI command with verified absolute workspace path, live `<pid>` (or `<plan-id>` / scratch dir / build id), permission scope, expiry seconds, and operation count. Wait for approval first only when the user requires manual approval.
-  3. Retain the returned `grant_id` and re-verify `target_id` and `expected_target_epoch` via `lab.discover`.
-- **Distinct Scopes:** `observe` (standalone EventPipe or diagnostic run window) != `execute_registered_scenario` (quiet harness execution). Runs using diagnostic profiles (`cpu-diagnostic`, `allocation-diagnostic`, etc.) require **both** `grant_id` (`execute_registered_scenario`) and `observation_grant_id` (`observe`).
-- **Scratch Grants (`grant-scratch`):** Authorize any process whose executable lives **strictly inside** `<scratch-dir>` (no reparse points) for the grant window—rebuilds and new PIDs stay covered, so the iterate → rebuild → rerun loop needs one grant. Omitting the permission issues an `observe` + `execute_registered_scenario` pair. Use a narrow, owned disposable directory and a short expiry. See §7.
-- **Build Grants (`grant-build`):** Authorize `capture_jit_disasm` to launch a registered normal build (`build_id`) as an owned process.
-
-## 3. Discovery & Artifact Inspection (`lab.discover`, `lab.inspect`, `lab.query`)
+## 2. Discovery & Artifact Inspection (`lab.discover`, `lab.inspect`, `lab.query`)
 
 All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`expected_target_epoch`, `seed`, `offset`, byte budgets) use decimal strings.
 
@@ -73,7 +51,7 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
 
 1. **Start Capture** (`lab.run`):
    ```json
-   {"request":{"action":"start_capture","target_id":"tgt_...","expected_target_epoch":"0","profile":"cpu-diagnostic","duration_seconds":5,"grant_id":"grt_observe","idempotency_key":"cap-baseline-1"}}
+   {"request":{"action":"start_capture","target_id":"tgt_...","expected_target_epoch":"0","profile":"cpu-diagnostic","duration_seconds":5,"idempotency_key":"cap-baseline-1"}}
    ```
 2. **Poll to Completion** (`lab.query` read-only `operation` view, or `lab.run` `status`):
    ```json
@@ -183,7 +161,7 @@ Freeze `create_plan` (`lab.experiment`) **before** executing candidate runs:
 
 1. **Execute:**
    ```json
-   {"request":{"action":"start","target_id":"tgt_...","expected_target_epoch":"0","plan_id":"pln_...","grant_id":"grt_exec","idempotency_key":"exec-plan-1"}}
+   {"request":{"action":"start","target_id":"tgt_...","expected_target_epoch":"0","plan_id":"pln_...","idempotency_key":"exec-plan-1"}}
    ```
    Poll `status` until terminal `Completed`; extract `result_id` (`execution_id`).
 2. **Compare:**
@@ -198,36 +176,35 @@ Freeze `create_plan` (`lab.experiment`) **before** executing candidate runs:
 Use `create_live_benchmark_plan` and `live_benchmark` for repeated measurements inside a running process with a registered synchronous scenario and a harness advertising `live-calibrated-batches/v1`. EventPipe profiles natural traffic; live calibration deliberately repeats the scenario and requires safe reset/validation hooks.
 
 1. Profile the target, select the registered scenario, and freeze `target_id`, `expected_target_epoch`, `scenario_id`, `variant`, and optional `policy` through `lab.experiment` action `create_live_benchmark_plan`.
-2. Run `lab.run` action `live_benchmark` with `plan_id`, a scoped `execute_registered_scenario` grant, and `idempotency_key`. Poll its operation to quiescence and retain its result and raw `artifact_id`.
+2. Run `lab.run` action `live_benchmark` with `plan_id` and `idempotency_key`. Poll its operation to quiescence and retain its result and raw `artifact_id`.
 3. For ReJIT, use the verified original-body control for the baseline, apply the candidate through the existing patch workflow, and create a new plan at the resulting epoch with `mutation_id` and `compilation_control_id`. Supply the baseline result as `calibration_result_id` to keep batch sizes equal. Old plans fail after the target epoch changes.
 4. Query `live_benchmark_summary` with distinct `result_ids` to aggregate each compatible modification separately. Query `live_benchmark_comparison` with disjoint `baseline_result_ids` and `candidate_result_ids` for descriptive cost ratios and allocation deltas. Raw iterations remain available through `artifact_slice`; `history` lists `live_benchmark_plan` and `live_benchmark_result`.
 
 Review warmup convergence, drift, variability, short-iteration, and timer-floor warnings before choosing the next modification. Every group preserves per-run process/epoch/mutation provenance. Do not treat repeated batches as independent sessions, drop inconvenient runs, or treat `stable_live_observation` as a causal guarantee. Live comparisons have `promotion_eligible: false`; use randomized native trials and fresh normal builds for confirmation.
 
-## 7. Autonomous Scratch-Benchmark Loop (`scaffold` + `grant-scratch`)
+## 7. Autonomous Scratch-Benchmark Loop (`scaffold`)
 
 Use a disposable scratch project to falsify a micro-mechanism quickly (e.g., "does the two-`ref` cursor drop the bounds check and win?") before touching the real application. Results are exploratory evidence; real changes still go through registered variants and [fresh normal-build confirmation](advanced-lab.md).
 
-1. **Scaffold** (no grant needed; creates an isolated project wired to the installed harness):
+1. **Scaffold** (creates an isolated project wired to the installed harness):
    ```text
    <host> scaffold <abs-scratch-dir> [--scenario <id>] [--force]
    ```
    Output JSON includes `project_path`, `program_path`, `expected_output_dll_path`, and `build_command`. The generated `ScratchBench.csproj` ignores repository `Directory.Build.props` / central package management and enables `AllowUnsafeBlocks` + Tiered PGO. Edit `ExecuteBaseline` / `ExecuteCandidate` in `Program.cs` and keep `Validate()` as an independent oracle.
-2. **Issue a directory grant:** `<host> grant-scratch <workspace> <abs-scratch-dir> <seconds> <max-ops>` → returns an `observe` + `execute_registered_scenario` grant pair. Rebuilds and new PIDs under that directory remain authorized until expiry/exhaustion.
-3. **Build & start the live target:** run the `build_command`, then start `dotnet <expected_output_dll_path> <abs-workspace>` as a background process (it prints `pid`/`target_id` and stays alive until stdin closes). Re-run `lab.discover` `targets`/`scenarios`, then `create_plan` + `lab.run` `start` with the scratch `grant_id` as usual.
-4. **Iterate:** stop the process, edit, rebuild, restart → new PID/target, **same grant**. Freeze a new plan whenever code changes (the variant code is part of the treatment).
-5. **Clean up** the scratch directory after the target exits; keep catalog evidence.
+2. **Build & start the live target:** run the `build_command`, then start `dotnet <expected_output_dll_path> <abs-workspace>` as a background process (it prints `pid`/`target_id` and stays alive until stdin closes). Re-run `lab.discover` `targets`/`scenarios`, then `create_plan` + `lab.run` `start` as usual.
+3. **Iterate:** stop the process, edit, rebuild, restart, re-discover the new PID/target, and freeze a new plan whenever code changes (the variant code is part of the treatment).
+4. **Clean up** the scratch directory after the target exits; keep catalog evidence.
 
 ### Isolated microbenchmarks (`benchmarkdotnet`)
 
 For method-level microbenchmarks, use the BenchmarkDotNet engine:
 
 1. Generate `<host> scaffold <abs-scratch-dir> --engine benchmarkdotnet` and replace its `[Benchmark]` methods and independent setup oracle with the workload. One invocation should represent one completed operation; return or consume results to prevent dead-code elimination.
-2. Inspect all benchmark/setup/cleanup code and resolved configuration for side effects, then build the emitted project in Release. Keep source and generated binaries in the granted scratch directory.
-3. Issue `<host> grant-scratch <workspace> <abs-scratch-dir> <seconds> <max-ops>` and use its execute grant:
+2. Inspect all benchmark/setup/cleanup code and resolved configuration for side effects, then build the emitted project in Release. Keep source and generated binaries in the scratch directory.
+3. Run via `lab.run`:
 
 ```json
-{"request":{"action":"benchmarkdotnet","executable_path":"D:\\Workspaces\\AI\\bench\\bin\\Release\\net10.0\\ScratchBench.dll","grant_id":"grt_scratch_exec","idempotency_key":"bdn-1","filter":"*","job":"default","launch_count":2,"maximum_duration_seconds":600}}
+{"request":{"action":"benchmarkdotnet","executable_path":"D:\\Workspaces\\AI\\bench\\bin\\Release\\net10.0\\ScratchBench.dll","idempotency_key":"bdn-1","filter":"*","job":"default","launch_count":2,"maximum_duration_seconds":600}}
 ```
 
 4. Poll `status` and read the operation's `result_id` with `lab.query` view `record`. `benchmarkdotnet_result` history lists these runs. Inspect retained full JSON using `artifact_ids` and `artifact_slice`; it includes pilot, overhead, warmup, actual, and result observations. Mean/median/dispersion, confidence intervals, launch counts, allocation bytes/op, and GC measurement denominators are also summarized in the result.
@@ -239,10 +216,10 @@ BenchmarkDotNet performs calibration, overhead evaluation, adaptive warmup, repe
 Launches a fresh owned process with `DOTNET_JitDisasm=<method_filter>`, runs the scenario variant through warmup so Tier 1 + Dynamic PGO code exists, and stores the full listing. Unlike live `lab.inspect` `native`, it **works for generic methods, `Span<T>`/`ref struct` signatures, `Vector128/256<T>` code, and shows the code as inlined into callers.**
 
 ```json
-{"request":{"action":"capture_jit_disasm","method_filter":"ScratchScenario:Execute*","scenario_id":"scratch-bench","variant":"candidate","executable_path":"D:\\scratch\\bench\\bin\\Release\\net10.0\\ScratchBench.dll","grant_id":"grt_scratch_exec","idempotency_key":"jd-1"}}
+{"request":{"action":"capture_jit_disasm","method_filter":"ScratchScenario:Execute*","scenario_id":"scratch-bench","variant":"candidate","executable_path":"D:\\scratch\\bench\\bin\\Release\\net10.0\\ScratchBench.dll","idempotency_key":"jd-1"}}
 ```
 
-- Provide **exactly one** of `executable_path` (a `.dll` strictly inside a `grant-scratch` directory, with adjacent `.runtimeconfig.json`/`.deps.json`) or `build_id` (registered normal build + `grant-build` grant). Optional: `operations` (default 1000), `warmup_batches` (5), `tiered_pgo` (`true`), `maximum_duration_seconds` (60).
+- Provide **exactly one** of `executable_path` (an existing `.dll` with adjacent `.runtimeconfig.json`/`.deps.json`) or `build_id` (registered normal build). Optional: `operations` (default 1000), `warmup_batches` (5), `tiered_pgo` (`true`), `maximum_duration_seconds` (60).
 - `method_filter` uses `DOTNET_JitDisasm` syntax: `Type:Method`, wildcards `*`, space-separated list; ≤ 256 printable ASCII chars. Keep it narrow—output is capped at 16 MiB.
 - Poll `status` → `result_id`, then read parsed summaries and bounded assembly:
   ```json

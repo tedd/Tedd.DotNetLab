@@ -47,8 +47,7 @@ public sealed class BundleImportTests
             var raw=await Seal(source,"private diagnostic payload"u8.ToArray(),"application/vnd.microsoft.nettrace");
             source.Catalog.Put("untrusted-cil","cil_candidate",new { text="opaque candidate metadata; not live identity" });
             var plan=await source.PrepareExportAsync([sourceId,"untrusted-cil"],[raw.Id],filtered,16777216,60);
-            var grant=source.IssueExportGrant(plan.Id,120,1,allowRawTrace:!filtered);
-            var done=await ServiceTests.Wait(source,source.StartExport(plan.Id,grant.Id,"bundle-roundtrip").Id); Assert.Equal(OperationState.Completed,done.State);
+            var done=await ServiceTests.Wait(source,source.StartExport(plan.Id,"bundle-roundtrip").Id); Assert.Equal(OperationState.Completed,done.State);
             var exported=source.Catalog.Get<ExportResult>(done.ResultId!); var archive=source.Catalog.Get<Artifact>(exported.ArtifactId);
             await using var destination=new LabService(destinationWorkspace.Root);
             destination.Catalog.Put(sourceId,"hypothesis",new { text="existing local record" }); string localHash=destination.Catalog.Get(sourceId).Hash;
@@ -67,7 +66,7 @@ public sealed class BundleImportTests
             var retained=rows.Single(r=>r.SourceId==sourceId); Assert.Equal(2,retained.SourceRevision); Assert.Equal(sourceHash,retained.SourceHash);
             Assert.Equal(filtered,retained.Redacted); Assert.Equal("imported_hash_verified_origin_unverified",retained.Qualification);
             var candidate=rows.Single(r=>r.SourceKind=="cil_candidate");
-            Assert.Equal("invalid_request",Assert.Throws<LabException>(()=>destination.IssueMutationGrant("target",candidate.Id,60,1)).Code);
+            Assert.Equal("invalid_request",(await Assert.ThrowsAsync<LabException>(()=>destination.ApplyCilAsync("target",0,candidate.Id,"scenario","key"))).Code);
             var payload=await File.ReadAllTextAsync(await destination.Artifacts.VerifiedPathAsync(destination.Catalog.Get<Artifact>(retained.ArtifactId)));
             Assert.Equal(!filtered,payload.Contains("arbitrary command",StringComparison.Ordinal));
             Assert.True(destination.Catalog.IsPinned(retained.ArtifactId));
@@ -124,7 +123,7 @@ public sealed class BundleImportTests
     {
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
         var raw=await Seal(service,[1,2,3],"application/json"); var export=await service.PrepareExportAsync([],[raw.Id],true,16777216,60);
-        var grant=service.IssueExportGrant(export.Id,60,1); var done=await ServiceTests.Wait(service,service.StartExport(export.Id,grant.Id,"omission").Id);
+        var done=await ServiceTests.Wait(service,service.StartExport(export.Id,"omission").Id);
         var bundle=service.Catalog.Get<ExportResult>(done.ResultId!); var plan=await service.PrepareBundleImportAsync(bundle.ArtifactId,16777216,60);
         var imported=await ServiceTests.Wait(service,service.StartBundleImport(plan.Id,"metadata-only").Id); Assert.Equal(OperationState.Completed,imported.State);
         var result=await service.VerifyBundleImportAsync(imported.ResultId!); Assert.Equal(0,result.Records+result.Artifacts); Assert.Equal(1,result.OmittedPayloads);
@@ -140,12 +139,10 @@ public sealed class BundleImportTests
             try
             {
                 var target=source.Discover().Single(t=>t.Identity.ProcessId==process.Id).Identity;
-                var grant=source.IssueGrant(target.Id,Permission.Observe,60,1);
-                var captured=await ServiceTests.Wait(source,source.StartCapture(target.Id,0,"baseline-context",2,grant.Id,"source-capture").Id);
+                var captured=await ServiceTests.Wait(source,source.StartCapture(target.Id,0,"baseline-context",2,"source-capture").Id);
                 Assert.Equal(OperationState.Completed,captured.State); var capture=source.Catalog.Get<Capture>(captured.ResultId!);
                 var plan=await source.PrepareExportAsync([capture.Id],[capture.ArtifactId!],false,67108864,60);
-                var exportGrant=source.IssueExportGrant(plan.Id,60,1,true);
-                var exported=await ServiceTests.Wait(source,source.StartExport(plan.Id,exportGrant.Id,"captured-bundle").Id); Assert.Equal(OperationState.Completed,exported.State);
+                var exported=await ServiceTests.Wait(source,source.StartExport(plan.Id,"captured-bundle").Id); Assert.Equal(OperationState.Completed,exported.State);
                 archivePath=await source.Artifacts.VerifiedPathAsync(source.Catalog.Get<Artifact>(source.Catalog.Get<ExportResult>(exported.ResultId!).ArtifactId));
             }
             finally { if(!process.HasExited) process.Kill(true); await process.WaitForExitAsync(); }

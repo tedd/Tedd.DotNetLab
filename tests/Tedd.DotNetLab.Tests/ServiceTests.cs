@@ -35,13 +35,12 @@ public sealed class ServiceTests
                 var plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,10,500,1,
                     42,"quiet-validation",true,"Declared independent synthetic laboratory blocks; no population generalization.",false,30,new(),
                     GuardrailMetrics:[allocation.Metric],GuardrailPolicies:[allocation]));
-                var grant=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,60,20);
-                var operation=await service.StartExecutionAsync(identity.Id,0,plan.Id,grant.Id,"execution-one",CancellationToken.None);
+                var operation=await service.StartExecutionAsync(identity.Id,0,plan.Id,"execution-one",CancellationToken.None);
                 var finished=await Wait(service,operation.Id);
                 Assert.True(finished.State==OperationState.Completed,finished.ErrorCode);
                 executionId=finished.ResultId!;
                 Assert.Equal(20,service.Catalog.Get<ExecutionRecord>(executionId).RunIds.Count);
-                var replay=await service.StartExecutionAsync(identity.Id,0,plan.Id,grant.Id,"execution-one",CancellationToken.None);
+                var replay=await service.StartExecutionAsync(identity.Id,0,plan.Id,"execution-one",CancellationToken.None);
                 Assert.Equal(operation.Id,replay.Id);
                 var comparison=Assert.Single(service.Compare(executionId));
                 comparisonId=comparison.Id;
@@ -67,21 +66,6 @@ public sealed class ServiceTests
         }
         finally { if(!target.HasExited) { target.Kill(true); await target.WaitForExitAsync(); } }
     }
-    [Fact, Case("UT-SEC-004", "FR-070", "M3", "Integration")]
-    public async Task Execution_ObservationGrant_IsDenied()
-    {
-        using var workspace=new TestWorkspace();
-        using var target=await CaptureTests.StartTarget(workspace.Root);
-        try
-        {
-            await using var service=new LabService(workspace.Root);
-            var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
-            var observe=service.IssueGrant(identity.Id,Permission.Observe,60,1);
-            Assert.Equal("permission_denied",(await Assert.ThrowsAsync<LabException>(()=>
-                service.StartExecutionAsync(identity.Id,0,"unused",observe.Id,"denied",CancellationToken.None))).Code);
-        }
-        finally { if(!target.HasExited) { target.Kill(true); await target.WaitForExitAsync(); } }
-    }
     [Fact, Case("UT-ART-009", "FR-021,FR-026", "M3", "Integration")]
     public async Task Capture_StoredAnalysisAndMissingEvidence_AreExplicit()
     {
@@ -91,8 +75,7 @@ public sealed class ServiceTests
         {
             await using var service=new LabService(workspace.Root);
             var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
-            var grant=service.IssueGrant(identity.Id,Permission.Observe,60,1);
-            var operation=service.StartCapture(identity.Id,0,"baseline-context",1,grant.Id,"capture-once");
+            var operation=service.StartCapture(identity.Id,0,"baseline-context",1,"capture-once");
             var done=await Wait(service,operation.Id);
             Assert.True(done.State==OperationState.Completed,done.ErrorCode);
             var analysis=Wire.Deserialize<AnalysisIndex>(Assert.Single(service.Catalog.List("analysis").Rows).Json);

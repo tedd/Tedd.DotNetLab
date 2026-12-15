@@ -53,18 +53,15 @@ public sealed class ActiveFrameRejitTests(ITestOutputHelper output)
             string dll=Path.Combine(TestWorkspace.TaskRoot,"bin","LabWorkload","Release","net10.0","LabWorkload.dll");
             string hash=Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(dll,timeout.Token)));
             var method=Assert.Single(PeInspector.Methods(dll,hash,"NativeFixture.ActiveLoop").Rows);
-            var inspect=new Grant("frame-read",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,DateTimeOffset.UtcNow.AddMinutes(2),4);
             var original=(await client.SendAsync(target,new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,process_id=target.ProcessId,
-                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,grant=inspect,
+                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=0L,
                 selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=method.ModuleHash,signature=method.SignatureHex } },timeout.Token)).Deserialize<NativeSnapshotReply>(Wire.Json)!;
-            byte[] body=original.OriginalBody; string bodyHash=Convert.ToHexStringLower(SHA256.HashData(body));
+            byte[] body=original.OriginalBody;
             string scope=method.ModuleMvid+"/"+method.Token+"/"+method.ModuleHash;
-            var mutation=new Grant("frame-quiescence",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ReplaceIl,DateTimeOffset.UtcNow.AddMinutes(2),12,bodyHash,scope);
             object Command(string action,long epoch)=>new { schema_version=Wire.Version,action,target_id=target.Id,process_id=target.ProcessId,
-                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,grant=mutation,transaction_id="frame-quiescence",body,
+                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,transaction_id="frame-quiescence",body,
                 base_il_hash=original.OriginalBodyHash,selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=method.ModuleHash,signature=method.SignatureHex } };
-            var execute=new Grant("frame-execute",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow.AddMinutes(2),8);
-            var request=new Tedd.DotNetLab.Contracts.RunRequest("frame-execution","frame-run","frame-block","native-active-frame","baseline",1,0,true,false,0,target,execute,DateTimeOffset.UtcNow.AddSeconds(45));
+            var request=new Tedd.DotNetLab.Contracts.RunRequest("frame-execution","frame-run","frame-block","native-active-frame","baseline",1,0,true,false,0,target,DateTimeOffset.UtcNow.AddSeconds(45));
             var running=harness.ExecuteAsync(request,timeout.Token);
             var entered=await Frames.ReadAsync<JsonElement>(process.StandardOutput.BaseStream,timeout.Token);
             Assert.Equal("registered-active-frame",entered.GetProperty("phase").GetString());
@@ -122,9 +119,9 @@ public sealed class ActiveFrameRejitTests(ITestOutputHelper output)
             }
             string build=Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(dll,timeout.Token)));
             var method=Assert.Single(PeInspector.Methods(dll,build,"NativeFixture.ActiveLoop").Rows);
-            var client=new ProfilerClient(); var authority=new Grant("frame-inspect",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.InspectLiveCode,DateTimeOffset.UtcNow.AddMinutes(2),20);
+            var client=new ProfilerClient();
             object Snapshot(long epoch)=>new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,process_id=target.ProcessId,
-                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,grant=authority,
+                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,
                 selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=method.ModuleHash,signature=method.SignatureHex } };
             async Task<NativeSnapshotReply> Capture(long epoch)
             {
@@ -136,10 +133,8 @@ public sealed class ActiveFrameRejitTests(ITestOutputHelper output)
             }
             var original=await Capture(0); Assert.False(original.CodeRewrittenForInspection);
             byte[] body=[0x0e,0x1f,42,0x2a]; string hash=Convert.ToHexStringLower(SHA256.HashData(body));
-            string scope=method.ModuleMvid+"/"+method.Token+"/"+method.ModuleHash;
-            var mutate=new Grant("frame-replace",workspace.Root,target.Id,target.StartTimeUtcTicks,Permission.ReplaceIl,DateTimeOffset.UtcNow.AddMinutes(2),20,hash,scope);
             object Command(string action,long epoch)=>new { schema_version=Wire.Version,action,target_id=target.Id,process_id=target.ProcessId,
-                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,grant=mutate,transaction_id="active-frame",
+                start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,transaction_id="active-frame",
                 body,base_il_hash=original.OriginalBodyHash,selector=new { module_mvid=method.ModuleMvid,method_token=method.Token,module_hash=method.ModuleHash,signature=method.SignatureHex } };
             await client.SendAsync(target,Command("preflight",0),timeout.Token);
             long ticks=Wire.Deserialize<long>(ready.GetProperty("calibration_ticks").GetRawText()),frequency=Wire.Deserialize<long>(ready.GetProperty("frequency").GetRawText());

@@ -131,18 +131,6 @@ public sealed class FoundationTests
     }
 
     [Fact]
-    [Case("UT-SEC-001", "FR-070", "M0", "Unit")]
-    public void Authorization_ExpiredOrWrongScope_IsDenied()
-    {
-        var target = new TargetIdentity("t", 1, 2, "runtime", "10.0.12", "x64");
-        var now = DateTimeOffset.UtcNow;
-        var grant = new Grant("g", "w", "t", 2, Permission.Observe, now.AddMinutes(1), 1);
-        Policies.Authorize(grant, "w", target, Permission.Observe, now);
-        Assert.Throws<LabException>(() => Policies.Authorize(grant, "w", target, Permission.Observe, now.AddMinutes(2)));
-        Assert.Throws<LabException>(() => Policies.Authorize(grant, "w", target with { StartTimeUtcTicks = 3 }, Permission.Observe, now));
-        Assert.Throws<LabException>(() => Policies.Authorize(grant, "w", target, Permission.ExecuteRegisteredScenario, now));
-    }
-    [Fact]
     [Case("UT-CAP-001", "FR-010", "M0", "Unit")]
     public void Profile_Baseline_DoesNotImplyAllocationOrSampling()
     {
@@ -200,16 +188,6 @@ public sealed class FoundationTests
         Assert.Equal("lease_conflict", Assert.Throws<LabException>(() => catalog.AcquireLease("t", b.Id)).Code);
         catalog.ReleaseLease("t", a.Id, false);
         Assert.Equal("target_tainted", Assert.Throws<LabException>(() => catalog.AcquireLease("t", b.Id)).Code);
-    }
-    [Fact]
-    [Case("UT-SEC-003", "FR-070", "M0", "Integration")]
-    public void Grant_Budget_IsEnforcedDurably()
-    {
-        using var workspace = new TestWorkspace();
-        using var catalog = new Catalog(workspace.Root);
-        var grant = new Grant("g", workspace.Root, "t", 1, Permission.Observe, DateTimeOffset.UtcNow.AddHours(1), 1);
-        catalog.UseGrant(grant);
-        Assert.Equal("permission_denied", Assert.Throws<LabException>(() => catalog.UseGrant(grant)).Code);
     }
     [Fact]
     [Case("IT-STORE-002", "FR-072", "M0", "Integration")]

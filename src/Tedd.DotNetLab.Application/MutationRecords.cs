@@ -23,7 +23,7 @@ public record CilCandidateRecord(string Id,string SchemaVersion,TargetIdentity S
             BodyHash,BaseIlHash,OriginalIlHash,Transformation,Components,Probe,Policy,Inliners,BodyPolicy,CompiledArtifactId,CompiledMethodToken });
 }
 public record MutationRoot(string Id,string OperationId,string CandidateId,string CandidateHash,TargetIdentity Target,
-    string ScenarioId,string GrantId,string ExecutionGrantId,string NativeTransactionId,int SetupOperations,
+    string ScenarioId,string NativeTransactionId,int SetupOperations,
     int MaximumDurationSeconds,string? RestoresTransactionId=null,int? ExpectedInvocationsPerOperation=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? CompilationControlPlanId=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? NativeTrialPlanId=null);

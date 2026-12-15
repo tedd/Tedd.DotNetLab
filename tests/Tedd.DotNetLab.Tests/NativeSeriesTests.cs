@@ -60,9 +60,7 @@ public sealed class NativeSeriesTests
     {
         var source=await CompilationControlTests.Prepare(service,process.Id);
         var controlPlan=await service.CreateCompilationControlAsync(source.Candidate.Id,"native-value",blocks:2);
-        var mutate=service.IssueMutationGrant(source.Target.Id,source.Candidate.Id,300,1); var execute=service.IssueGrant(source.Target.Id,Permission.ExecuteRegisteredScenario,300,6);
-        var inspect=service.IssueGrant(source.Target.Id,Permission.InspectLiveCode,300,12);
-        var complete=await ServiceTests.Wait(service,(await service.StartCompilationControlAsync(controlPlan.Id,mutate.Id,execute.Id,inspect.Id,Wire.Id("series-control"))).Id);
+        var complete=await ServiceTests.Wait(service,(await service.StartCompilationControlAsync(controlPlan.Id,Wire.Id("series-control"))).Id);
         Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete));
         var outcome=service.Catalog.Get<MutationOutcome>(complete.ResultId!);
         var candidate=await CompilationAdmissionTests.Candidate(service,source.InspectionId,source.Candidate.OriginalIlHash);
@@ -71,9 +69,7 @@ public sealed class NativeSeriesTests
     }
     private static async Task<NativeTrialResult> Execute(LabService service,(NativeTrialPlan Plan,CilCandidateRecord Original,CilCandidateRecord Candidate) source)
     {
-        var original=service.IssueMutationGrant(source.Plan.Target.Id,source.Original.Id,300,2); var candidate=service.IssueMutationGrant(source.Plan.Target.Id,source.Candidate.Id,300,2);
-        var execute=service.IssueGrant(source.Plan.Target.Id,Permission.ExecuteRegisteredScenario,300,12); var inspect=service.IssueGrant(source.Plan.Target.Id,Permission.InspectLiveCode,300,24);
-        var complete=await ServiceTests.Wait(service,(await service.StartNativeTrialAsync(source.Plan.Id,original.Id,candidate.Id,execute.Id,inspect.Id,Wire.Id("series-trial"))).Id);
+        var complete=await ServiceTests.Wait(service,(await service.StartNativeTrialAsync(source.Plan.Id,Wire.Id("series-trial"))).Id);
         Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete)); return service.Catalog.Get<NativeTrialResult>(complete.ResultId!);
     }
     [Fact,Case("IT-E2E-002,UT-STAT-016,UT-EXP-019","FR-031,FR-032,FR-033,FR-035,FR-052,FR-055","M6","Integration")]

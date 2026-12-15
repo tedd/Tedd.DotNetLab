@@ -205,11 +205,8 @@ public sealed class FeedbackImprovementsTests
             var plan = service.Plan(new("", scenario.Id, scenario.Version, scenario.InputHash, [scenario.Variants[0]],
                 1, 2048, 1, 42, "allocation-diagnostic", false, "", false, 60, new()));
 
-            var execGrant = service.IssueGrant(identity.Id, Permission.ExecuteRegisteredScenario, 120, 2);
-            var obsGrant = service.IssueGrant(identity.Id, Permission.Observe, 120, 1);
-
             var execOp = await ServiceTests.Wait(service,
-                (await service.StartExecutionAsync(identity.Id, identity.Epoch, plan.Id, execGrant.Id, "single-var-alloc", CancellationToken.None, obsGrant.Id)).Id);
+                (await service.StartExecutionAsync(identity.Id, identity.Epoch, plan.Id, "single-var-alloc", CancellationToken.None)).Id);
             Assert.Equal(OperationState.Completed, execOp.State);
 
             var execution = service.Catalog.Get<ExecutionRecord>(execOp.ResultId!);
@@ -408,46 +405,6 @@ public sealed class FeedbackImprovementsTests
         finally { if (!target.HasExited) target.Kill(true); await target.WaitForExitAsync(); }
     }
 
-    [Fact, Case("IT-GRANT-BUDGET-001", "FR-GRANT", "M1", "Integration")]
-    public async Task GrantExhaustion_ReportsUsedRemainingAndRequiredOperations()
-    {
-        using var workspace = new TestWorkspace();
-        await using var service = new LabService(workspace.Root);
-        using var target = await CaptureTests.StartTarget(workspace.Root);
-        try
-        {
-            var handshake = await service.ScenariosAsync(null, target.Id, CancellationToken.None);
-            var scenario = handshake.Scenarios.Single(s => s.Id == "cpu-sum");
-            var plan = service.Plan(new("", scenario.Id, scenario.Version, scenario.InputHash, scenario.Variants,
-                Blocks: 3, OperationsPerRun: 10, WarmupBatches: 0, Seed: 1, Profile: "quiet-validation",
-                IndependentBlocks: false, IndependenceJustification: "descriptive", Confirmatory: false,
-                MaximumDurationSeconds: 30, Analysis: new()));
-
-            // Grant only allows 4 ops, but plan requires 3 * 2 = 6 ops
-            var grant = service.IssueGrant(handshake.Target.Id, Permission.ExecuteRegisteredScenario, 60, 4);
-            service.Catalog.UseGrant(grant);
-            service.Catalog.UseGrant(grant);
-
-            // Pre-flight check in StartExecutionAsync reports 2/4 used, remaining=2, required=6
-            var preflightErr = await Assert.ThrowsAsync<LabException>(() =>
-                service.StartExecutionAsync(handshake.Target.Id, handshake.Target.Epoch, plan.Id, grant.Id, "budget-check", CancellationToken.None));
-            Assert.Equal("permission_denied", preflightErr.Code);
-            Assert.Contains("2/4", preflightErr.Message);
-            Assert.Contains("remaining_operations=2", preflightErr.Message);
-            Assert.Contains("required_operations=6", preflightErr.Message);
-
-            // Exhaust the grant via UseGrant and verify actionable error
-            service.Catalog.UseGrant(grant);
-            service.Catalog.UseGrant(grant);
-            var useErr = Assert.Throws<LabException>(() => service.Catalog.UseGrant(grant));
-            Assert.Equal("permission_denied", useErr.Code);
-            Assert.Contains("4/4", useErr.Message);
-            Assert.Contains("remaining_operations=0", useErr.Message);
-            Assert.Contains("required_operations=1", useErr.Message);
-        }
-        finally { if (!target.HasExited) target.Kill(true); await target.WaitForExitAsync(); }
-    }
-
     [Fact, Case("UT-COMPARE-SUMMARY-001", "FR-STATS", "M1", "Unit")]
     public void Compare_SurfacesBaselineCandidateMeansAndSpeedupRatioEvenWhenExploratory()
     {
@@ -547,11 +504,10 @@ public sealed class FeedbackImprovementsTests
 
         string dllPath = Path.Combine(scratchDir, "bin", "Release", "net10.0", "ScratchBench.dll");
         await using var service = new LabService(workspace.Root);
-        var grant = service.IssueScratchGrant(scratchDir, Permission.ExecuteRegisteredScenario, 120, 10);
 
         // Submit two capture_jit_disasm operations in parallel against the same scratch dir
-        var op1 = service.StartJitDisasm("*Execute*", "scratch-bench", "baseline", grant.Id, "parallel-disasm-1", executablePath: dllPath, operations: 100, warmupBatches: 1, maximumDurationSeconds: 60);
-        var op2 = service.StartJitDisasm("*Execute*", "scratch-bench", "candidate", grant.Id, "parallel-disasm-2", executablePath: dllPath, operations: 100, warmupBatches: 1, maximumDurationSeconds: 60);
+        var op1 = service.StartJitDisasm("*Execute*", "scratch-bench", "baseline", "parallel-disasm-1", executablePath: dllPath, operations: 100, warmupBatches: 1, maximumDurationSeconds: 60);
+        var op2 = service.StartJitDisasm("*Execute*", "scratch-bench", "candidate", "parallel-disasm-2", executablePath: dllPath, operations: 100, warmupBatches: 1, maximumDurationSeconds: 60);
 
         var done1 = await ServiceTests.Wait(service, op1.Id);
         var done2 = await ServiceTests.Wait(service, op2.Id);
@@ -652,11 +608,10 @@ public sealed class FeedbackImprovementsTests
             var handshake = await service.ScenariosAsync(null, target.Id, CancellationToken.None);
             var scenario = handshake.Scenarios.Single(s => s.Id == "cpu-sum");
             var plan = service.CreateIndividualLatencyPlan(scenario.Id, scenario.Version, scenario.InputHash, scenario.Variants[0], operations: 25, warmupBatches: 1, maximumDurationSeconds: 30);
-            var grant = service.IssueGrant(handshake.Target.Id, Permission.ExecuteRegisteredScenario, 60, 5);
             var tools = new LabTools(service);
 
             // Use wait_ms on lab_run to complete in one call
-            var runResp = await tools.Run(new StartIndividualLatencies(handshake.Target.Id, handshake.Target.Epoch.ToString(), plan.Id, grant.Id, "lat-wait-1") { WaitMs = 20000 });
+            var runResp = await tools.Run(new StartIndividualLatencies(handshake.Target.Id, handshake.Target.Epoch.ToString(), plan.Id, "lat-wait-1") { WaitMs = 20000 });
             Assert.Equal("ok", runResp.Status);
             Assert.Equal("completed", runResp.Data!.Value.GetProperty("state").GetString());
             string runId = runResp.Data!.Value.GetProperty("result_id").GetString()!;
@@ -713,33 +668,6 @@ public sealed class FeedbackImprovementsTests
         Assert.Contains("operation_id", badResp.Message);
     }
 
-    [Fact, Case("UT-GRANT-TTL-RENEW-001", "FR-GRANT", "M1", "Unit")]
-    public async Task Grant_Supports24HourTtl_ExplicitRenewal_AndSpecificExpiryError()
-    {
-        using var workspace = new TestWorkspace();
-        await using var service = new LabService(workspace.Root);
-        string scratchDir = Path.Combine(workspace.Root, "scratch-ttl");
-        Directory.CreateDirectory(scratchDir);
-
-        // 8-hour TTL succeeds (previously capped at 3600s)
-        var grant = service.IssueScratchGrant(scratchDir, Permission.ExecuteRegisteredScenario, 28800, 50);
-        Assert.True(grant.ExpiresAt > DateTimeOffset.UtcNow.AddHours(7));
-
-        // Explicit renewal issues a fresh immutable grant with the same scope and extended TTL/budget
-        var renewed = service.RenewGrant(grant.Id, 43200, maximumOperations: 75);
-        Assert.NotEqual(grant.Id, renewed.Id);
-        Assert.Equal(grant.TargetId, renewed.TargetId);
-        Assert.Equal(grant.ContentHash, renewed.ContentHash);
-        Assert.Equal(75, renewed.MaximumOperations);
-        Assert.True(renewed.ExpiresAt > DateTimeOffset.UtcNow.AddHours(11));
-
-        // Specific expiry message in Policies.Authorize
-        var expired = grant with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-5) };
-        var ex = Assert.Throws<LabException>(() => Policies.Authorize(expired, workspace.Root, new("t", 1, 1, "t", "10.0.0", "X64"), Permission.ExecuteRegisteredScenario, DateTimeOffset.UtcNow));
-        Assert.Equal("permission_denied", ex.Code);
-        Assert.Contains("expired at", ex.Message);
-    }
-
     [Fact, Case("UT-FOOTPRINT-FILTER-001", "FR-HARNESS", "M1", "Unit")]
     public void RuntimeFootprint_AssemblyFilter_MatchesPrefixAndExactNames()
     {
@@ -758,7 +686,6 @@ public sealed class FeedbackImprovementsTests
         try
         {
             var handshake = await service.ScenariosAsync(null, target.Id, CancellationToken.None);
-            var grant = service.IssueGrant(handshake.Target.Id, Permission.ExecuteRegisteredScenario, 300, 20);
             var tools = new LabTools(service);
             var fastPolicy = new LiveBenchmarkPolicy(
                 MaximumOperationsPerIteration: 1024, TargetIterationMilliseconds: 1,
@@ -778,7 +705,6 @@ public sealed class FeedbackImprovementsTests
                 handshake.Target.Id,
                 handshake.Target.Epoch.ToString(),
                 [new LiveBenchmarkBatchItem("cpu-sum", "baseline"), new LiveBenchmarkBatchItem("cpu-sum", "candidate")],
-                grant.Id,
                 "live-batch-1",
                 fastPolicy,
                 MaximumDurationSeconds: 60)

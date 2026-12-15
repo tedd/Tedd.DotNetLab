@@ -98,8 +98,7 @@ public sealed class PrimaryObjectiveTests
             var prepared=await new LabTools(service).Experiment(new CreatePlan(scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,
                 OperationsPerRun:100,IndependentBlocks:true,IndependenceJustification:"Declared controlled fixture blocks.",PrimaryMetric:metric,PrimaryPolicy:Policy(metric)));
             Assert.True(prepared.Status=="ok",Wire.Serialize(prepared)); var plan=prepared.Data!.Value.Deserialize<ExperimentPlan>(Wire.Json)!;
-            var grant=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,60,20);
-            var complete=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,identity.Epoch,plan.Id,grant.Id,Wire.Id("primary-run"),CancellationToken.None)).Id);
+            var complete=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,identity.Epoch,plan.Id,Wire.Id("primary-run"),CancellationToken.None)).Id);
             Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete)); var comparison=Assert.Single(await service.CompareAsync(complete.ResultId!));
             Assert.Equal(metric,comparison.PrimaryEffect!.Metric); Assert.False(comparison.PromotionEligible);
             if(scenario.IsAsync)

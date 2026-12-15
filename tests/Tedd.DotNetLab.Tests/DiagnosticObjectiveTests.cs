@@ -189,8 +189,7 @@ public sealed class DiagnosticObjectiveTests
             var scenario=(await service.ScenariosAsync(identity.Id,CancellationToken.None)).Scenarios.Single(s=>s.Id=="gc-window"); var gc=ObjectiveTests.Gc();
             var plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,10,256,1,42,"baseline-context",true,
                 "Declared controlled fixture blocks.",false,60,new(FamilySize:2),GuardrailMetrics:[gc.Metric],GuardrailPolicies:[gc]));
-            var execute=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,120,20); var observe=service.IssueGrant(identity.Id,Permission.Observe,120,1);
-            var complete=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,identity.Epoch,plan.Id,execute.Id,"joined-gc",CancellationToken.None,observe.Id)).Id);
+            var complete=await ServiceTests.Wait(service,(await service.StartExecutionAsync(identity.Id,identity.Epoch,plan.Id,"joined-gc",CancellationToken.None)).Id);
             Assert.True(complete.State==OperationState.Completed,Wire.Serialize(complete)); var execution=service.Catalog.Get<ExecutionRecord>(complete.ResultId!);
             Assert.NotNull(execution.AnalysisId); var index=Assert.Single(await service.CompareObjectivesAsync(execution.Id));
             var manifest=Wire.Deserialize<DiagnosticObjectiveManifest>(await File.ReadAllTextAsync(await service.Artifacts.VerifiedPathAsync(service.Catalog.Get<Artifact>(index.DiagnosticEvidence!.ArtifactId))));

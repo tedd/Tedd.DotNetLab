@@ -70,9 +70,8 @@ public sealed partial class Catalog
         var rows=owners.Select(owner=>ReferenceSnapshotCore(db,snapshot,artifactId,owner)).ToArray();
         return new(rows,truncated,truncated?prefix+owners[^1]:null);
     }
-    public ReferenceReleaseResult ReleaseArtifactReferences(string planId,string planHash,IReadOnlyList<ArtifactReferenceSnapshot> references,Grant grant,string operationId)=>Write((db,tx)=>
+    public ReferenceReleaseResult ReleaseArtifactReferences(string planId,string planHash,IReadOnlyList<ArtifactReferenceSnapshot> references,string operationId)=>Write((db,tx)=>
     {
-        Policies.Authorize(grant,Root,new(planId,0,0,planId,"workspace","local"),Permission.DeleteEvidence,DateTimeOffset.UtcNow,planHash);
         if(references.Count is <1 or >100||references.Select(r=>(r.ArtifactId,r.OwnerId)).Distinct().Count()!=references.Count)
             throw new LabException("invalid_plan","Reference release requires a bounded distinct selection.");
         using var frozen=Command(db,tx,"SELECT Json FROM Record WHERE Id=$id AND Kind='reference_release_plan' AND Revision=1",("$id",planId));
@@ -92,12 +91,6 @@ public sealed partial class Catalog
             if(current!=expected) throw new LabException("stale_retention_reference","Reference or owner revision changed after planning.");
             if(current.ReferenceRevision==long.MaxValue) throw new LabException("resource_limit","Retention reference revision is exhausted.");
         }
-        using var use=Command(db,tx,"""
-            INSERT INTO GrantUse VALUES($id,1) ON CONFLICT(GrantId) DO UPDATE SET Count=Count+1
-            WHERE Count<$maximum RETURNING Count
-            """,("$id",grant.Id),("$maximum",grant.MaximumOperations));
-        if(use.ExecuteScalar() is null) throw new LabException("permission_denied","Grant operation budget exhausted.");
-        Audit(db,tx,"grant_used",grant.Id,grant.Permission.ToString());
         foreach(var reference in references)
         {
             using var release=Command(db,tx,"""
@@ -132,9 +125,8 @@ public sealed partial class Catalog
         using var state=Command(db,tx,"SELECT State FROM ArtifactDeletion WHERE ArtifactId=$id",("$id",id));
         return new(id,pinned,count,state.ExecuteScalar() as string);
     }
-    public void BeginArtifactDeletion(string planId,string planHash,IReadOnlyList<string> artifactIds,Grant grant)=>Write((db,tx)=>
+    public void BeginArtifactDeletion(string planId,string planHash,IReadOnlyList<string> artifactIds)=>Write((db,tx)=>
     {
-        Policies.Authorize(grant,Root,new(planId,0,0,planId,"workspace","local"),Permission.DeleteEvidence,DateTimeOffset.UtcNow,planHash);
         if(artifactIds.Count is <1 or >1000||artifactIds.Distinct().Count()!=artifactIds.Count)
             throw new LabException("invalid_plan","Deletion requires a distinct bounded selection.");
         using var frozen=Command(db,tx,"SELECT Json FROM Record WHERE Id=$id AND Kind='deletion_plan' AND Revision=1",("$id",planId));
@@ -143,12 +135,6 @@ public sealed partial class Catalog
         if(document.RootElement.GetProperty("content_hash").GetString()!=planHash||
             !document.RootElement.GetProperty("artifacts").EnumerateArray().Select(a=>a.GetProperty("id").GetString()).SequenceEqual(artifactIds))
             throw new LabException("permission_denied","Deletion selection differs from its issued plan.");
-        using var use=Command(db,tx,"""
-            INSERT INTO GrantUse VALUES($id,1) ON CONFLICT(GrantId) DO UPDATE SET Count=Count+1
-            WHERE Count<$maximum RETURNING Count
-            """,("$id",grant.Id),("$maximum",grant.MaximumOperations));
-        if(use.ExecuteScalar() is null) throw new LabException("permission_denied","Grant operation budget exhausted.");
-        Audit(db,tx,"grant_used",grant.Id,grant.Permission.ToString());
         foreach(string id in artifactIds)
         {
             EnsureArtifactRetained(db,tx,id);

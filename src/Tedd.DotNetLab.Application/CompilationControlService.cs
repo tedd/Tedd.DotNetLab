@@ -60,17 +60,16 @@ public sealed partial class LabService
             scenario.Version,scenario.InputHash,harnessVariant,blocks,operationsPerRun,warmupBatches,maximumDurationSeconds,DateTimeOffset.UtcNow);
         Catalog.Put(plan.Id,"compilation_control_plan",plan); return plan;
     }
-    public async Task<Operation> StartCompilationControlAsync(string planId,string mutationGrantId,string executionGrantId,string inspectionGrantId,string key,
+    public async Task<Operation> StartCompilationControlAsync(string planId,string key,
         CancellationToken cancellation=default)
     {
         var plan=Record<CompilationControlPlan>(planId,"compilation_control_plan"); var candidateRecord=Catalog.Get(plan.Candidate.Id);
         if(candidateRecord.Revision!=plan.Candidate.Revision||candidateRecord.Hash!=plan.Candidate.Hash)
             throw new LabException("stale_candidate","Control candidate differs from its frozen reference.");
         var candidate=CilCandidate(plan.Candidate.Id); var body=await CandidateBodyAsync(candidate);
-        string hash=Wire.Hash(new { planId,plan_hash=Wire.Hash(plan),mutationGrantId,executionGrantId,inspectionGrantId });
+        string hash=Wire.Hash(new { planId,plan_hash=Wire.Hash(plan) });
         if(Catalog.FindAccepted("local",key,hash) is { } replay) return replay;
-        var context=await MutationContextAsync(plan.Target.Id,plan.Target.Epoch,candidate,mutationGrantId,executionGrantId,plan.ScenarioId,cancellation);
-        var inspect=Authorize(inspectionGrantId,context.Target,Permission.InspectLiveCode);
+        var context=await MutationContextAsync(plan.Target.Id,plan.Target.Epoch,candidate,plan.ScenarioId,cancellation);
         var handshake=await harness.HandshakeAsync(context.Target,cancellation);
         var scenario=handshake.Scenarios.Single(s=>s.Id==plan.ScenarioId);
         var status=await profiler.SendAsync(context.Target,new ProfilerRequest(Wire.Version,"mutation_status",context.Target.Id,context.Target.ProcessId,context.Target.StartTimeUtcTicks,0),cancellation);
@@ -79,16 +78,16 @@ public sealed partial class LabService
             throw new LabException("invalid_plan","Control must start in its frozen original-normal session before any mutation.");
         return Start("mutation",context.Target,key,hash,async(operation,token)=>
         {
-            var root=new MutationRoot(Wire.Id("mutation"),operation.Id,candidate.Id,candidate.ContentHash,context.Target,plan.ScenarioId,mutationGrantId,executionGrantId,
+            var root=new MutationRoot(Wire.Id("mutation"),operation.Id,candidate.Id,candidate.ContentHash,context.Target,plan.ScenarioId,
                 Wire.Id("native-control"),plan.OperationsPerRun,plan.MaximumDurationSeconds,ExpectedInvocationsPerOperation:context.ExpectedInvocations,CompilationControlPlanId:plan.Id);
             Catalog.Put(root.Id,"mutation",root); var measurements=new List<CompilationControlMeasurement>();
             async Task<string> Code(long epoch,CancellationToken ct)
             {
                 var target=plan.Target with { Epoch=epoch };
                 var snapshot=await AcquireNativeSnapshotAsync(target,new { schema_version=Wire.Version,action="snapshot",target_id=target.Id,process_id=target.ProcessId,
-                    start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,grant=inspect,
+                    start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,
                     selector=new { module_mvid=candidate.Method.ModuleMvid,method_token=candidate.Method.Token,module_hash=candidate.Method.ModuleHash,
-                        signature=candidate.Method.SignatureHex,module_load_id=candidate.ModuleLoadIdentity } },inspect,root.Id,ct);
+                        signature=candidate.Method.SignatureHex,module_load_id=candidate.ModuleLoadIdentity } },root.Id,ct);
                 if(snapshot.Snapshots.Count==0||snapshot.CodeRewrittenForInspection||snapshot.Perturbation.RuntimeSuspended||!snapshot.Perturbation.WorkerRegisteredWithRuntime||
                     snapshot.OriginalBodyHash!=candidate.OriginalIlHash||snapshot.Snapshots.Any(s=>s.TargetId!=target.Id||s.RuntimeVersion!=target.RuntimeVersion||
                     s.Epoch!=epoch.ToString(System.Globalization.CultureInfo.InvariantCulture)||s.CurrentIlHash!=candidate.OriginalIlHash||s.Signature!=candidate.Method.SignatureHex||
@@ -109,10 +108,9 @@ public sealed partial class LabService
                 for(int block=0;block<plan.Blocks;block++)
                 {
                     ct.ThrowIfCancellationRequested(); var target=plan.Target with { Epoch=epoch };
-                    Policies.Authorize(context.Execute,Catalog.Root,target,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow); Catalog.UseGrant(context.Execute);
                     string runId=Wire.Id("control-run"),blockId=plan.Id+"-block-"+block;
                     var measurement=await ExecuteMeasuredAsync(new Tedd.DotNetLab.Contracts.RunRequest(root.Id,runId,blockId,plan.ScenarioId,
-                        plan.HarnessVariant,plan.OperationsPerRun,plan.WarmupBatches,true,false,epoch,target,context.Execute,
+                        plan.HarnessVariant,plan.OperationsPerRun,plan.WarmupBatches,true,false,epoch,target,
                         DateTimeOffset.UtcNow.AddSeconds(plan.MaximumDurationSeconds)),ct);
                     Policies.Validate(measurement);
                     if(measurement.ExecutionId!=root.Id||measurement.RunId!=runId||measurement.BlockId!=blockId||measurement.Variant!=plan.HarnessVariant||
@@ -145,7 +143,7 @@ public sealed partial class LabService
                 var result=new CompilationControlResult(id,plan.Id,Wire.Hash(plan),root.Id,candidate.ContentHash,epoch,measurements.Count,1,ratio,artifact.Id,true,true);
                 Catalog.Put(result.Id,"compilation_control_result",result); return result.Id;
             }
-            return await ExecuteMutationAsync(root,candidate,body,context.Grant,context.Execute,NativeGrant(context.Grant,candidate,root.NativeTransactionId),operation,token,false,
+            return await ExecuteMutationAsync(root,candidate,body,operation,token,false,
                 new((epoch,ct)=>Phase("original_normal_compile",epoch,ct),(epoch,ct)=>Phase("original_body_rejit",epoch,ct),Complete));
         });
     }

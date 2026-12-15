@@ -55,32 +55,15 @@ public sealed partial class LabService
     }
 
     private TargetIdentity ConfirmationTarget(ConfirmationPlan plan)=>new(plan.Id,0,0,plan.Id,Record<NormalBuild>(plan.BaselineBuildId,"normal_build").RuntimeVersion,"X64");
-    // Local CLI only: authorizes startup of the exact retained application bundles, including their startup effects.
-    public Grant IssueConfirmationGrant(string planId,int seconds,int maximumOperations)
-    {
-        var plan=Record<ConfirmationPlan>(planId,"confirmation_plan");
-        if(seconds is <1 or >3600||maximumOperations<plan.Experiment.Blocks*2||maximumOperations>100000)
-            throw new LabException("invalid_request","Launch grant must cover the frozen process budget and a bounded lifetime.");
-        var grant=new Grant(Wire.Id("grant"),Catalog.Root,plan.Id,0,Permission.LaunchRegisteredBuild,
-            DateTimeOffset.UtcNow.AddSeconds(seconds),maximumOperations,plan.ContentHash);
-        Catalog.Put(grant.Id,"grant",grant); return grant;
-    }
-    private Grant AuthorizeConfirmation(ConfirmationPlan plan,string grantId)
-    {
-        var grant=Record<Grant>(grantId,"grant");
-        Policies.Authorize(grant,Catalog.Root,ConfirmationTarget(plan),Permission.LaunchRegisteredBuild,DateTimeOffset.UtcNow,plan.ContentHash);
-        return grant;
-    }
-    public Operation StartConfirmation(string planId,string grantId,string idempotencyKey)
+    public Operation StartConfirmation(string planId,string idempotencyKey)
     {
         if(!RuntimeSupport.ControllerSupported)
             throw new LabException("capability_unsupported","Owned normal-build confirmation requires a compatible Windows/Linux x64 controller runtime (.NET 10.0.12 or later).");
         var plan=Record<ConfirmationPlan>(planId,"confirmation_plan");
         if(plan.Experiment.MaximumDurationSeconds>Limits.MaximumDurationSeconds)
             throw new LabException("resource_limit","Confirmation exceeds this workspace's duration policy.");
-        var grant=AuthorizeConfirmation(plan,grantId);
         if(string.IsNullOrWhiteSpace(idempotencyKey)||idempotencyKey.Length>128) throw new LabException("invalid_request","Invalid idempotency key.");
-        string hash=Wire.Hash(new { plan_id=plan.Id,plan_hash=plan.ContentHash,grantId,idempotencyKey });
+        string hash=Wire.Hash(new { plan_id=plan.Id,plan_hash=plan.ContentHash,idempotencyKey });
         // One durable acceptance per frozen plan prevents extra sampling or choosing among repeated holdouts.
         return Start("confirmation",ConfirmationTarget(plan),"confirmation-"+plan.Id,hash,async(operation,cancellation)=>
         {
@@ -100,10 +83,8 @@ public sealed partial class LabService
                     for(int arm=0;arm<order.Length;arm++)
                     {
                         deadline.Token.ThrowIfCancellationRequested();
-                        Policies.Authorize(grant,Catalog.Root,ConfirmationTarget(plan),Permission.LaunchRegisteredBuild,DateTimeOffset.UtcNow,plan.ContentHash);
-                        Catalog.UseGrant(grant);
                         string buildId=order[arm]==plan.BaselineVariant?plan.BaselineBuildId:plan.CandidateBuildId;
-                        var session=await RunNormalSessionAsync(plan,Record<NormalBuild>(buildId,"normal_build"),id,block,arm,order[arm],grant,deadline.Token);
+                        var session=await RunNormalSessionAsync(plan,Record<NormalBuild>(buildId,"normal_build"),id,block,arm,order[arm],deadline.Token);
                         sessions.Add(session.Id);
                     }
                 }
@@ -147,7 +128,7 @@ public sealed partial class LabService
             if((total+=count)>1048576) throw new LabException("resource_limit","Owned process output exceeds 1 MiB.");
     }
     private async Task<NormalBuildSession> RunNormalSessionAsync(ConfirmationPlan plan,NormalBuild build,string executionId,
-        int block,int arm,string variant,Grant parent,CancellationToken cancellation)
+        int block,int arm,string variant,CancellationToken cancellation)
     {
         using var measurementPermit=await activityScheduler.EnterMeasurementAsync(cancellation);
         string? ipc=null;
@@ -212,12 +193,9 @@ public sealed partial class LabService
                 if(Wire.Hash(fingerprint)!=Wire.Hash(baseline.Fingerprint))
                     throw new LabException("baseline_mismatch","Normal build or runtime differs from the frozen baseline selection.");
             }
-            var grant=new Grant(parent.Id+"-"+sessionId,Catalog.Root,ready.Id,ready.StartTimeUtcTicks,
-                Permission.ExecuteRegisteredScenario,parent.ExpiresAt,1);
             var request=new Tedd.DotNetLab.Contracts.RunRequest(executionId,sessionId,executionId+"-block-"+block,
                 scenario.Id,variant,plan.Experiment.OperationsPerRun,plan.Experiment.WarmupBatches,true,!scenario.IsAsync,
-                0,ready,grant,DateTimeOffset.UtcNow.AddSeconds(plan.Experiment.MaximumDurationSeconds)<parent.ExpiresAt?
-                    DateTimeOffset.UtcNow.AddSeconds(plan.Experiment.MaximumDurationSeconds):parent.ExpiresAt);
+                0,ready,DateTimeOffset.UtcNow.AddSeconds(plan.Experiment.MaximumDurationSeconds));
             measurement=await ExecuteMeasuredAsync(request,cancellation,measurementPermit);
             Policies.Validate(measurement);
             if(!measurement.Correct||!measurement.Quiescent||measurement.CompletedOperations!=request.OperationCount||

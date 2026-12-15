@@ -59,8 +59,8 @@ public sealed class ApplicationThreadTests
                 var handshake=await service.ScenariosAsync(identity.Id,CancellationToken.None);
                 var scenario=handshake.Scenarios.Single(s=>s.Id=="application-thread"); Assert.Equal(ThreadAffinity.ApplicationThread,scenario.Affinity);
                 var plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,2,1000,1,99,"quiet-validation",false,"",false,30,new()));
-                var execute=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,90,4); var tools=new LabTools(service);
-                var reply=await tools.Run(new StartExecution(identity.Id,"0",plan.Id,execute.Id,"application-thread")); Assert.True(reply.Status=="ok",Wire.Serialize(reply));
+                var tools=new LabTools(service);
+                var reply=await tools.Run(new StartExecution(identity.Id,"0",plan.Id,"application-thread")); Assert.True(reply.Status=="ok",Wire.Serialize(reply));
                 var completed=await ServiceTests.Wait(service,reply.Data!.Value.Deserialize<Operation>(Wire.Json)!.Id);
                 Assert.True(completed.State==OperationState.Completed,Wire.Serialize(completed)); executionId=completed.ResultId!;
                 var execution=service.Catalog.Get<ExecutionRecord>(executionId); Assert.Equal(4,execution.RunIds.Count);

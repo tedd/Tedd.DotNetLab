@@ -13,7 +13,7 @@ public sealed class DiagnosticExecutionTests(ITestOutputHelper output)
 {
     [Theory,InlineData("baseline-context"),InlineData("cpu-diagnostic"),InlineData("allocation-diagnostic"),InlineData("runtime-metrics-context"),
         Case("IT-MANAGED-DIAGNOSTIC-EXECUTION","FR-010,FR-011,FR-012,FR-013,FR-024,FR-031,FR-037,FR-070,FR-073","M7","Integration")]
-    public async Task PublicDiagnosticExecutionRequiresObservationAndRetainsCaptureBoundMeasurements(string profile)
+    public async Task PublicDiagnosticExecutionRetainsCaptureBoundMeasurements(string profile)
     {
         using var workspace=new TestWorkspace(); using var target=await CaptureTests.StartTarget(workspace.Root);
         string executionId,summaryHash,rawArtifactId,analysisId,runId;
@@ -27,12 +27,7 @@ public sealed class DiagnosticExecutionTests(ITestOutputHelper output)
                 identity=handshake.Target;
                 var scenario=handshake.Scenarios.Single(s=>s.Id=="gc-window");
                 var plan=service.Plan(new("",scenario.Id,scenario.Version,scenario.InputHash,scenario.Variants,2,2048,1,93,profile,false,"",false,60,new()));
-                var execute=service.IssueGrant(identity.Id,Permission.ExecuteRegisteredScenario,120,4);
-                var tools=new LabTools(service); var request=new StartExecution(identity.Id,"0",plan.Id,execute.Id,"diagnostic-execution");
-                var denied=await tools.Run(request); Assert.Equal("permission_denied",denied.Code);
-                denied=await tools.Run(request with { ObservationGrantId=execute.Id }); Assert.Equal("permission_denied",denied.Code);
-                Assert.Empty(service.Catalog.List("operation").Rows); Assert.Empty(service.Catalog.List("capture").Rows);
-                var observe=service.IssueGrant(identity.Id,Permission.Observe,120,1); request=request with { ObservationGrantId=observe.Id };
+                var tools=new LabTools(service); var request=new StartExecution(identity.Id,"0",plan.Id,"diagnostic-execution");
                 var accepted=await tools.Run(request); Assert.True(accepted.Status=="ok",Wire.Serialize(accepted));
                 var operation=accepted.Data!.Value.Deserialize<Operation>(Wire.Json)!;
                 var completed=await ServiceTests.Wait(service,operation.Id); Assert.True(completed.State==OperationState.Completed,Wire.Serialize(completed));

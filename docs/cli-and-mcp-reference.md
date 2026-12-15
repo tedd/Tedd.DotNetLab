@@ -1,6 +1,6 @@
 # CLI and MCP Reference
 
-This document covers the `Tedd.DotNetLab.Host` (`dotnetlab`) command-line interface, the scoped authorization grant model, and the MCP tool catalog exposed to AI coding agents.
+This document covers the `Tedd.DotNetLab.Host` (`dotnetlab`) command-line interface and the MCP tool catalog exposed to AI coding agents.
 
 > [!NOTE]
 > If you installed `Tedd.DotNetLab` via `tools/install.ps1` or `tools/install.sh`, `dotnetlab` is available directly on your `PATH`. When running from a build directory or release ZIP without the shim, replace `dotnetlab` below with `dotnet /path/to/Tedd.DotNetLab.Host.dll`.
@@ -42,55 +42,16 @@ Copies the bundled `dotnetlab` agent skill and registers the `dotnetlab` MCP ser
 | `dotnetlab profiles` | Lists built-in diagnostic/capture profiles (`quiet-validation`, `baseline-context`, `cpu-diagnostic`, `allocation-diagnostic`, `runtime-metrics-context`, `targeted-probes`). |
 | `dotnetlab schema <name>` | Prints a versioned JSON Schema (`measurement`, `plan`, `comparison`, `capabilities`, `error`, etc.) without opening a workspace. |
 | `dotnetlab call <workspace> <tool> [--request <json>\|--request-file <path>] [--wait]` | Invokes any MCP tool (`lab.discover`/`lab_discover`, `lab.inspect`, `lab.experiment`, `lab.run`, `lab.query`, `lab.compare`, `lab.patch`) from CLI via `--request`, `--request-file`, or `stdin`, optionally polling accepted operations to terminal completion with `--wait`. |
-| `dotnetlab capture <workspace> <pid> <profile> <seconds>` | Convenience command: issues a one-shot `observe` grant and captures an EventPipe trace from `<pid>`. |
+| `dotnetlab capture <workspace> <pid> <profile> <seconds>` | Convenience command: captures an EventPipe trace from `<pid>`. |
 | `dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self\|inclusive\|both] [--top <n>] [--exclude-idle] [--exclude-framework] [--exclude <pattern>]` | One-shot CPU/allocation hotspot analysis: captures (if given a PID), runs stack analysis, and prints top `self`/`inclusive` hotspots (optionally excluding idle/wait frames, `.NET` framework frames, or custom substrings). |
 | `dotnetlab allocations <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--top <n>] [--no-stacks]` | One-shot allocation type & call-stack analysis (`allocation-diagnostic`): captures (if given a PID), aggregates top allocated types, and runs symbolized allocation stack analysis. |
 | `dotnetlab inlining <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--all] [--top <n>]` | One-shot JIT inlining `FailReason` and lock-contention analysis (`jit-and-contention-diagnostic`). |
-| `dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--method <substr>] [--tier <tier>]` | One-shot Tier 1 x64 JIT disassembly (`capture_jit_disasm`): issues a 1-op scoped grant, warms Tiered PGO, and prints codegen counters (`bounds_check_count`, `simd_instruction_count`, `stack_alloc_bytes`) plus assembly. |
+| `dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--method <substr>] [--tier <tier>]` | One-shot Tier 1 x64 JIT disassembly (`capture_jit_disasm`): warms Tiered PGO and prints codegen counters (`bounds_check_count`, `simd_instruction_count`, `stack_alloc_bytes`) plus assembly. |
 | `dotnetlab import <workspace> <path> <media-type>` | Imports a local file (such as a `.dll`, `.json`, `.diff`, or `.nettrace`) into the content-addressed workspace store and prints its `Artifact` record. |
 | `dotnetlab backup <workspace>` | Creates a verified consistent SQLite backup of the workspace catalog. |
 | `dotnetlab checkpoint <workspace> [--truncate]` | Checkpoints the SQLite WAL journal (optionally truncating the WAL file). |
 
 `dotnetlab call` starts or reuses the workspace's shared controller over its current-user-only named pipe. Accepted background operations continue after the CLI exits; poll `status` or request `cancel` with the returned operation ID. The controller exits after five seconds with no clients or active operations, once uncertain target measurements are reconciled.
-
----
-
-## Scoped Security Grants and Optional Manual Approval
-
-DotNetLab requires scoped grants for attachment, execution, IL replacement, build launches, and evidence administration. The skill issues grants through the local CLI within the user's authorized task, using verified target or plan identities and bounded expiry and operation counts. To require manual approval, instruct the agent to present each grant command and wait for approval before issuing it, or run the command yourself. The CLI authenticates the local account, not whether a human typed the command; manual approval is a workflow policy. MCP exposes no grant-issuance action.
-
-### Issuing Grants While Connected
-
-CLI commands against a workspace with a running shared controller forward over its current-user-only named pipe. Issue `grant*` commands while MCP clients remain connected; the controller serializes catalog writes. The agent revalidates `(PID, start_time_utc_ticks, epoch)` before using the grant. A dedicated `serve` process does not expose this forwarding endpoint and must release its workspace before another CLI process opens it.
-
-### Grant Commands
-
-```bash
-# 1. Live process observation (EventPipe CPU, allocation, GC, counters)
-dotnetlab grant <workspace> <pid> observe <seconds> <max-operations>
-
-# 2. Execute registered cooperative benchmark scenarios in a running harness
-dotnetlab grant <workspace> <pid> execute_registered_scenario <seconds> <max-operations>
-
-# 3. Copy and disassemble JIT-compiled native machine code from a profiled target
-dotnetlab grant <workspace> <pid> inspect_live_code <seconds> <max-operations>
-
-# 4. Authorize a frozen fresh-process normal-build confirmation plan
-dotnetlab grant-confirmation <workspace> <confirmation-plan-id> <seconds> <max-operations>
-
-# 5. Authorize one live Windows CoreCLR profiler attachment for a prepared plan
-dotnetlab grant-profiler-attach <workspace> <attach-plan-id> <seconds> 1
-
-# 6. Authorize bounded live CIL ReJIT mutation & restoration for a registered candidate
-dotnetlab grant-cil <workspace> <cil-candidate-id> <seconds> <max-operations>
-
-# 7. Authorize evidence bundle export (add --include-raw-traces to permit raw .nettrace export)
-dotnetlab grant-export <workspace> <export-plan-id> <seconds> <max-operations> [--include-raw-traces]
-
-# 8. Authorize unpinned artifact deletion or explicit pin release
-dotnetlab grant-deletion <workspace> <deletion-plan-id> <seconds> <max-operations>
-dotnetlab grant-release <workspace> <release-plan-id> <seconds> <max-operations>
-```
 
 ---
 
@@ -117,7 +78,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 | `record` / `artifact` | Reads an immutable/versioned catalog record or artifact metadata descriptor. |
 | `methods` | Lists managed methods, tokens, MVIDs, and signatures in an imported `.dll` PE image. |
 | `il` | Disassembles stored CIL instructions and exception clauses for a method token in an imported `.dll`. |
-| `native` | Captures a verified snapshot of JIT-compiled x64 machine code tiers from a live profiled target (requires `inspect_live_code` grant). |
+| `native` | Captures a verified snapshot of JIT-compiled x64 machine code tiers from a live profiled target. |
 | `offline_native` | Decodes x64 disassembly (`Iced`) from a previously captured native code snapshot artifact. |
 | `native_diff` | Computes structured x64 instruction diffs between original and candidate native snapshots. |
 
@@ -150,7 +111,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 | `individual_latencies` | Executes a frozen `IndividualLatencyPlan` and retains the per-operation latency vector. |
 | `compare_quantiles` | Runs deterministic cluster bootstrap inference over registered quantile blocks/observations. |
 | `start_confirmation` | Launches fresh, diagnostics-disabled OS processes per randomized block arm to confirm a candidate in normal builds. |
-| `attach_profiler` / `reconcile_profiler_attachment` | Executes or reconciles a granted live Windows profiler attachment. |
+| `attach_profiler` / `reconcile_profiler_attachment` | Executes or reconciles a prepared live Windows profiler attachment. |
 | `compare_native_series` / `register_native_series_results` | Evaluates multi-session native ReJIT trial series. |
 | `status` / `cancel` | Polls read-only operation state or requests cooperative/process cancellation. |
 
@@ -169,7 +130,7 @@ Evidence administration is available through `dotnetlab call <workspace> <tool>`
 | `lab.run` | `start_export`, `import_bundle`, `analyze_imported_capture`, `start_deletion`, `release_references`, `recover_artifacts`, `backup_catalog`, `checkpoint_catalog` |
 | `lab.query` | `artifact_retention`, `artifact_references`, `artifact_recovery`, `verify_catalog_backup`, `verify_export`, `verify_bundle_import`, `imported_members` |
 
-Existing grant requirements apply to administrative operations. For example:
+For example:
 
 ```powershell
 '{"action":"backup_catalog","idempotency_key":"backup-1"}' | dotnetlab call <workspace> lab.run
@@ -188,7 +149,7 @@ Evaluates a completed `execution_id`:
 | --- | --- |
 | `prepare_probe` / `flush_probes` | Instruments qualified startup targets with low-overhead synchronous invocation/elapsed probes and flushes aggregated counters. |
 | `preflight` | Verifies CIL replacement safety, caller inlining closure (up to 31 callers), and memory budgets without mutating execution. |
-| `apply` | Applies a granted CIL ReJIT transaction, runs untimed correctness validation, advances target epoch, and records compilation state. |
+| `apply` | Applies a preflighted CIL ReJIT transaction, runs untimed correctness validation, advances target epoch, and records compilation state. |
 | `restore_original` / `recover_interrupted` | Reverts a mutated method and its inliners back to original IL and verifies post-restore correctness. |
 | `prepare_original_control` / `run_compilation_control` / `run_native_trial` | Runs ReJIT-of-original-IL compilation controls so ReJIT tiering mechanics are separated from candidate code changes. |
 

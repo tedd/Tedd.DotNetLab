@@ -63,18 +63,6 @@ public sealed partial class LabService
         Catalog.Pin(artifact.Id,"candidate_body"); Catalog.Pin(manifestId,"candidate_original");
         return candidate;
     }
-    // Local CLI only. The parent grant binds the complete candidate manifest, not merely its opcode bytes.
-    public Grant IssueMutationGrant(string targetId,string candidateId,int seconds,int maximumOperations)
-    {
-        var candidate=CilCandidate(candidateId); var target=Target(targetId).Identity;
-        if(target.Id!=candidate.SourceTarget.Id||target.StartTimeUtcTicks!=candidate.SourceTarget.StartTimeUtcTicks)
-            throw new LabException("target_identity_changed","Candidate belongs to another target session.");
-        if(seconds is <1 or >3600||maximumOperations is <1 or >100000) throw new LabException("invalid_request","Invalid mutation grant budget.");
-        targets.Verify(target,target.Epoch);
-        var grant=new Grant(Wire.Id("grant"),Catalog.Root,targetId,target.StartTimeUtcTicks,candidate.Probe is null?Permission.ReplaceIl:Permission.InstallProbes,
-            DateTimeOffset.UtcNow.AddSeconds(seconds),maximumOperations,candidate.ContentHash,candidate.Scope);
-        Catalog.Put(grant.Id,"grant",grant); return grant;
-    }
     private CilCandidateRecord CilCandidate(string id)
     {
         if(Catalog.Get(id).Kind!="cil_candidate") throw new LabException("invalid_request","Expected a registered CIL candidate.");
@@ -105,16 +93,6 @@ public sealed partial class LabService
             throw new LabException("artifact_corrupt","Candidate body differs from its immutable manifest.");
         return input.Body;
     }
-    private Grant MutationGrant(string grantId,TargetIdentity target,CilCandidateRecord candidate)
-    {
-        if(Catalog.Get(grantId).Kind!="grant") throw new LabException("permission_denied","Expected an issued mutation grant.");
-        var grant=Catalog.Get<Grant>(grantId);
-        Policies.Authorize(grant,Catalog.Root,target,candidate.Probe is null?Permission.ReplaceIl:Permission.InstallProbes,DateTimeOffset.UtcNow,candidate.ContentHash,candidate.Scope);
-        targets.Verify(target,target.Epoch); return grant;
-    }
-    private static Grant NativeGrant(Grant parent,CilCandidateRecord candidate,string transaction)=>parent with {
-        Id="native-"+Wire.Hash(new { parent.Id,transaction,candidate.ContentHash })[..32],
-        ContentHash=candidate.Inliners is {Count:>0}?Wire.Hash(new { body_hash=candidate.BodyHash,inliners=candidate.Inliners }):candidate.BodyHash,MaximumOperations=16 };
     private static void VerifyCallerEvidence(JsonElement state,CilCandidateRecord candidate,string phase)
     {
         var expected=candidate.Inliners??[];
@@ -130,9 +108,9 @@ public sealed partial class LabService
         }
     }
     private object MutationCommand(string action,TargetIdentity target,long epoch,CilCandidateRecord candidate,byte[] body,
-        Grant nativeGrant,string transaction)=>new { schema_version=Wire.Version,action,target_id=target.Id,
+        string transaction)=>new { schema_version=Wire.Version,action,target_id=target.Id,
             process_id=target.ProcessId,start_time_utc_ticks=target.StartTimeUtcTicks,expected_target_epoch=epoch,
-            grant=nativeGrant,transaction_id=transaction,body,base_il_hash=candidate.BaseIlHash,
+            transaction_id=transaction,body,base_il_hash=candidate.BaseIlHash,
             probe=candidate.Probe is not null,probe_id=0,helper_hash=candidate.Probe?.HelperHash??"",
             enter_token=candidate.Probe?.EnterToken??0,exit_token=candidate.Probe?.ExitToken??0,
             exceptional_exit_token=candidate.Probe?.Fault?.ExceptionalExitToken??0,
@@ -154,8 +132,8 @@ public sealed partial class LabService
                 throw new LabException("inliner_coverage_unknown","Attach mutation requires retained verified no-inline coverage.");
         }
     }
-    private async Task<(TargetIdentity Target,Grant Grant,Grant Execute,int? ExpectedInvocations)> MutationContextAsync(string targetId,long epoch,
-        CilCandidateRecord candidate,string grantId,string executionGrantId,string scenarioId,CancellationToken cancellation)
+    private async Task<(TargetIdentity Target,int? ExpectedInvocations)> MutationContextAsync(string targetId,long epoch,
+        CilCandidateRecord candidate,string scenarioId,CancellationToken cancellation)
     {
         var native=await ProfilerAsync(targetId,cancellation); await VerifyMutationAdapterAsync(targetId,candidate,native,cancellation);
         var handshake=await ScenariosAsync(targetId,cancellation);
@@ -170,10 +148,10 @@ public sealed partial class LabService
             throw new LabException("scenario_scope_mismatch","Setup quiescence and correctness must declare every frozen caller scope.");
         int? expected=scenario.MutationInvocationsPerOperation?.TryGetValue(candidate.Scope,out int count)==true?count:null;
         if(expected is <=0 or >1000000) throw new LabException("invalid_plan","Declared invocation oracle exceeds policy.");
-        return(handshake.Target,MutationGrant(grantId,handshake.Target,candidate),
-            Authorize(executionGrantId,handshake.Target,Permission.ExecuteRegisteredScenario),expected);
+        targets.Verify(handshake.Target,epoch);
+        return(handshake.Target,expected);
     }
-    public async Task<object> PreflightCilAsync(string targetId,long epoch,string candidateId,string grantId,CancellationToken cancellation=default)
+    public async Task<object> PreflightCilAsync(string targetId,long epoch,string candidateId,CancellationToken cancellation=default)
     {
         var candidate=CilCandidate(candidateId);
         var handshake=await ProfilerAsync(targetId,cancellation);
@@ -182,18 +160,16 @@ public sealed partial class LabService
         if(target.Epoch!=epoch) throw new LabException("stale_epoch","Preflight epoch differs.");
         if(target.Id!=candidate.SourceTarget.Id||target.StartTimeUtcTicks!=candidate.SourceTarget.StartTimeUtcTicks)
             throw new LabException("target_identity_changed","Candidate belongs to another target session.");
-        var grant=MutationGrant(grantId,target,candidate);
+        targets.Verify(target,epoch);
         var body=await CandidateBodyAsync(candidate);
         string transaction=Wire.Id("preflight");
-        var nativeGrant=NativeGrant(grant,candidate,transaction);
-        var operation=Catalog.Accept("local",transaction,Wire.Hash(new {candidateId,epoch,grantId}),"mutation_preflight",targetId,Workspace.Policy.Id);
+        var operation=Catalog.Accept("local",transaction,Wire.Hash(new {candidateId,epoch}),"mutation_preflight",targetId,Workspace.Policy.Id);
         try { Catalog.AcquireLease(targetId,operation.Id); }
         catch(LabException error) { Catalog.Transition(operation.Id,OperationState.Failed,error:error.Code); throw; }
         Catalog.Transition(operation.Id,OperationState.Running);
         try
         {
-            Catalog.UseGrant(grant);
-            var result=await profiler.SendAsync(target,MutationCommand("preflight",target,epoch,candidate,body,nativeGrant,transaction),cancellation);
+            var result=await profiler.SendAsync(target,MutationCommand("preflight",target,epoch,candidate,body,transaction),cancellation);
             string id=Wire.Id("preflight-result"); Catalog.Put(id,"mutation_preflight",new { id,candidate_id=candidateId,candidate.ContentHash,target,result });
             Catalog.Transition(operation.Id,OperationState.Completed,id);
             return new { operation_id=operation.Id,result_id=id,candidate.ContentHash,native=result };
@@ -204,46 +180,44 @@ public sealed partial class LabService
         }
         finally { Catalog.ReleaseLease(targetId,operation.Id,true); }
     }
-    public async Task<Operation> ApplyCilAsync(string targetId,long epoch,string candidateId,string grantId,string executionGrantId,
+    public async Task<Operation> ApplyCilAsync(string targetId,long epoch,string candidateId,
         string scenarioId,string key,int setupOperations=100,int maximumDurationSeconds=30,CancellationToken cancellation=default)
     {
         if(setupOperations is <1 or >1000000||maximumDurationSeconds is <1 or >120)
             throw new LabException("resource_limit","Mutation setup budget exceeds policy.");
         var candidate=CilCandidate(candidateId);
-        string hash=Wire.Hash(new { targetId,epoch,candidateId,candidate.ContentHash,grantId,executionGrantId,scenarioId,setupOperations,maximumDurationSeconds });
+        string hash=Wire.Hash(new { targetId,epoch,candidateId,candidate.ContentHash,scenarioId,setupOperations,maximumDurationSeconds });
         if(Catalog.FindAccepted("local",key,hash) is {} previous) return previous;
-        var context=await MutationContextAsync(targetId,epoch,candidate,grantId,executionGrantId,scenarioId,cancellation);
+        var context=await MutationContextAsync(targetId,epoch,candidate,scenarioId,cancellation);
         var body=await CandidateBodyAsync(candidate);
         return Start("mutation",context.Target,key,hash,async(operation,token)=>
         {
             var root=new MutationRoot(Wire.Id("mutation"),operation.Id,candidateId,candidate.ContentHash,context.Target,scenarioId,
-                grantId,executionGrantId,Wire.Id("native-tx"),setupOperations,maximumDurationSeconds,ExpectedInvocationsPerOperation:context.ExpectedInvocations);
+                Wire.Id("native-tx"),setupOperations,maximumDurationSeconds,ExpectedInvocationsPerOperation:context.ExpectedInvocations);
             Catalog.Put(root.Id,"mutation",root);
-            var nativeGrant=NativeGrant(context.Grant,candidate,root.NativeTransactionId);
-            return await ExecuteMutationAsync(root,candidate,body,context.Grant,context.Execute,nativeGrant,operation,token,false);
+            return await ExecuteMutationAsync(root,candidate,body,operation,token,false);
         });
     }
-    public async Task<Operation> RestoreCilAsync(string transactionId,long epoch,string grantId,string executionGrantId,
+    public async Task<Operation> RestoreCilAsync(string transactionId,long epoch,
         string key,CancellationToken cancellation=default)
     {
         if(Catalog.Get(transactionId).Kind!="mutation") throw new LabException("invalid_request","Expected a mutation journal root.");
         var previous=Catalog.Get<MutationRoot>(transactionId);
-        string hash=Wire.Hash(new { transactionId,epoch,grantId,executionGrantId });
+        string hash=Wire.Hash(new { transactionId,epoch });
         if(Catalog.FindAccepted("local",key,hash) is {} accepted) return accepted;
         var candidate=CilCandidate(previous.CandidateId);
-        var context=await MutationContextAsync(previous.Target.Id,epoch,candidate,grantId,executionGrantId,previous.ScenarioId,cancellation);
+        var context=await MutationContextAsync(previous.Target.Id,epoch,candidate,previous.ScenarioId,cancellation);
         var body=await CandidateBodyAsync(candidate);
         return Start("mutation",context.Target,key,hash,async(operation,token)=>
         {
             var root=previous with { Id=Wire.Id("mutation"),OperationId=operation.Id,Target=context.Target,
-                GrantId=grantId,ExecutionGrantId=executionGrantId,RestoresTransactionId=transactionId };
+                RestoresTransactionId=transactionId };
             Catalog.Put(root.Id,"mutation",root);
-            var nativeGrant=NativeGrant(context.Grant,candidate,root.Id);
-            return await ExecuteMutationAsync(root,candidate,body,context.Grant,context.Execute,nativeGrant,operation,token,true);
+            return await ExecuteMutationAsync(root,candidate,body,operation,token,true);
         });
     }
-    private async Task<bool> ExecuteMutationAsync(MutationRoot root,CilCandidateRecord candidate,byte[] body,Grant parent,
-        Grant execute,Grant nativeGrant,Operation operation,CancellationToken cancellation,bool restoreOnly,CompilationControlHooks? control=null,bool completeOperation=true)
+    private async Task<bool> ExecuteMutationAsync(MutationRoot root,CilCandidateRecord candidate,byte[] body,
+        Operation operation,CancellationToken cancellation,bool restoreOnly,CompilationControlHooks? control=null,bool completeOperation=true)
     {
         int sequence=0; string? previousHash=null; long epoch=root.Target.Epoch; bool submitted=false,helperStarted=false;
         IAsyncDisposable? applicationBoundary=null;
@@ -258,13 +232,11 @@ public sealed partial class LabService
             mutationJournalCommitted?.Invoke(item);
         }
         async Task<JsonElement> Send(string action,CancellationToken token)=>await profiler.SendAsync(root.Target,
-            MutationCommand(action,root.Target,epoch,candidate,body,nativeGrant,root.NativeTransactionId),token);
+            MutationCommand(action,root.Target,epoch,candidate,body,root.NativeTransactionId),token);
         async Task Setup(CancellationToken token)
         {
-            Policies.Authorize(execute,Catalog.Root,root.Target,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow);
-            Catalog.UseGrant(execute);
             var run=new Tedd.DotNetLab.Contracts.RunRequest(root.Id,Wire.Id("setup"),"mutation-setup",root.ScenarioId,"candidate",
-                root.SetupOperations,0,true,false,epoch,root.Target with { Epoch=epoch },execute,
+                root.SetupOperations,0,true,false,epoch,root.Target with { Epoch=epoch },
                 DateTimeOffset.UtcNow.AddSeconds(root.MaximumDurationSeconds),candidate.Scope,candidate.Inliners?.Select(c=>c.Scope).ToArray());
             var result=await harness.SetupAsync(run,token);
             Journal("setup_oracle",result);
@@ -291,7 +263,7 @@ public sealed partial class LabService
             Journal("restoring");
             if(candidate.Probe is not null&&(await harness.HandshakeAsync(root.Target,token)).ProbeHelper?.Active==true)
             {
-                var stopped=await ProbeControlAsync(root.Target,epoch,candidate,parent,root.Id,"stop",token);
+                var stopped=await ProbeControlAsync(root.Target,epoch,candidate,"stop",token);
                 helperStarted=false;
                 var artifact=await Artifacts.WriteJsonAsync(operation.Id,stopped,"probe-helper/1"); Upsert(artifact.Id,"artifact",artifact); Catalog.Pin(artifact.Id,"probe_restore_evidence");
                 Journal("probe_session_stopped",new {artifact_id=artifact.Id});
@@ -312,15 +284,12 @@ public sealed partial class LabService
         Journal("prepared",new { candidate.ContentHash,candidate.BodyHash,candidate.OriginalIlHash,candidate.BaseIlHash,candidate.Scope });
         try
         {
-            Policies.Authorize(parent,Catalog.Root,root.Target,candidate.Probe is null?Permission.ReplaceIl:Permission.InstallProbes,DateTimeOffset.UtcNow,candidate.ContentHash,candidate.Scope);
-            Catalog.UseGrant(parent); Journal("permission_checked");
+            targets.Verify(root.Target,epoch); Journal("permission_checked");
             var handshake=await harness.HandshakeAsync(root.Target,deadline.Token);
             if(handshake.Scenarios.Single(s=>s.Id==root.ScenarioId).Affinity==ThreadAffinity.ApplicationThread)
             {
-                Policies.Authorize(execute,Catalog.Root,root.Target,Permission.ExecuteRegisteredScenario,DateTimeOffset.UtcNow);
-                Catalog.UseGrant(execute);
                 var boundaryRun=new Tedd.DotNetLab.Contracts.RunRequest(root.Id,Wire.Id("boundary"),"mutation-boundary",root.ScenarioId,"candidate",
-                    1,0,true,false,epoch,root.Target,execute,DateTimeOffset.UtcNow.AddSeconds(root.MaximumDurationSeconds+30),
+                    1,0,true,false,epoch,root.Target,DateTimeOffset.UtcNow.AddSeconds(root.MaximumDurationSeconds+30),
                     candidate.Scope,candidate.Inliners?.Select(c=>c.Scope).ToArray());
                 applicationBoundary=await harness.HoldMutationBoundaryAsync(boundaryRun,deadline.Token);
                 Journal("application_boundary_held");
@@ -342,7 +311,7 @@ public sealed partial class LabService
             }
             if(candidate.Probe is not null)
             {
-                var helper=await ProbeControlAsync(root.Target,epoch,candidate,parent,root.Id,"begin",deadline.Token);
+                var helper=await ProbeControlAsync(root.Target,epoch,candidate,"begin",deadline.Token);
                 helperStarted=true; Journal("probe_helper_prepared",helper);
             }
             deadline.Token.ThrowIfCancellationRequested();
@@ -352,7 +321,7 @@ public sealed partial class LabService
             Journal("compilation_driving",receipt); await Setup(deadline.Token);
             if(candidate.Probe is not null)
             {
-                var snapshot=await ProbeControlAsync(root.Target,epoch,candidate,parent,root.Id,"stop",deadline.Token);
+                var snapshot=await ProbeControlAsync(root.Target,epoch,candidate,"stop",deadline.Token);
                 helperStarted=false;
                 long entered=snapshot.GetProperty("rows").EnumerateArray().Sum(r=>r.GetProperty("entered").GetInt64FromString());
                 long? expected=root.ExpectedInvocationsPerOperation is int multiplier?(long)root.SetupOperations*multiplier:null;
@@ -360,7 +329,7 @@ public sealed partial class LabService
                     throw new LabException("probe_incomplete","Setup probe count/coverage differs from the registered invocation fixture.");
                 var artifact=await Artifacts.WriteJsonAsync(operation.Id,snapshot,"probe-helper/1"); Upsert(artifact.Id,"artifact",artifact); Catalog.Pin(artifact.Id,"probe_setup_evidence");
                 Journal("probe_setup_verified",new { artifact_id=artifact.Id,expected_invocations=expected,observed_invocations=entered });
-                await ProbeControlAsync(root.Target,epoch,candidate,parent,root.Id,"begin",deadline.Token); helperStarted=true;
+                await ProbeControlAsync(root.Target,epoch,candidate,"begin",deadline.Token); helperStarted=true;
             }
             var compiled=await profiler.SendAsync(root.Target,new ProfilerRequest(Wire.Version,"mutation_status",root.Target.Id,
                 root.Target.ProcessId,root.Target.StartTimeUtcTicks,epoch),deadline.Token);
@@ -421,7 +390,7 @@ public sealed partial class LabService
                 }
                 if(helperStarted)
                 {
-                    try { using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(10)); await ProbeControlAsync(root.Target,epoch,candidate,parent,root.Id,"stop",cleanup.Token); }
+                    try { using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(10)); await ProbeControlAsync(root.Target,epoch,candidate,"stop",cleanup.Token); }
                     catch(Exception cleanupError) when(cleanupError is not OutOfMemoryException) { Journal("tainted",error:"probe_cleanup_unknown"); return await Outcome("tainted",false,false,true,code); }
                 }
                 Journal("rejected",error:code); return await Outcome("rejected",false,false,false,code);

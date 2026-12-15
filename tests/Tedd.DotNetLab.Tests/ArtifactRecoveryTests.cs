@@ -61,8 +61,8 @@ public sealed class ArtifactRecoveryTests
         using var workspace=new TestWorkspace(); await using var service=new LabService(workspace.Root);
         var missing=await Create(service,7); var corrupt=await Create(service,8); var expired=await Create(service,9);
         service.Artifacts.Delete(missing); await File.WriteAllBytesAsync(await service.Artifacts.VerifiedPathAsync(corrupt),[0]);
-        var deletion=service.PrepareDeletion([expired.Id],"fixture expiry"); var grant=service.IssueDeletionGrant(deletion.Id,120,1);
-        Assert.Equal(OperationState.Completed,(await ServiceTests.Wait(service,service.StartDeletion(deletion.Id,grant.Id,"expiry").Id)).State);
+        var deletion=service.PrepareDeletion([expired.Id],"fixture expiry");
+        Assert.Equal(OperationState.Completed,(await ServiceTests.Wait(service,service.StartDeletion(deletion.Id,"expiry").Id)).State);
         var report=await Recover(service);
         Assert.Contains(report.Findings,f=>f.Identity==missing.Id&&f.Integrity=="artifact_missing");
         Assert.Contains(report.Findings,f=>f.Identity==corrupt.Id&&f.Integrity=="artifact_corrupt");

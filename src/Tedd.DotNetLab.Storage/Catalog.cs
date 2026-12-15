@@ -356,31 +356,6 @@ public sealed partial class Catalog : IDisposable
             revoke.ExecuteNonQuery();
         }
     }
-    public int GrantUsedOperations(string grantId)
-    {
-        using var db = Open();
-        using var query = Command(db, null, "SELECT Count FROM GrantUse WHERE GrantId=$id", ("$id", grantId));
-        return query.ExecuteScalar() is long count ? (int)Math.Min(count, int.MaxValue) : 0;
-    }
-    public void UseGrant(Grant grant) => Write((db, tx) =>
-    {
-        using var use = Command(db, tx, """
-            INSERT INTO GrantUse VALUES($id,1) ON CONFLICT(GrantId) DO UPDATE SET Count=Count+1
-            WHERE Count<$maximum RETURNING Count
-            """, ("$id", grant.Id), ("$maximum", grant.MaximumOperations));
-        if (use.ExecuteScalar() is null)
-        {
-            using var countCmd = Command(db, tx, "SELECT Count FROM GrantUse WHERE GrantId=$id", ("$id", grant.Id));
-            int used = countCmd.ExecuteScalar() is long count ? (int)Math.Min(count, int.MaxValue) : grant.MaximumOperations;
-            int remaining = Math.Max(0, grant.MaximumOperations - used);
-            throw new LabException(
-                "permission_denied",
-                $"Grant '{grant.Id}' operation budget exhausted ({used}/{grant.MaximumOperations} operations used; remaining_operations={remaining}, required_operations=1).",
-                "Issue a new grant or grant-scratch with a larger maximum-operations budget.");
-        }
-        Audit(db, tx, "grant_used", grant.Id, grant.Permission.ToString());
-        return true;
-    });
     public void Recover()
     {
         Write((db, tx) =>

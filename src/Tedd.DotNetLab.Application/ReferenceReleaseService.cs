@@ -29,22 +29,13 @@ public sealed partial class LabService
         Catalog.Put(plan.Id,"reference_release_plan",plan); return plan;
     }
     private static TargetIdentity ReferenceReleaseTarget(ReferenceReleasePlan plan)=>new(plan.Id,0,0,plan.Id,"workspace","local");
-    // Local CLI only. A release grant cannot authorize removing bytes or releasing a system pin.
-    public Grant IssueReferenceReleaseGrant(string planId,int seconds,int maximumOperations)
+    public Operation StartReferenceRelease(string planId,string key)
     {
         var plan=Record<ReferenceReleasePlan>(planId,"reference_release_plan");
-        if(seconds is <1 or >3600||maximumOperations is <1 or >1000) throw new LabException("invalid_request","Invalid reference-release grant budget.");
-        var grant=new Grant(Wire.Id("grant"),Catalog.Root,plan.Id,0,Permission.DeleteEvidence,DateTimeOffset.UtcNow.AddSeconds(seconds),maximumOperations,plan.ContentHash);
-        Catalog.Put(grant.Id,"grant",grant); return grant;
-    }
-    public Operation StartReferenceRelease(string planId,string grantId,string key)
-    {
-        var plan=Record<ReferenceReleasePlan>(planId,"reference_release_plan"); var grant=Record<Grant>(grantId,"grant");
-        Policies.Authorize(grant,Catalog.Root,ReferenceReleaseTarget(plan),Permission.DeleteEvidence,DateTimeOffset.UtcNow,plan.ContentHash);
-        return Start("reference_release",ReferenceReleaseTarget(plan),key,Wire.Hash(new { planId,plan_hash=plan.ContentHash,grantId }),async(operation,cancellation)=>
+        return Start("reference_release",ReferenceReleaseTarget(plan),key,Wire.Hash(new { planId,plan_hash=plan.ContentHash }),async(operation,cancellation)=>
         {
             cancellation.ThrowIfCancellationRequested();
-            Catalog.ReleaseArtifactReferences(plan.Id,plan.ContentHash,plan.References,grant,operation.Id);
+            Catalog.ReleaseArtifactReferences(plan.Id,plan.ContentHash,plan.References,operation.Id);
             await Task.CompletedTask; return true;
         });
     }

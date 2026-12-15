@@ -25,8 +25,7 @@ public record InstallResult(
     string Workspace,
     bool NativeExtensionEnabled,
     bool DryRun,
-    IReadOnlyList<InstalledClientSummary> Clients,
-    string GrantCommandExample);
+    IReadOnlyList<InstalledClientSummary> Clients);
 
 public static class Installer
 {
@@ -275,7 +274,6 @@ public static class Installer
                 agyProjectPluginDir is not null ? Path.Combine(agyProjectPluginDir, "mcp_config.json") : agyMcpPath, dryRun));
         }
 
-        string grantExample = $"\"{resolvedDotnet}\" \"{resolvedHost}\" grant \"{resolvedWorkspace}\" <pid> observe 300 5";
         return new(
             Wire.Version,
             "ok",
@@ -285,8 +283,7 @@ public static class Installer
             resolvedWorkspace,
             enableNative,
             dryRun,
-            summaries,
-            grantExample);
+            summaries);
     }
 
     public const string UsageText =

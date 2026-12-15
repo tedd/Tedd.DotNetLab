@@ -168,8 +168,7 @@ public sealed class TraceWorkerTests
             try
             {
                 var identity=service.Discover().Single(t=>t.Identity.ProcessId==target.Id).Identity;
-                var grant=service.IssueGrant(identity.Id,Permission.Observe,60,1);
-                var completed=await ServiceTests.Wait(service,service.StartCapture(identity.Id,0,"baseline-context",2,grant.Id,"worker-capture").Id);
+                var completed=await ServiceTests.Wait(service,service.StartCapture(identity.Id,0,"baseline-context",2,"worker-capture").Id);
                 Assert.Equal(OperationState.Completed,completed.State); captureId=completed.ResultId!;
             }
             finally { if(!target.HasExited) target.Kill(true); await target.WaitForExitAsync(); }
