@@ -128,19 +128,19 @@
             <img class="capability-art" src="assets/capabilities/cpu-profiling.svg" width="240" height="168" alt="" loading="lazy" decoding="async" />
             <p class="card-kicker">EVENTPIPE &amp; HOTSPOTS</p>
             <h3>Live CPU profiling</h3>
-            <p>EventPipe sample capture, inclusive/exclusive call-stack hotspots, and target execution-window analysis to locate expensive methods.</p>
+            <p>EventPipe sample capture, inclusive/exclusive call-stack hotspots with idle/framework filters, caller/callee attribution, and target execution-window analysis.</p>
           </article>
           <article class="feature-card">
             <img class="capability-art" src="assets/capabilities/memory-runtime.svg" width="240" height="168" alt="" loading="lazy" decoding="async" />
             <p class="card-kicker">MEMORY &amp; RUNTIME</p>
             <h3>Allocations, GC, and runtime events</h3>
-            <p>Allocation stacks, per-generation GC pauses, runtime counters, contention and JIT events, and correlation of GC suspensions with measured execution windows.</p>
+            <p>Per-type allocation breakdowns, symbolized allocation stacks, per-generation GC pauses, runtime counters, contention and JIT events, and GC-suspension window correlation.</p>
           </article>
           <article class="feature-card">
             <img class="capability-art" src="assets/capabilities/jit-assembly.svg" width="240" height="168" alt="" loading="lazy" decoding="async" />
             <p class="card-kicker">NATIVE CODE &amp; DISASSEMBLY</p>
             <h3>JIT x64 assembly</h3>
-            <p>Live native-code snapshots, IL/metadata inspection, <code>Iced</code> disassembly, and instruction diffs to investigate inlining, bounds checks, and vectorization.</p>
+            <p>Queued Tier-1 <code>capture_jit_disasm</code> with bounds-check, SIMD, and allocation-helper metrics, alongside live native snapshots, IL/metadata inspection, and <code>Iced</code> instruction diffs.</p>
           </article>
           <article class="feature-card">
             <img class="capability-art" src="assets/capabilities/live-rejit.svg" width="240" height="168" alt="" loading="lazy" decoding="async" />
@@ -180,9 +180,17 @@
           <article class="feature-card"><span class="feature-symbol" aria-hidden="true">GC</span><p class="card-kicker">MEMORY &amp; ALLOCATIONS</p><h3>Reduce allocation pressure.</h3><p>Trace allocation stacks and GC pauses. Test spans, buffer reuse, and data-layout changes while checking their effect on both speed and allocated bytes.</p></article>
           <article class="feature-card"><span class="feature-symbol" aria-hidden="true">&lt;/&gt;</span><p class="card-kicker">JIT &amp; SIMD</p><h3>See what the CPU executes.</h3><p>Inspect generated x64 assembly to check inlining, bounds checks, and vectorization. Compare the machine code behind a proposed C# optimization.</p></article>
           <article class="feature-card"><span class="feature-symbol" aria-hidden="true">↻</span><p class="card-kicker">LIVE REJIT</p><h3>Test changes in a running process.</h3><p>With the optional native profiler, replace supported method bodies while retaining application state. Validate the candidate and restore the original between experiments.</p></article>
-          <article class="feature-card"><span class="feature-symbol" aria-hidden="true">p99</span><p class="card-kicker">LATENCY &amp; CONCURRENCY</p><h3>Investigate the slow requests.</h3><p>Measure per-operation latency and compare p95 and p99. Use contention and runtime evidence to guide experiments with synchronization, batching, and concurrency.</p></article>
-          <article class="feature-card"><span class="feature-symbol" aria-hidden="true">A/B</span><p class="card-kicker">REPEATABLE EVIDENCE</p><h3>Know which changes hold up.</h3><p>Compare candidates with confidence intervals and correctness checks. Confirm gains in normal builds, with plans, results, and decisions retained across agent sessions.</p></article>
+          <article class="feature-card"><span class="feature-symbol" aria-hidden="true">p99</span><p class="card-kicker">LATENCY &amp; CONCURRENCY</p><h3>Investigate the slow requests.</h3><p>Measure per-operation latency with built-in min/p50/p95/p99/max summaries and paired tail comparisons. Use contention evidence and OS-mutex lock status to coordinate multi-agent runs.</p></article>
+          <article class="feature-card"><span class="feature-symbol" aria-hidden="true">A/B</span><p class="card-kicker">REPEATABLE EVIDENCE</p><h3>Know which changes hold up.</h3><p>Compare candidates with top-level means, speedup ratios, confidence intervals, and multi-scenario live benchmark batches. Confirm gains in fresh builds with managed SQLite retention across sessions.</p></article>
         </div>
+        <details class="measurement-details">
+          <summary>Recent updates (v1.2 – v1.4)</summary>
+          <ul>
+            <li><strong>v1.4.0</strong> — Multi-scenario <code>live_benchmark_batch</code>, optional <code>wait_ms</code>/<code>wait_seconds</code> and <code>queue_timeout_seconds</code> on <code>lab.run</code>, structured <code>error_detail</code> on failed/tainted operations, field-level validation and grant-budget diagnostics, top-level means/speedup ratios in <code>lab.compare</code>, pre-computed latency quantiles, parallel queued <code>capture_jit_disasm</code>, filtered &amp; auto-registering target discovery, cross-platform OS-mutex <code>lock_status</code>, 512-DLL footprint budget + <code>DOTNETLAB_ASSEMBLY_FILTER</code>, 24h grants + <code>renew-grant</code>, and patch-style <code>revise_hypothesis</code>.</li>
+            <li><strong>v1.3.0</strong> — Managed <code>Tedd.SQLite3.PCLRaw</code> catalog backend, per-type allocation breakdowns and symbolized allocation stacks, caller/callee stack attribution, idle/framework/pattern hotspot filters, single-variant diagnostic plans, improved JIT disasm filtering, Antigravity MCP fixes, and installer running-instance handling (<code>-StopRunning</code> / <code>--stop-running</code>).</li>
+            <li><strong>v1.2.0</strong> — Portable MCP schemas, shared-controller scalability, one-shot CLI diagnostics (<code>disasm</code>, <code>hotspots</code>, <code>allocations</code>, <code>inlining</code>), and compaction-proof skill.</li>
+          </ul>
+        </details>
         <p class="section-note">Initial profiling needs no application code changes. For controlled comparisons, your agent integrates the cooperative harness with repeatable inputs and correctness checks. <a href="https://github.com/tedd/Tedd.DotNetLab/blob/main/docs/harness-integration.md">Harness guide ↗</a></p>
         <p class="section-note">Native workflows require the optional profiler. Live profiler attachment is supported on Windows x64; Linux x64 supports startup instrumentation. <a href="https://github.com/tedd/Tedd.DotNetLab/blob/main/docs/architecture-and-runtime.md#runtime-compatibility-matrix">Platform details ↗</a></p>
       </section>

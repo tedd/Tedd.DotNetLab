@@ -55,8 +55,8 @@ public sealed partial class LabService
     {
         if (permission is not (Permission.Observe or Permission.ExecuteRegisteredScenario))
             throw new LabException("capability_unsupported", "Scratch directory grants only authorize observe or execute_registered_scenario.");
-        if (seconds is < 1 or > 3600 || maximumOperations is < 1 or > 100000)
-            throw new LabException("invalid_request", "Scratch grant budget is invalid.");
+        if (seconds is < 1 or > 86400 || maximumOperations is < 1 or > 100000)
+            throw new LabException("invalid_request", $"Scratch grant budget is invalid (seconds must be in [1, 86400], got {seconds}; maximum_operations must be in [1, 100000], got {maximumOperations}).");
         string prefix = NormalizeScratchPrefix(scratchDirectory);
         string identityKey = OperatingSystem.IsWindows() ? prefix.ToUpperInvariant() : prefix;
         string targetId = ScratchTargetPrefix + Wire.Hash(new { scratch = identityKey })[..24];
@@ -110,13 +110,16 @@ public sealed partial class LabService
             return;
         }
 
-        if (permission is not (Permission.Observe or Permission.ExecuteRegisteredScenario) ||
-            grant.Workspace != Catalog.Root || grant.Permission != permission ||
-            grant.ExpiresAt <= DateTimeOffset.UtcNow || grant.MaximumOperations <= 0 ||
-            grant.MethodScope is not null || string.IsNullOrEmpty(grant.ContentHash))
-        {
-            throw new LabException("permission_denied", "Scratch grant is expired, exhausted, or outside the requested scope.");
-        }
+        if (grant.ExpiresAt <= DateTimeOffset.UtcNow)
+            throw new LabException("permission_denied", $"Scratch grant '{grant.Id}' expired at {grant.ExpiresAt:O}.");
+        if (grant.MaximumOperations <= 0)
+            throw new LabException("permission_denied", $"Scratch grant '{grant.Id}' has invalid maximum_operations ({grant.MaximumOperations}).");
+        if (grant.Workspace != Catalog.Root)
+            throw new LabException("permission_denied", $"Scratch grant '{grant.Id}' belongs to a different workspace.");
+        if (permission is not (Permission.Observe or Permission.ExecuteRegisteredScenario) || grant.Permission != permission)
+            throw new LabException("permission_denied", $"Scratch grant '{grant.Id}' authorizes '{grant.Permission}', not '{permission}'.");
+        if (grant.MethodScope is not null || string.IsNullOrEmpty(grant.ContentHash))
+            throw new LabException("permission_denied", $"Scratch grant '{grant.Id}' is missing its scratch directory scope.");
 
         string prefix = NormalizeScratchPrefix(grant.ContentHash);
         targets.Verify(target, target.Epoch);

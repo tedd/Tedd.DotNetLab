@@ -18,12 +18,22 @@ public static class ObjectiveEngine
         string[] assumptions=[independent?"independent_blocks_declared_by_plan":"independence_not_established","fixed_family_and_sample_budget","no_posthoc_exclusions",
             ratio?"t_model_for_paired_log_costs":"t_model_for_paired_absolute_differences",
             "intervals_describe_the_declared_estimand_not_distributional_equivalence"];
+        double? baselineMean=null,candidateMean=null;
         MetricEffect Result(Availability availability,EffectClass effect,string quality,IReadOnlyList<string> reasons,
             double? estimate=null,double? se=null,double? df=null,Interval? difference=null,Interval? equivalence=null,
-            double? p=null,double? tost=null,bool equivalent=false,bool noninferior=false)=>
-            new(policy.Metric,policy.Unit,policy.ObservationKind,definition.Scope,policy,estimator,availability,effect,quality,
+            double? p=null,double? tost=null,bool equivalent=false,bool noninferior=false)
+        {
+            double? speedup=null;
+            if(ratio&&estimate is >0)
+            {
+                double raw=policy.Direction==MetricDirection.LowerIsBetter?1.0/estimate.Value:estimate.Value;
+                if(double.IsFinite(raw)) speedup=raw;
+            }
+            return new(policy.Metric,policy.Unit,policy.ObservationKind,definition.Scope,policy,estimator,availability,effect,quality,
                 independent?pairs.Select(pair=>pair.ClusterId).Distinct().Count():0,estimate,ratio?"ratio":policy.Unit,se,ratio?"log_ratio":"absolute_difference",df,
-                difference,equivalence,p,tost,equivalent,noninferior,analysis.AlphaFamily,alpha,analysis.FamilySize,reasons,assumptions,ids);
+                difference,equivalence,p,tost,equivalent,noninferior,analysis.AlphaFamily,alpha,analysis.FamilySize,reasons,assumptions,ids,
+                baselineMean,candidateMean,speedup);
+        }
         if(blockers is {Count:>0}) return Result(Availability.Invalid,EffectClass.NotComparable,"blocked",blockers.Distinct().ToArray());
         if(pairs.Count==0||pairs.Count>100000) return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["empty_or_oversized_metric_input"]);
         if(pairs.Select(pair=>pair.BlockId).Distinct().Count()!=pairs.Count)
@@ -42,6 +52,8 @@ public static class ObjectiveEngine
         }
         if(values.Any(value=>value.Value is null||!double.IsFinite(value.Value.Value)||value.Value<0||ratio&&value.Value<=0))
             return Result(Availability.Invalid,EffectClass.Invalid,"invalid",[ratio?"nonpositive_or_nonfinite_cost":"invalid_absolute_cost"]);
+        baselineMean=StatisticalEngine.Mean(pairs.Select(pair=>pair.Baseline.Value!.Value).ToArray());
+        candidateMean=StatisticalEngine.Mean(pairs.Select(pair=>pair.Candidate.Value!.Value).ToArray());
         var contrasts=pairs.Select(pair=>ratio?Math.Log(pair.Candidate.Value!.Value)-Math.Log(pair.Baseline.Value!.Value):
             pair.Candidate.Value!.Value-pair.Baseline.Value!.Value).ToArray();
         if(contrasts.Any(value=>!double.IsFinite(value))) return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["contrast_outside_finite_range"]);

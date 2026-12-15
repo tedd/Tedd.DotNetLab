@@ -17,7 +17,8 @@ public sealed partial class LabService
             ratio?effect.Effect:null,percent,effect.StandardError,effect.DegreesOfFreedom,
             ratio?effect.DifferenceInterval:null,ratio?effect.EquivalenceInterval:null,effect.DifferenceP,effect.TostP,
             effect.EquivalencePassed,effect.AlphaLocal,vector.PromotionEligible,vector.ReasonCodes,[],
-            vector.Id,effect with { RunIds=[] },effect.RunIds.Count);
+            vector.Id,effect with { RunIds=[] },effect.RunIds.Count,
+            effect.BaselineMean,effect.CandidateMean,effect.SpeedupRatio);
     }
     private static bool UsesLegacyElapsedComparison(ExperimentPlan plan)=>
         plan.PrimaryPolicy is null&&!UsesGcObjective(plan)&&plan.PrimaryMetric is "scenario.ns_per_operation" or "scenario.elapsed_ns";
@@ -64,9 +65,12 @@ public sealed partial class LabService
     private async Task<ObjectiveVectorIndex> StoreObjectivesAsync(ObjectiveVector vector)
     {
         var artifact=await Artifacts.WriteJsonAsync(vector.Id,vector,ObjectiveEngine.Version);
+        var primary=vector.Effects[0];
+        bool primaryRatio=primary.Policy.Scale==EffectScale.PositiveRatio;
         var index=new ObjectiveVectorIndex(vector.Id,vector.ExecutionId,vector.PlanId,vector.PlanHash,vector.BaselineVariant,vector.CandidateVariant,
-            vector.Algorithm,artifact.Id,vector.Effects[0].RunIds.Count,vector.Effects.Select(effect=>effect with { RunIds=[] }).ToArray(),
-            vector.Pareto,vector.PromotionEligible,vector.ReasonCodes,vector.DiagnosticEvidence);
+            vector.Algorithm,artifact.Id,primary.RunIds.Count,vector.Effects.Select(effect=>effect with { RunIds=[] }).ToArray(),
+            vector.Pareto,vector.PromotionEligible,vector.ReasonCodes,vector.DiagnosticEvidence,
+            primary.BaselineMean,primary.CandidateMean,primaryRatio?primary.Effect:null,primary.SpeedupRatio);
         lock(gate)
         {
             Upsert(artifact.Id,"artifact",artifact); Catalog.Pin(artifact.Id,"objective_comparison");

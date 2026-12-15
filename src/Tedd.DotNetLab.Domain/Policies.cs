@@ -75,10 +75,20 @@ public static class Policies
     public static void Authorize(Grant grant, string workspace, TargetIdentity target, Permission permission,
         DateTimeOffset now, string? hash = null,string? methodScope=null)
     {
-        if (grant.Workspace != workspace || grant.TargetId != target.Id ||
-            grant.StartTimeUtcTicks != target.StartTimeUtcTicks || grant.Permission != permission ||
-            grant.ExpiresAt <= now || grant.MaximumOperations <= 0 || grant.ContentHash != hash||grant.MethodScope!=methodScope)
-            throw new LabException("permission_denied", "Grant is expired, exhausted, or outside the requested scope.");
+        if (grant.ExpiresAt <= now)
+            throw new LabException("permission_denied", $"Grant '{grant.Id}' expired at {grant.ExpiresAt:O}.");
+        if (grant.MaximumOperations <= 0)
+            throw new LabException("permission_denied", $"Grant '{grant.Id}' has invalid maximum_operations ({grant.MaximumOperations}).");
+        if (grant.Workspace != workspace)
+            throw new LabException("permission_denied", $"Grant '{grant.Id}' belongs to a different workspace.");
+        if (grant.Permission != permission)
+            throw new LabException("permission_denied", $"Grant '{grant.Id}' authorizes '{grant.Permission}', not '{permission}'.");
+        if (grant.TargetId != target.Id || grant.StartTimeUtcTicks != target.StartTimeUtcTicks)
+            throw new LabException("permission_denied", $"Grant '{grant.Id}' is bound to target '{grant.TargetId}', not '{target.Id}'.");
+        if (grant.ContentHash != hash)
+            throw new LabException("permission_denied", $"Grant '{grant.Id}' content scope does not match the requested payload.");
+        if (grant.MethodScope != methodScope)
+            throw new LabException("permission_denied", $"Grant '{grant.Id}' method scope does not match the requested method.");
     }
     public static void Validate(MetricPolicy policy)
     {

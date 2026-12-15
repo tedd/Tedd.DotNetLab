@@ -253,10 +253,21 @@ public sealed partial class Catalog : IDisposable
         using var query = Command(db, tx, "SELECT * FROM Operation WHERE Id=$id", ("$id", id));
         using var reader = query.ExecuteReader();
         if (!reader.Read()) throw new LabException("operation_not_found", "Unknown operation.");
-        return new(reader.GetString(0), reader.GetString(1), Enum.Parse<OperationState>(reader.GetString(2)),
+        string? errorCode = reader.IsDBNull(6) ? null : reader.GetString(6);
+        var op = new Operation(reader.GetString(0), reader.GetString(1), Enum.Parse<OperationState>(reader.GetString(2)),
             reader.GetInt64(3), reader.IsDBNull(4) ? null : reader.GetString(4),
-            reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6),
+            reader.IsDBNull(5) ? null : reader.GetString(5), errorCode,
             DateTimeOffset.Parse(reader.GetString(7)));
+        reader.Close();
+        if (errorCode is not null)
+        {
+            using var detailQuery = Command(db, tx,
+                "SELECT Json FROM Record WHERE Id=$id AND Kind='operation_error' ORDER BY Revision DESC LIMIT 1",
+                ("$id", id + "-error"));
+            if (detailQuery.ExecuteScalar() is string json)
+                op = op with { ErrorDetail = Wire.Deserialize<string>(json) };
+        }
+        return op;
     }
     private T Read<T>(Func<SqliteConnection,T> query)
     {
@@ -272,7 +283,7 @@ public sealed partial class Catalog : IDisposable
         }
     }
     public Operation GetOperation(string id)=>Read(db=>ReadOperation(db,null,id));
-    public Operation Transition(string id, OperationState state, string? resultId = null, string? error = null) =>
+    public Operation Transition(string id, OperationState state, string? resultId = null, string? error = null, string? errorDetail = null) =>
         Write((db, tx) =>
         {
             var old = ReadOperation(db, tx, id);
@@ -284,6 +295,19 @@ public sealed partial class Catalog : IDisposable
                 """, ("$id", id), ("$state", state.ToString()), ("$result", resultId), ("$error", error),
                 ("$rev", old.Revision + 1), ("$at", DateTimeOffset.UtcNow.ToString("O")));
             update.ExecuteNonQuery();
+            string? normalizedDetail = string.IsNullOrWhiteSpace(errorDetail) ? null
+                : errorDetail.Length <= 2048 ? errorDetail : errorDetail[..2048];
+            if (normalizedDetail is not null)
+            {
+                string detailId = id + "-error";
+                string json = Wire.Serialize(normalizedDetail);
+                string hash = Wire.Hash(normalizedDetail);
+                using var currentRev = Command(db, tx, "SELECT MAX(Revision) FROM Record WHERE Id=$id", ("$id", detailId));
+                long nextRev = currentRev.ExecuteScalar() is long rev ? rev + 1 : 1;
+                using var putDetail = Command(db, tx, "INSERT INTO Record VALUES($id,'operation_error',$rev,$hash,$json,$at)",
+                    ("$id", detailId), ("$rev", nextRev), ("$hash", hash), ("$json", json), ("$at", DateTimeOffset.UtcNow.ToString("O")));
+                putDetail.ExecuteNonQuery();
+            }
             if(Lifecycle.Terminal(state))
             {
                 // Completion certifies quiescence. Publish it with lease release, never before cleanup.
@@ -292,7 +316,7 @@ public sealed partial class Catalog : IDisposable
                 using(var reader=leases.ExecuteReader()) while(reader.Read()) owned.Add(reader.GetString(0));
                 foreach(string target in owned) ReleaseLeaseCore(db,tx,target,id,state is OperationState.Completed or OperationState.Failed);
             }
-            return old with { State = state, Revision = old.Revision + 1, ResultId = resultId, ErrorCode = error };
+            return old with { State = state, Revision = old.Revision + 1, ResultId = resultId, ErrorCode = error, ErrorDetail = normalizedDetail ?? old.ErrorDetail };
         });
     public void AcquireLease(string targetId, string operationId) => Write((db, tx) =>
     {
@@ -302,6 +326,13 @@ public sealed partial class Catalog : IDisposable
             ("$target", targetId), ("$op", operationId));
         try { insert.ExecuteNonQuery(); }
         catch (SqliteException e) when (e.SqliteErrorCode == 19) { throw new LabException("lease_conflict", "Target is leased."); }
+        return true;
+    });
+    public void ReleaseIdempotencyOnConflict(string caller, string key, string operationId) => Write((db, tx) =>
+    {
+        using var del = Command(db, tx, "DELETE FROM IdempotencyRecord WHERE Caller=$caller AND Key=$key AND OperationId=$op",
+            ("$caller", caller), ("$key", key), ("$op", operationId));
+        del.ExecuteNonQuery();
         return true;
     });
     public void ReleaseLease(string targetId, string operationId, bool quiescent) => Write((db, tx) =>
@@ -325,13 +356,28 @@ public sealed partial class Catalog : IDisposable
             revoke.ExecuteNonQuery();
         }
     }
+    public int GrantUsedOperations(string grantId)
+    {
+        using var db = Open();
+        using var query = Command(db, null, "SELECT Count FROM GrantUse WHERE GrantId=$id", ("$id", grantId));
+        return query.ExecuteScalar() is long count ? (int)Math.Min(count, int.MaxValue) : 0;
+    }
     public void UseGrant(Grant grant) => Write((db, tx) =>
     {
         using var use = Command(db, tx, """
             INSERT INTO GrantUse VALUES($id,1) ON CONFLICT(GrantId) DO UPDATE SET Count=Count+1
             WHERE Count<$maximum RETURNING Count
             """, ("$id", grant.Id), ("$maximum", grant.MaximumOperations));
-        if (use.ExecuteScalar() is null) throw new LabException("permission_denied", "Grant operation budget exhausted.");
+        if (use.ExecuteScalar() is null)
+        {
+            using var countCmd = Command(db, tx, "SELECT Count FROM GrantUse WHERE GrantId=$id", ("$id", grant.Id));
+            int used = countCmd.ExecuteScalar() is long count ? (int)Math.Min(count, int.MaxValue) : grant.MaximumOperations;
+            int remaining = Math.Max(0, grant.MaximumOperations - used);
+            throw new LabException(
+                "permission_denied",
+                $"Grant '{grant.Id}' operation budget exhausted ({used}/{grant.MaximumOperations} operations used; remaining_operations={remaining}, required_operations=1).",
+                "Issue a new grant or grant-scratch with a larger maximum-operations budget.");
+        }
         Audit(db, tx, "grant_used", grant.Id, grant.Permission.ToString());
         return true;
     });

@@ -35,7 +35,8 @@ public record MetricResult(string Metric, Availability Status, double? Value, st
 public record Artifact(string Id, string Hash, long Length, string MediaType, string SchemaVersion,
     string Producer, bool Complete);
 public record Operation(string Id, string Kind, OperationState State, long Revision, string? TargetId,
-    string? ResultId, string? ErrorCode, DateTimeOffset CreatedAt);
+    string? ResultId, string? ErrorCode, DateTimeOffset CreatedAt,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ErrorDetail=null);
 public record Capture(string Id, TargetIdentity Target, CaptureProfile Profile, CaptureState State,
     string? ArtifactId, EvidenceQuality? Quality, DateTimeOffset CreatedAt, string? Reason = null);
 public record ScenarioDescriptor(string Id, string Version, string InputHash, ResetLevel ResetLevel,
@@ -93,7 +94,10 @@ public record Comparison(string Id, string Estimator, EffectClass EffectClass, s
     bool PromotionEligible, IReadOnlyList<string> ReasonCodes, IReadOnlyList<string> RunIds,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ObjectiveVectorId=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] MetricEffect? PrimaryEffect=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? InputRunCount=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? InputRunCount=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? BaselineMean=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? CandidateMean=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? SpeedupRatio=null);
 public record NotebookRecord(string Id, string Kind, long Revision, string Hash, string Json,
     DateTimeOffset CreatedAt);
 public record Page<T>(IReadOnlyList<T> Rows, bool Truncated, string? NextCursor);

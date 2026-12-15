@@ -57,11 +57,15 @@ public static class StatisticalEngine
         Policies.Validate(policy);
         double alpha=policy.AlphaFamily/policy.FamilySize;
         var runIds=pairs.SelectMany(p=>new[]{p.BaselineRunId,p.CandidateRunId}).Where(s=>s.Length>0).ToArray();
+        double? baselineMean=null,candidateMean=null;
         Comparison Result(EffectClass effect,string quality,string[] reasons,double? ratio=null,double? change=null,
             double? se=null,double? df=null,Interval? difference=null,Interval? equivalence=null,
-            double? differenceP=null,double? tostP=null,bool passed=false,bool promotion=false) =>
-            new(Wire.Id("cmp"),Version,effect,quality,independent?pairs.Select(pair=>pair.ClusterId).Distinct().Count():0,ratio,change,se,df,difference,equivalence,
-                differenceP,tostP,passed,alpha,promotion,reasons,runIds);
+            double? differenceP=null,double? tostP=null,bool passed=false,bool promotion=false)
+        {
+            double? speedup=ratio is >0 && double.IsFinite(1.0/ratio.Value)?1.0/ratio.Value:null;
+            return new(Wire.Id("cmp"),Version,effect,quality,independent?pairs.Select(pair=>pair.ClusterId).Distinct().Count():0,ratio,change,se,df,difference,equivalence,
+                differenceP,tostP,passed,alpha,promotion,reasons,runIds,BaselineMean:baselineMean,CandidateMean:candidateMean,SpeedupRatio:speedup);
+        }
         if(blockers is {Count:>0}) return Result(EffectClass.NotComparable,"blocked",blockers.ToArray());
         if(pairs.Count==0||pairs.Count>100000||
             pairs.Any(p=>!double.IsFinite(p.Baseline)||!double.IsFinite(p.Candidate)||p.Baseline<=0||p.Candidate<=0))
@@ -70,6 +74,8 @@ public static class StatisticalEngine
             return Result(EffectClass.Invalid,"invalid",["duplicate_block"]);
         if(pairs.Select(p=>p.ClusterId).Distinct().Count()!=pairs.Count)
             return Result(EffectClass.NotComparable,"blocked",["dependent_cluster_rows"]);
+        baselineMean=Mean(pairs.Select(p=>p.Baseline).ToArray());
+        candidateMean=Mean(pairs.Select(p=>p.Candidate).ToArray());
         var logs=pairs.Select(p=>Math.Log(p.Candidate)-Math.Log(p.Baseline)).ToArray();
         var (mean,se)=Moments(logs);
         double ratio=Math.Exp(mean),change=100*(ratio-1);

@@ -15,7 +15,7 @@ public record RuntimeFootprint(string EntryAssemblyHash,IReadOnlyDictionary<stri
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? OperatingSystemFamily=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] RuntimeImageIdentity? RuntimeImages=null);
 
-internal static class FootprintReader
+public static class FootprintReader
 {
     // Retain read leases for the process lifetime so identities cannot silently
     // change between handshakes. Hashing is outside measured work and occurs once.
@@ -44,13 +44,43 @@ internal static class FootprintReader
         return new(HashImage(typeof(object).Assembly.Location),HashImage(Module("coreclr.dll")),
             HashImage(Module("clrjit.dll")),typeof(object).Module.ModuleVersionId.ToString());
     }
+    private const int MaximumAssemblyCount = 512;
+    private const long MaximumAssemblyBytes = 536_870_912; // 512 MiB
+
+    public static bool MatchesAssemblyFilter(string fileName, string? filterSpec)
+    {
+        if (string.IsNullOrWhiteSpace(filterSpec)) return true;
+        foreach (string raw in filterSpec.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (raw.Length == 0) continue;
+            if (raw == "*") return true;
+            if (raw.EndsWith('*'))
+            {
+                string prefix = raw[..^1];
+                if (fileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            else if (fileName.Equals(raw, StringComparison.OrdinalIgnoreCase) ||
+                     fileName.Equals(raw + ".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static RuntimeFootprint Read()
     {
         string entry=Assembly.GetEntryAssembly()?.Location??"";
         if(entry.Length==0) throw new LabException("capability_unsupported","A retained entry assembly is required for build identity.");
-        var files=Directory.GetFiles(Path.GetDirectoryName(entry)!,"*.dll").Order(StringComparer.Ordinal).ToArray();
-        if(files.Length>64||files.Sum(p=>new FileInfo(p).Length)>134217728)
-            throw new LabException("resource_limit","Application assembly inventory exceeds the footprint budget.");
+        string entryFileName=Path.GetFileName(entry);
+        string? assemblyFilter=Environment.GetEnvironmentVariable("DOTNETLAB_ASSEMBLY_FILTER");
+        var files=Directory.GetFiles(Path.GetDirectoryName(entry)!,"*.dll")
+            .Where(path=>Path.GetFileName(path).Equals(entryFileName,StringComparison.OrdinalIgnoreCase)||MatchesAssemblyFilter(Path.GetFileName(path),assemblyFilter))
+            .Order(StringComparer.Ordinal).ToArray();
+        long totalBytes=files.Sum(p=>new FileInfo(p).Length);
+        if(files.Length>MaximumAssemblyCount||totalBytes>MaximumAssemblyBytes)
+            throw new LabException("resource_limit",
+                $"Application assembly inventory exceeds the footprint budget ({files.Length} DLLs, {totalBytes/(1024*1024)} MiB; limit {MaximumAssemblyCount} DLLs, {MaximumAssemblyBytes/(1024*1024)} MiB). Set DOTNETLAB_ASSEMBLY_FILTER (e.g. 'MyApp.*') to scope hashed assemblies.");
         string Hash(string path)=>Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
         string Env(string name)=>Environment.GetEnvironmentVariable(name)??"";
         var hashes=files.ToDictionary(path=>Path.GetFileName(path)!,Hash,StringComparer.OrdinalIgnoreCase);

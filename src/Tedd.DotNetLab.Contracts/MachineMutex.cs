@@ -35,6 +35,23 @@ public sealed class MachineMutex : IDisposable
         return completion.Task;
     }
 
+    public static bool TryProbeHeld(string name)
+    {
+        try
+        {
+            using var mutex=new Mutex(false,OperatingSystem.IsWindows()?"Global\\"+name:name);
+            bool acquired=false;
+            try
+            {
+                try { acquired=mutex.WaitOne(0); }
+                catch(AbandonedMutexException) { acquired=true; }
+                return !acquired;
+            }
+            finally { if(acquired) mutex.ReleaseMutex(); }
+        }
+        catch(UnauthorizedAccessException) { return true; }
+    }
+
     public void Dispose()
     {
         if(Interlocked.Exchange(ref disposed,1)==0) release.Set();

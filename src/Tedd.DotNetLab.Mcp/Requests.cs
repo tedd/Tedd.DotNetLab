@@ -13,14 +13,16 @@ namespace Tedd.DotNetLab.Mcp;
 [JsonDerivedType(typeof(DiscoverProfiler),"profiler")]
 [JsonDerivedType(typeof(DiscoverWorkspace),"workspace")]
 [JsonDerivedType(typeof(DiscoverCompatibility),"compatibility")]
+[JsonDerivedType(typeof(DiscoverLockStatus),"lock_status")]
 public abstract record DiscoverRequest;
-public record DiscoverTargets(int Limit=100,string? Cursor=null) : DiscoverRequest;
+public record DiscoverTargets(int Limit=100,string? Cursor=null,string? NameFilter=null,int? ProcessId=null,bool OnlyHarness=false) : DiscoverRequest;
 public record DiscoverProfiles : DiscoverRequest;
-public record DiscoverScenarios(string TargetId,string? Filter=null,int? Limit=null,string? Cursor=null) : DiscoverRequest;
-public record DiscoverCapabilities(string TargetId) : DiscoverRequest;
+public record DiscoverScenarios(string? TargetId=null,string? Filter=null,int? Limit=null,string? Cursor=null,int? ProcessId=null,bool IncludeAssemblyHashes=false) : DiscoverRequest;
+public record DiscoverCapabilities(string? TargetId=null,int? ProcessId=null) : DiscoverRequest;
 public record DiscoverProfiler(string TargetId) : DiscoverRequest;
 public record DiscoverWorkspace : DiscoverRequest;
 public record DiscoverCompatibility(string? TargetId=null) : DiscoverRequest;
+public record DiscoverLockStatus(bool Wait=false,int TimeoutSeconds=0) : DiscoverRequest;
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName="action")]
 [JsonDerivedType(typeof(InspectRecord),"record")]
@@ -68,7 +70,7 @@ public record InspectNative(string TargetId,string MethodId,string ExpectedTarge
 public abstract record ExperimentRequest;
 public record PrepareProfilerAttachment(string TargetId,string ExpectedTargetEpoch) : ExperimentRequest;
 public record CreateHypothesis(string Mechanism,string Prediction,IReadOnlyList<string> EvidenceIds) : ExperimentRequest;
-public record ReviseHypothesis(string Id,string ExpectedRevision,string Mechanism,string Prediction,string State,IReadOnlyList<string> EvidenceIds) : ExperimentRequest;
+public record ReviseHypothesis(string Id,string? ExpectedRevision=null,string? Mechanism=null,string? Prediction=null,string? State=null,IReadOnlyList<string>? EvidenceIds=null,IReadOnlyList<string>? AppendEvidenceIds=null) : ExperimentRequest;
 public record CreateCandidate(string Name,string BuildIdentity,IReadOnlyList<string> Components) : ExperimentRequest;
 public record CreatePlan(string ScenarioId,string ScenarioVersion,string InputHash,IReadOnlyList<string> Variants,
     int Blocks=10,int OperationsPerRun=1000,int WarmupBatches=1,string Seed="42",string Profile="quiet-validation",
@@ -93,7 +95,7 @@ public record RegisterQuantileHarnessRuns(string PlanId,IReadOnlyList<QuantileRu
 public record CreateCompilationControl(string CandidateId,string ScenarioId,string HarnessVariant="baseline",int Blocks=10,int OperationsPerRun=1000,int WarmupBatches=1,int MaximumDurationSeconds=60) : ExperimentRequest;
 public record CreateNativeTrial(string CandidateId,string CompilationControlId,int Blocks=10,string Seed="42",int MaximumDurationSeconds=120) : ExperimentRequest;
 public record CreateLiveBenchmarkPlan(string TargetId,string ExpectedTargetEpoch,string ScenarioId,string Variant="baseline",LiveBenchmarkPolicy? Policy=null,
-    string? CalibrationResultId=null,string? MutationId=null,string? CompilationControlId=null,int MaximumDurationSeconds=120) : ExperimentRequest;
+    string? CalibrationResultId=null,string? MutationId=null,string? CompilationControlId=null,int MaximumDurationSeconds=120,bool IncludeAssemblyHashes=false) : ExperimentRequest;
 public record CreateNativeSeries(IReadOnlyList<string> TrialPlanIds,AnalysisPolicy? Analysis=null,bool IndependentSessions=false,string IndependenceJustification="",
     string CarryoverJustification="",int MaximumDurationSeconds=300) : ExperimentRequest;
 public record CreateIndividualLatencyPlan(string ScenarioId,string ScenarioVersion,string InputHash,string Variant,int Operations=100,int WarmupBatches=1,int MaximumDurationSeconds=60,string? CompilationControlId=null,
@@ -138,8 +140,16 @@ public record CreateConfirmationPlan(string SelectedCandidateId,string SourcePat
 [JsonDerivedType(typeof(StartJitDisasm),"capture_jit_disasm")]
 [JsonDerivedType(typeof(StartBenchmarkDotNet),"benchmarkdotnet")]
 [JsonDerivedType(typeof(StartLiveBenchmark),"live_benchmark")]
-public abstract record RunRequest;
+[JsonDerivedType(typeof(StartLiveBenchmarkBatch),"live_benchmark_batch")]
+public abstract record RunRequest
+{
+    public int? WaitMs { get; init; }
+    public int? WaitSeconds { get; init; }
+    public int? QueueTimeoutSeconds { get; init; }
+}
 public record StartLiveBenchmark(string PlanId,string GrantId,string IdempotencyKey) : RunRequest;
+public record StartLiveBenchmarkBatch(string TargetId,string ExpectedTargetEpoch,IReadOnlyList<LiveBenchmarkBatchItem> Scenarios,
+    string GrantId,string IdempotencyKey,LiveBenchmarkPolicy? Policy=null,int MaximumDurationSeconds=300) : RunRequest;
 public record StartBenchmarkDotNet(string ExecutablePath,string GrantId,string IdempotencyKey,string Filter="*",string Job="default",int LaunchCount=2,int MaximumDurationSeconds=600) : RunRequest;
 public record StartProfilerAttachment(string PlanId,string GrantId,string IdempotencyKey) : RunRequest;
 public record ReconcileProfilerAttachment(string OperationId,string GrantId) : RunRequest;

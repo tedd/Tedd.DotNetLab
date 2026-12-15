@@ -25,8 +25,8 @@ public static class ScaffoldService
             throw new LabException("invalid_request", "Engine must be harness or benchmarkdotnet.");
         if (string.IsNullOrWhiteSpace(outputDirectory) || !Path.IsPathFullyQualified(outputDirectory))
             throw new LabException("invalid_path", "Scaffold output directory must be a fully qualified local path.");
-        if (!Regex.IsMatch(scenarioId, @"\A[a-z0-9][a-z0-9_-]{0,63}\z"))
-            throw new LabException("invalid_request", "Scenario ID must match [a-z0-9][a-z0-9_-]{0,63}.");
+        if (!Regex.IsMatch(scenarioId, @"\A[a-z0-9][a-z0-9._-]{0,63}\z") || scenarioId.Contains("..", StringComparison.Ordinal))
+            throw new LabException("invalid_request", "Scenario ID must match [a-z0-9][a-z0-9._-]{0,63} without '..'.");
 
         string fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
         string? root = Path.GetPathRoot(fullDir);

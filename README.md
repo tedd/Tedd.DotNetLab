@@ -52,9 +52,9 @@ DotNetLab retains hypotheses, plans, measurements, and decisions across sessions
 
 | Capability | What it enables |
 | --- | --- |
-| **Live CPU profiling** | EventPipe sample capture, inclusive/exclusive call-stack hotspots, and target execution-window analysis to locate expensive methods. |
-| **Allocations, GC, and runtime events** | Allocation stacks, per-generation GC pauses, runtime counters, contention and JIT events, and correlation of GC suspensions with measured execution windows. |
-| **JIT x64 assembly** | Live native-code snapshots, IL/metadata inspection, `Iced` disassembly, and instruction diffs to investigate inlining, bounds checks, and vectorization. |
+| **Live CPU profiling** | EventPipe sample capture, inclusive/exclusive call-stack hotspots with idle/framework/pattern filters, caller/callee attribution, and target execution-window analysis. |
+| **Allocations, GC, and runtime events** | Per-type allocation breakdowns, symbolized allocation stacks, per-generation GC pauses, runtime counters, contention and JIT events, and GC-suspension window correlation. |
+| **JIT x64 assembly** | Managed `capture_jit_disasm` (with bounds-check, SIMD, allocation-helper, and write-barrier metrics plus parallel queuing) alongside live native-code snapshots, IL/metadata inspection, `Iced` disassembly, and instruction diffs. |
 | **Live C# method replacement** | Import a selected compiled method body and test it through CoreCLR ReJIT while retaining the process and application objects. Supported bodies include instance fields, floating-point arithmetic, arrays, spans, refs, structs, and existing SIMD calls. |
 | **Selected method probes** | Instrument supported methods for invocation counts, normal/exceptional outcomes, and optional timing, with setup validation and original-body restoration. |
 | **Runtime comparisons** | Discover installed .NET runtimes and pin an exact release or preview using `target_runtime_version`. Windows `Core_Root`/`corerun` development builds have a separate quiet-validation workflow. |
@@ -67,12 +67,12 @@ Live native inspection, ReJIT, and probes use the optional C++ CoreCLR `ICorProf
 | --- | --- |
 | **Synchronous and asynchronous harnesses** | Repeatable scenarios with preparation, reset, validation, and cleanup outside measured work; batch timing, completed-operation counts, and scoped allocation measurements. |
 | **BenchmarkDotNet microbenchmarks** | Isolated Release benchmarks with pilot calibration, overhead evaluation, adaptive warmup, repeated measurements, memory diagnostics, and retained full JSON and CSV reports. Generate a project with `scaffold --engine benchmarkdotnet` and run it through `lab.run` action `benchmarkdotnet`. |
-| **Calibrated live benchmarks** | Measure registered synchronous scenarios in a running process with pilot calibration, warmup convergence checks, repeated batches, allocations, and GC/CPU telemetry. Bind each run to its target epoch and active modification; retain raw iterations and aggregate compatible runs per modification. See the [live measurement workflow](docs/harness-integration.md#calibrated-measurements-in-a-running-process). |
-| **A/B and multi-variant comparisons** | Preregistered, seeded randomized complete block designs with fixed inputs, warmup, budgets, primary metrics, and acceptance policies. |
+| **Calibrated live benchmarks & batching** | Measure registered synchronous scenarios in a running process with pilot calibration, warmup convergence checks, repeated batches, allocations, and GC/CPU telemetry. Run single scenarios or batch up to 32 scenarios sequentially under one lease (`live_benchmark_batch`) with a side-by-side summary table. See the [live measurement workflow](docs/harness-integration.md#calibrated-measurements-in-a-running-process). |
+| **A/B, multi-variant, and single-variant plans** | Preregistered, seeded randomized complete block designs with fixed inputs, warmup, budgets, primary metrics, and acceptance policies—plus single-variant diagnostic plans and top-level `baseline_mean`, `candidate_mean`, and `speedup_ratio` summaries. |
 | **Statistical inference** | Paired log-ratio t-intervals for positive costs, absolute-difference analysis for allocations, family-wise error control, and two one-sided tests (TOST) for equivalence. |
 | **Multiple objectives** | Evaluate elapsed cost, throughput, allocation, and qualified GC-overlap objectives together. Primary metrics and mandatory guardrails govern acceptance; Pareto comparisons expose tradeoffs. |
 | **Factorial experiments** | A 2 × 2 design measures each optimization, their combination, conditional effects, and interaction—for example, whether span parsing and buffer pooling reinforce each other. |
-| **Tail latency** | Retain individual-operation observations and compare p50, p95, p99, or p99.9 using paired cluster-bootstrap inference under a declared independence model. |
+| **Tail latency** | Retain individual-operation observations with pre-computed `min`/`p50`/`p95`/`p99`/`max`/`mean` nanosecond summaries, and compare tail quantiles using paired cluster-bootstrap inference under a declared independence model. |
 | **Fresh-build confirmation** | Build baseline and candidate bundles, then compare them in separate, diagnostics-disabled OS processes per randomized block arm. Verify build/runtime identity, correctness, and guardrails before recording an adoption decision. |
 
 The [harness guide](docs/harness-integration.md) covers `ISynchronousScenario`, `IAsynchronousScenario`, application-thread dispatch, and owned-process execution. Live ReJIT results are exploratory; source adoption requires fresh normal-build confirmation.
@@ -97,15 +97,21 @@ The server exposes six base tools and one optional native tool:
 
 | Tool | Purpose |
 | --- | --- |
-| `lab.discover` | Find processes, runtimes, scenarios, profiles, and available capabilities. |
+| `lab.discover` | Find processes (`name_filter`, `process_id`, `only_harness`), auto-register fresh targets for `scenarios`/`capabilities`, inspect profiles, and check/wait on the cross-platform OS measurement mutex (`lock_status`). |
 | `lab.inspect` | Inspect experiment records, stored assemblies, IL, metadata, and live native code. |
-| `lab.experiment` | Register hypotheses, candidates, baselines, and immutable experiment plans. |
-| `lab.run` | Capture traces, execute experiments, analyze evidence, and run fresh-build confirmation. |
-| `lab.query` | Retrieve evidence, measurement windows, notebook records, and bounded artifact slices. |
-| `lab.compare` | Evaluate statistical comparisons, objectives, factorial effects, and confirmation gates. |
+| `lab.experiment` | Register hypotheses (with patch-style `revise_hypothesis`), candidates, baselines, and immutable experiment plans. |
+| `lab.run` | Capture traces, execute plans, run `live_benchmark` / `live_benchmark_batch` / `capture_jit_disasm`, analyze evidence, and run fresh-build confirmation—with optional `wait_ms` / `wait_seconds`, `queue_timeout_seconds`, and `error_detail` diagnostics. |
+| `lab.query` | Retrieve evidence, filtered hotspots, caller/callee attribution, per-type allocation breakdowns, JIT disasm metrics, measurement windows, notebook records, and bounded artifact slices. |
+| `lab.compare` | Evaluate statistical comparisons (with top-level mean and speedup summaries), objectives, factorial effects, and confirmation gates. |
 | `lab.patch` | Preflight and apply supported CIL replacements or probes, then restore the original; enabled with `--enable-native-extension`. |
 
-A local SQLite catalog links hypotheses, baselines, immutable plans, and decisions to SHA-256 content-addressed artifacts. CLI evidence administration supports pinning, export, import, and catalog backup; retained results remain available after agent or controller restarts. Scoped CLI grants bind observation, execution, builds, native changes, and evidence administration to specific targets or plans, expiry times, and operation budgets.
+A local managed SQLite (`Tedd.SQLite3.PCLRaw`) catalog links hypotheses, baselines, immutable plans, and decisions to SHA-256 content-addressed artifacts. CLI evidence administration supports pinning, export, import, and catalog backup; retained results remain available after agent or controller restarts. Scoped CLI grants (`grant`, `grant-scratch`, `renew-grant`, `grant-build`, up to 24h TTL) bind observation, execution, builds, native changes, and evidence administration to specific targets or plans, expiry times, and operation budgets.
+
+### Recent updates
+
+- **v1.4.0 (2026-12-15)** — Multi-scenario `live_benchmark_batch` under one measurement lock; optional `wait_ms` / `wait_seconds` and `queue_timeout_seconds` on `lab.run`; `error_detail` diagnostics on failed/tainted operations; field-level plan/MCP/grant validation and grant-exhaustion budget errors; top-level `baseline_mean` / `candidate_mean` / `speedup_ratio` on `lab.compare`; pre-computed `min`/`p50`/`p95`/`p99`/`max` summaries on `individual_latency_run`; queued parallel `capture_jit_disasm` per scratch directory; on-demand target auto-registration, `name_filter`/`process_id`/`only_harness` discovery, and OS-mutex `lock_status`; compact `assembly_hashes` on MCP responses; 512-DLL assembly footprint budget + `DOTNETLAB_ASSEMBLY_FILTER`; 24-hour grant TTL + `dotnetlab renew-grant`; patch-style `revise_hypothesis`; dotted scenario IDs in `scaffold`; and `idempotency_key` release on `lease_conflict`.
+- **v1.3.0 (2026-12-14)** — Managed `Tedd.SQLite3.PCLRaw` storage backend (eliminating native `e_sqlite3`), per-type `allocations` & symbolized `allocation_stacks`, caller/callee `sampled_method` attribution, hotspot idle/framework/pattern filters, single-variant diagnostic plans, `capture_jit_disasm` summary stripping & unqualified `Type:Method` filters, Antigravity MCP compatibility fixes, and installer running-instance detection (`-StopRunning` / `--stop-running`).
+- **v1.2.0 (2026-12-12)** — Portable MCP schemas, shared-controller scalability, one-shot CLI diagnostics (`dotnetlab disasm`, `hotspots`, `allocations`, `inlining`), and compaction-proof agent skill.
 
 See the [CLI and MCP reference](docs/cli-and-mcp-reference.md), [JSON schemas](schemas/api/v1/), and [evidence guide](docs/evidence-management.md).
 

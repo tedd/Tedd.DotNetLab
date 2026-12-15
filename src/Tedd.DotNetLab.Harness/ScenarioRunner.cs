@@ -225,6 +225,14 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
         if(request.RetainIndividualLatencies&&request.OperationCount>10000)
             throw new LabException("resource_limit","Individual-latency retention is bounded to 10000 operations.");
     }
+    private static string FormatScenarioException(Exception e)
+    {
+        if (e is LabException) return e.Message;
+        string? topFrame = e.StackTrace?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
+        string detail = $"{e.GetType().Name}: {e.Message}";
+        if (!string.IsNullOrEmpty(topFrame)) detail += " | " + topFrame;
+        return detail.Length <= 2048 ? detail : detail[..2048];
+    }
     private static Measurement RunSync(ISynchronousScenario scenario,RunRequest request,CancellationToken token)
     {
         var descriptor = scenario.Describe();
@@ -282,7 +290,7 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
                 individual is null?null:new("harness_sync_individual_stopwatch/v1","individual_operation_latency",Stopwatch.Frequency,individual),
                 telemetry);
         }
-        catch (Exception e) when (e is not OutOfMemoryException) { failure = e.Message; }
+        catch (Exception e) when (e is not OutOfMemoryException) { failure = FormatScenarioException(e); }
         finally
         {
             try { scenario.Cleanup(); }
@@ -339,7 +347,7 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
                 individual is null?null:new("harness_async_individual_stopwatch/v1","individual_operation_latency",Stopwatch.Frequency,individual),
                 telemetry);
         }
-        catch (Exception e) when (e is not OutOfMemoryException) { failure = e.Message; }
+        catch (Exception e) when (e is not OutOfMemoryException) { failure = FormatScenarioException(e); }
         finally
         {
             try { await scenario.CleanupAsync(); }

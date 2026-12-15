@@ -221,19 +221,20 @@ public sealed partial class LabService
         {
             build = Record<NormalBuild>(buildId, "normal_build");
             AuthorizeBuildDisasmGrant(grant, build);
-            leaseTarget = new("jit-disasm-" + build.Id, 0, 0, "jit-disasm-" + build.Id, build.RuntimeVersion, "X64");
         }
         else
         {
             verifiedScratchDll = AuthorizeScratchExecutable(grant, executablePath!);
-            leaseTarget = new("jit-disasm-" + grant.TargetId, 0, 0, "jit-disasm-" + grant.TargetId, RuntimeSupport.Current, "X64");
         }
+        EnsureGrantBudget(grant, 1);
 
         string requestHash = Wire.Hash(new
         {
             methodFilter, scenarioId, variant, grantId, buildId, executablePath = verifiedScratchDll,
             operations, warmupBatches, tieredPgo, maximumDurationSeconds
         });
+        string leaseScope = "jit-disasm-" + Wire.Hash(new { scope = build?.Id ?? grant.TargetId, requestHash, idempotencyKey })[..24];
+        leaseTarget = new(leaseScope, 0, 0, leaseScope, build?.RuntimeVersion ?? RuntimeSupport.Current, "X64");
 
         return Start("jit_disasm", leaseTarget, idempotencyKey, requestHash, async (op, cancellation) =>
         {

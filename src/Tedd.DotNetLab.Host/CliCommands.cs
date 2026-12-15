@@ -61,7 +61,7 @@ internal static class CliCommands
           allocations <workspace> <pid-or-capture-or-analysis-id> [options]
           inlining <workspace> <pid-or-capture-or-analysis-id> [options]
           capture <workspace> <pid> <profile> <seconds>
-          grant / grant-scratch / grant-build / grant-profiler-attach / ...
+          grant / grant-scratch / renew-grant / grant-build / grant-profiler-attach / ...
 
         Run 'dotnetlab <command> --help' for command-specific options.
         """;
@@ -82,6 +82,8 @@ internal static class CliCommands
             "Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force]",
         "grant-scratch" =>
             "Usage: dotnetlab grant-scratch <workspace> <scratch-dir> [observe|execute_registered_scenario] <seconds> <maximum-operations>",
+        "renew-grant" =>
+            "Usage: dotnetlab renew-grant <workspace> <grant-id> <seconds> [additional-operations]",
         "capture" =>
             "Usage: dotnetlab capture <workspace> <pid> <profile> <seconds>",
         _ => GeneralHelp()
@@ -180,6 +182,13 @@ internal static class CliCommands
         {
             stdout.AppendLine(Wire.Serialize(service.IssueBuildGrant(args[2],
                 int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture))));
+            return (0, stdout.ToString());
+        }
+        if (command == "renew-grant" && args.Length is 4 or 5)
+        {
+            int? additionalOps = args.Length == 5 ? int.Parse(args[4], CultureInfo.InvariantCulture) : null;
+            stdout.AppendLine(Wire.Serialize(service.RenewGrant(args[2],
+                int.Parse(args[3], CultureInfo.InvariantCulture), additionalOps)));
             return (0, stdout.ToString());
         }
         if (command == "import" && args.Length == 4)

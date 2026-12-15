@@ -355,6 +355,27 @@
           "items": {
             "type": "string"
           }
+        },
+        "baseline_mean": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "candidate_mean": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "speedup_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -392,6 +413,27 @@
     "input_run_count": {
       "type": [
         "integer",
+        "null"
+      ],
+      "default": null
+    },
+    "baseline_mean": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "default": null
+    },
+    "candidate_mean": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "default": null
+    },
+    "speedup_ratio": {
+      "type": [
+        "number",
         "null"
       ],
       "default": null

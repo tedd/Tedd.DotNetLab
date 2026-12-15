@@ -82,9 +82,35 @@ public sealed partial class LabService : IAsyncDisposable
         if(Catalog.Get(id).Kind!="target") throw new LabException("invalid_request","Expected a target ID.");
         return Catalog.Get<TargetInfo>(id);
     }
-    public async Task<HarnessHandshake> ScenariosAsync(string targetId,CancellationToken cancellation)
+    public TargetInfo ResolveTarget(string? targetId,int? processId=null)
     {
-        var target=Target(targetId);
+        if(string.IsNullOrWhiteSpace(targetId)&&processId is null)
+            throw new LabException("invalid_request","Provide target_id or process_id.");
+        if(processId is <=0)
+            throw new LabException("invalid_request","process_id must be a positive integer.");
+        if(!string.IsNullOrWhiteSpace(targetId))
+        {
+            TargetInfo resolved;
+            try { resolved=Target(targetId); }
+            catch(LabException e) when(e.Code=="record_not_found")
+            {
+                Discover();
+                resolved=Target(targetId);
+            }
+            if(processId.HasValue&&resolved.Identity.ProcessId!=processId.Value)
+                throw new LabException("invalid_request","Provided target_id and process_id refer to different processes.");
+            return resolved;
+        }
+        var matches=Discover().Where(t=>t.Identity.ProcessId==processId!.Value).ToArray();
+        if(matches.Length==0)
+            throw new LabException("target_gone",$"No discoverable .NET process found for process_id {processId!.Value}.");
+        return matches[0];
+    }
+    public Task<HarnessHandshake> ScenariosAsync(string targetId,CancellationToken cancellation)=>
+        ScenariosAsync(targetId,null,cancellation);
+    public async Task<HarnessHandshake> ScenariosAsync(string? targetId,int? processId,CancellationToken cancellation)
+    {
+        var target=ResolveTarget(targetId,processId);
         targets.Verify(target.Identity,target.Identity.Epoch);
         var handshake=await harness.HandshakeAsync(target.Identity,cancellation);
         if(handshake.Target.StartTimeUtcTicks!=target.Identity.StartTimeUtcTicks||handshake.Target.ProcessId!=target.Identity.ProcessId)
@@ -94,7 +120,7 @@ public sealed partial class LabService : IAsyncDisposable
             ["harness"]=new(handshake.Tainted?CapabilityState.Blocked:CapabilityState.Supported,
                 handshake.Tainted?"Target is tainted.":"Registered scenario handshake verified.")
         };
-        Upsert(targetId,"target",target with { Identity=handshake.Target,Capabilities=capabilities });
+        Upsert(target.Identity.Id,"target",target with { Identity=handshake.Target,Capabilities=capabilities });
         return handshake;
     }
     // This entry point is for the local CLI. It is not an MCP tool.
@@ -102,16 +128,32 @@ public sealed partial class LabService : IAsyncDisposable
     {
         if(permission is not (Permission.Observe or Permission.ExecuteRegisteredScenario or Permission.InspectLiveCode))
             throw new LabException("capability_unsupported","Live inspection and mutation grants require a certified profiler.");
-        if(seconds is <1 or >3600||maximumOperations is <1 or >100000)
-            throw new LabException("invalid_request","Grant budget is invalid.");
-        var target=Target(targetId).Identity;
-        if(permission==Permission.InspectLiveCode&&Target(targetId).Capabilities["native_inspection"].State!=CapabilityState.Supported)
+        if(seconds is <1 or >86400||maximumOperations is <1 or >100000)
+            throw new LabException("invalid_request",$"Grant budget is invalid (seconds must be in [1, 86400], got {seconds}; maximum_operations must be in [1, 100000], got {maximumOperations}).");
+        var target=ResolveTarget(targetId).Identity;
+        if(permission==Permission.InspectLiveCode&&Target(target.Id).Capabilities["native_inspection"].State!=CapabilityState.Supported)
             throw new LabException("capability_unsupported","Verify the profiler qualification before issuing an inspection grant.");
         targets.Verify(target,target.Epoch);
         var grant=new Grant(Wire.Id("grant"),Catalog.Root,target.Id,target.StartTimeUtcTicks,permission,
             DateTimeOffset.UtcNow.AddSeconds(seconds),maximumOperations);
         Catalog.Put(grant.Id,"grant",grant);
         return grant;
+    }
+    // Local CLI only: issues a renewed grant copying an existing grant's scope with an extended expiration and optional budget.
+    public Grant RenewGrant(string grantId,int seconds,int? maximumOperations=null)
+    {
+        if(seconds is <1 or >86400)
+            throw new LabException("invalid_request",$"Grant renewal seconds must be in [1, 86400], got {seconds}.");
+        if(maximumOperations is <1 or >100000)
+            throw new LabException("invalid_request",$"maximum_operations must be in [1, 100000], got {maximumOperations}.");
+        var record=Catalog.Get(grantId);
+        if(record.Kind!="grant") throw new LabException("invalid_request","Expected an issued grant ID.");
+        var existing=Catalog.Get<Grant>(grantId);
+        if(existing.Workspace!=Catalog.Root) throw new LabException("permission_denied","Grant belongs to a different workspace.");
+        int nextMax=maximumOperations??existing.MaximumOperations;
+        var renewed=existing with { Id=Wire.Id("grant"),ExpiresAt=DateTimeOffset.UtcNow.AddSeconds(seconds),MaximumOperations=nextMax };
+        Catalog.Put(renewed.Id,"grant",renewed);
+        return renewed;
     }
     private Grant Authorize(string grantId,TargetIdentity target,Permission permission)
     {
@@ -131,6 +173,23 @@ public sealed partial class LabService : IAsyncDisposable
         var result=new Hypothesis(id??Wire.Id("hyp"),mechanism,prediction,state,evidence);
         Catalog.Put(result.Id,"hypothesis",result,expectedRevision);
         return result;
+    }
+    public Hypothesis ReviseHypothesis(string id,long? expectedRevision=null,string? mechanism=null,string? prediction=null,
+        string? state=null,IReadOnlyList<string>? evidence=null,IReadOnlyList<string>? appendEvidence=null)
+    {
+        var record=Catalog.Get(id);
+        if(record.Kind!="hypothesis") throw new LabException("invalid_request","Expected a hypothesis ID.");
+        var current=Catalog.Get<Hypothesis>(id);
+        IReadOnlyList<string> nextEvidence=evidence??current.EvidenceIds;
+        if(appendEvidence is { Count:>0 })
+            nextEvidence=nextEvidence.Concat(appendEvidence).Distinct(StringComparer.Ordinal).ToArray();
+        return Hypothesis(
+            mechanism??current.Mechanism,
+            prediction??current.Prediction,
+            nextEvidence,
+            id,
+            expectedRevision??record.Revision,
+            state??current.State);
     }
     public Candidate Candidate(string name,string buildIdentity,IReadOnlyList<string> components)
     {
@@ -219,6 +278,16 @@ public sealed partial class LabService : IAsyncDisposable
             return true;
         });
     }
+    private void EnsureGrantBudget(Grant grant,int requiredOperations)
+    {
+        int used=Catalog.GrantUsedOperations(grant.Id);
+        int remaining=Math.Max(0,grant.MaximumOperations-used);
+        if(remaining<requiredOperations)
+            throw new LabException(
+                "permission_denied",
+                $"Grant '{grant.Id}' operation budget insufficient ({used}/{grant.MaximumOperations} operations used; remaining_operations={remaining}, required_operations={requiredOperations}).",
+                $"Issue a new grant with at least {requiredOperations} operations (for scratch harnesses, use dotnetlab grant-scratch <workspace> <scratch-dir> {grant.Permission.ToString().ToLowerInvariant()} <seconds> <max-ops>).");
+    }
     public async Task<Operation> StartExecutionAsync(string targetId,long epoch,string planId,string grantId,
         string key,CancellationToken cancellation,string? observationGrantId=null)
     {
@@ -227,9 +296,11 @@ public sealed partial class LabService : IAsyncDisposable
         var grant=await AuthorizeTargetOrScratchAsync(grantId,initial,Permission.ExecuteRegisteredScenario,null,cancellation);
         if(Catalog.Get(planId).Kind!="plan") throw new LabException("invalid_request","Expected frozen plan ID.");
         var plan=Catalog.Get<ExperimentPlan>(planId); Policies.Validate(plan);
+        EnsureGrantBudget(grant,checked(plan.Blocks*plan.Variants.Count));
         if(plan.Baseline is not null) await VerifyBaselineAsync(plan.Baseline,cancellation);
         bool hasCapture=Profiles.Resolve(plan.Profile).Providers.Count>0;
         Grant? observationGrant=!hasCapture?null:await AuthorizeTargetOrScratchAsync(observationGrantId??throw new LabException("permission_denied","Diagnostic execution requires a separate observation grant."),initial,Permission.Observe,null,cancellation);
+        if(observationGrant is not null) EnsureGrantBudget(observationGrant,1);
         var handshake=await ScenariosAsync(targetId,cancellation);
         if(handshake.Target.Epoch!=epoch) throw new LabException("stale_epoch","Scenario epoch differs from the frozen execution request.");
         if(handshake.Tainted) throw new LabException("target_tainted","Harness is tainted.");
@@ -351,10 +422,20 @@ public sealed partial class LabService : IAsyncDisposable
                 Catalog.Put(execution.Id,"execution",execution with { State="failed",RunIds=runIds.ToArray(),
                     EndedAt=DateTimeOffset.UtcNow,Failure=code,CaptureId=captureId },revision);
                 bool quiescent=e is LabException failure && failure.Code is "scenario_failed" or "permission_denied" or "invalid_measurement";
-                Catalog.Transition(op.Id,quiescent?OperationState.Failed:OperationState.Tainted,execution.Id,code);
+                Catalog.Transition(op.Id,quiescent?OperationState.Failed:OperationState.Tainted,execution.Id,code,FormatErrorDetail(e));
                 return quiescent;
             }
         });
+    }
+    private static string FormatErrorDetail(Exception e)
+    {
+        string detail=e is LabException?e.Message:$"{e.GetType().Name}: {e.Message}";
+        if(e is not LabException)
+        {
+            string? topFrame=e.StackTrace?.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
+            if(!string.IsNullOrEmpty(topFrame)) detail+=" | "+topFrame;
+        }
+        return detail.Length<=2048?detail:detail[..2048];
     }
     private Operation Start(string kind,TargetIdentity target,string key,string hash,Func<Operation,CancellationToken,Task<bool>> action,
         string? recoverySourceOperationId=null)
@@ -373,7 +454,12 @@ public sealed partial class LabService : IAsyncDisposable
                 if(recoverySourceOperationId is null) Catalog.AcquireLease(target.Id,operation.Id);
                 else Catalog.AcquireMutationRecoveryLease(target.Id,operation.Id,recoverySourceOperationId);
             }
-            catch(LabException e) { Catalog.Transition(operation.Id,OperationState.Failed,error:e.Code); throw; }
+            catch(LabException e)
+            {
+                if(e.Code=="lease_conflict") Catalog.ReleaseIdempotencyOnConflict("local",key,operation.Id);
+                Catalog.Transition(operation.Id,OperationState.Failed,error:e.Code,errorDetail:e.Message);
+                throw;
+            }
             var job=new Job();
             jobs[operation.Id]=job;
             Catalog.Transition(operation.Id,OperationState.Running);
@@ -388,7 +474,7 @@ public sealed partial class LabService : IAsyncDisposable
                         Catalog.Put(operation.Id+"-failure","stack_analysis_failure",new { code,error_type=e.GetType().Name,
                             message=e.Message.Length>4096?e.Message[..4096]:e.Message });
                     if(!Lifecycle.Terminal(Catalog.GetOperation(operation.Id).State))
-                        Catalog.Transition(operation.Id,kind is "execution" or "mutation" or "mutation_recovery" or "individual_latencies" or "live_benchmark" or "profiler_attach"?OperationState.Tainted:OperationState.Failed,error:code);
+                        Catalog.Transition(operation.Id,kind is "execution" or "mutation" or "mutation_recovery" or "individual_latencies" or "live_benchmark" or "profiler_attach"?OperationState.Tainted:OperationState.Failed,error:code,errorDetail:FormatErrorDetail(e));
                 }
                 finally
                 {

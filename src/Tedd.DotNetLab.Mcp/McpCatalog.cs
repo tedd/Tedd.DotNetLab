@@ -282,7 +282,7 @@ public static class McpCatalog
             obj["type"] = "object";
     }
 
-    public static string DescribeSchemaMismatch(Type requestType, string rawJson, bool mcpSurface)
+    public static string DescribeSchemaMismatch(Type requestType, string rawJson, bool mcpSurface, JsonException? exception = null)
     {
         string discriminatorName = requestType.GetCustomAttribute<JsonPolymorphicAttribute>()?.TypeDiscriminatorPropertyName ?? "action";
         string? suppliedAction = null;
@@ -311,7 +311,7 @@ public static class McpCatalog
             .ToArray();
 
         if (derived.Length == 0)
-            return DescribeConcreteRecord(requestType, null, null, suppliedKeys);
+            return DescribeConcreteRecord(requestType, null, null, suppliedKeys, exception);
 
         if (string.IsNullOrEmpty(suppliedAction))
         {
@@ -326,10 +326,10 @@ public static class McpCatalog
             return $"Request does not match the action schema: unknown {discriminatorName} '{suppliedAction}'. Valid values: [{actions}].";
         }
 
-        return DescribeConcreteRecord(match.DerivedType, discriminatorName, suppliedAction, suppliedKeys);
+        return DescribeConcreteRecord(match.DerivedType, discriminatorName, suppliedAction, suppliedKeys, exception);
     }
 
-    private static string DescribeConcreteRecord(Type concreteType, string? discriminatorName, string? discriminatorValue, HashSet<string>? suppliedKeys)
+    private static string DescribeConcreteRecord(Type concreteType, string? discriminatorName, string? discriminatorValue, HashSet<string>? suppliedKeys, JsonException? exception = null)
     {
         var ctor = concreteType.GetConstructors().OrderByDescending(c => c.GetParameters().Length).FirstOrDefault();
         if (ctor is null)
@@ -349,6 +349,13 @@ public static class McpCatalog
             if (!param.HasDefaultValue)
                 required.Add(snake);
         }
+        foreach (var prop in concreteType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!prop.CanWrite) continue;
+            string snake = JsonNamingPolicy.SnakeCaseLower.ConvertName(prop.Name);
+            if (!allowed.Contains(snake, StringComparer.Ordinal))
+                allowed.Add(snake);
+        }
 
         var details = new List<string>();
         if (suppliedKeys is not null)
@@ -359,6 +366,11 @@ public static class McpCatalog
             var missing = required.Where(r => !suppliedKeys.Contains(r)).ToArray();
             if (missing.Length > 0)
                 details.Add("missing required: [" + string.Join(", ", missing) + "]");
+        }
+        if (details.Count == 0 && exception is not null)
+        {
+            string? path = string.IsNullOrWhiteSpace(exception.Path) ? null : exception.Path;
+            details.Add(path is not null ? $"invalid value at {path}: {exception.Message}" : exception.Message);
         }
 
         string label = discriminatorValue is not null ? $" for {discriminatorName} '{discriminatorValue}'" : "";

@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Tedd.DotNetLab.Analysis.Runtime;
+using Tedd.DotNetLab.Analysis.Statistics;
 using Tedd.DotNetLab.Application;
+using Tedd.DotNetLab.Collector.EventPipe;
 using Tedd.DotNetLab.Contracts;
 using Tedd.DotNetLab.Domain;
 using Tedd.DotNetLab.Host;
@@ -342,6 +344,517 @@ public sealed class FeedbackImprovementsTests
 
         var err = await Assert.ThrowsAsync<LabException>(() => service.ArtifactSliceAsync(art.Id, 0, 48129));
         Assert.Equal("resource_limit", err.Code);
+    }
+
+    private sealed class StubTargetRegistry(IReadOnlyList<TargetInfo> items) : ITargetRegistry
+    {
+        public IReadOnlyList<TargetInfo> Discover() => items;
+        public void Verify(TargetIdentity identity, long expectedEpoch) { }
+    }
+
+    [Fact, Case("UT-DISCOVER-FILTER-001", "FR-DISCOVER", "M1", "Unit")]
+    public async Task DiscoverTargets_NameFilter_FiltersReturnedRows()
+    {
+        using var workspace = new TestWorkspace();
+        var caps = new Dictionary<string, Capability>
+        {
+            ["eventpipe"] = new(CapabilityState.Unknown, "test"),
+            ["harness"] = new(CapabilityState.Unknown, "test"),
+            ["native_inspection"] = new(CapabilityState.Unsupported, "test")
+        };
+        var stub = new StubTargetRegistry([
+            new(new("target-a", 1001, 1, "target-a", "10.0.0", "X64"), "Corvenia.MSSQL_MCP", caps),
+            new(new("target-b", 1002, 2, "target-b", "10.0.0", "X64"), "ScratchBench", caps),
+            new(new("target-c", 1003, 3, "target-c", "10.0.0", "X64"), "Corvenia.MSSQL_MCP", caps)
+        ]);
+        await using var service = new LabService(workspace.Root, targetRegistry: stub);
+        var tools = new LabTools(service);
+
+        var all = await tools.Discover(new DiscoverTargets());
+        Assert.Equal("ok", all.Status);
+        Assert.Equal(3, all.Data!.Value.GetProperty("rows").GetArrayLength());
+
+        var filtered = await tools.Discover(new DiscoverTargets(NameFilter: "scratch"));
+        Assert.Equal("ok", filtered.Status);
+        var rows = filtered.Data!.Value.GetProperty("rows");
+        Assert.Equal(1, rows.GetArrayLength());
+        Assert.Equal("ScratchBench", rows[0].GetProperty("name").GetString());
+        Assert.Equal("target-b", rows[0].GetProperty("target_id").GetString());
+    }
+
+    [Fact, Case("IT-DISCOVER-AUTOREG-001", "FR-DISCOVER", "M1", "Integration")]
+    public async Task DiscoverScenarios_AutoRegistersTargetIdAndAcceptsProcessId()
+    {
+        using var workspace = new TestWorkspace();
+        await using var service = new LabService(workspace.Root);
+        using var target = await CaptureTests.StartTarget(workspace.Root);
+        try
+        {
+            var tools = new LabTools(service);
+            // Compute the target_id directly without calling lab_discover targets first
+            long startTicks = ProcessIdentity.StartTimeUtcTicks(target);
+            string targetId = "target-" + Wire.Hash(new { pid = target.Id, start = startTicks })[..24];
+
+            // 1. Direct scenarios call with unregistered target_id auto-discovers and succeeds
+            var byTargetId = await tools.Discover(new DiscoverScenarios(TargetId: targetId));
+            Assert.Equal("ok", byTargetId.Status);
+            Assert.Equal(targetId, byTargetId.Data!.Value.GetProperty("target").GetProperty("id").GetString());
+
+            // 2. Scenarios call with process_id only (no target_id) also succeeds
+            var byPid = await tools.Discover(new DiscoverScenarios(ProcessId: target.Id));
+            Assert.Equal("ok", byPid.Status);
+            Assert.Equal(targetId, byPid.Data!.Value.GetProperty("target").GetProperty("id").GetString());
+        }
+        finally { if (!target.HasExited) target.Kill(true); await target.WaitForExitAsync(); }
+    }
+
+    [Fact, Case("IT-GRANT-BUDGET-001", "FR-GRANT", "M1", "Integration")]
+    public async Task GrantExhaustion_ReportsUsedRemainingAndRequiredOperations()
+    {
+        using var workspace = new TestWorkspace();
+        await using var service = new LabService(workspace.Root);
+        using var target = await CaptureTests.StartTarget(workspace.Root);
+        try
+        {
+            var handshake = await service.ScenariosAsync(null, target.Id, CancellationToken.None);
+            var scenario = handshake.Scenarios.Single(s => s.Id == "cpu-sum");
+            var plan = service.Plan(new("", scenario.Id, scenario.Version, scenario.InputHash, scenario.Variants,
+                Blocks: 3, OperationsPerRun: 10, WarmupBatches: 0, Seed: 1, Profile: "quiet-validation",
+                IndependentBlocks: false, IndependenceJustification: "descriptive", Confirmatory: false,
+                MaximumDurationSeconds: 30, Analysis: new()));
+
+            // Grant only allows 4 ops, but plan requires 3 * 2 = 6 ops
+            var grant = service.IssueGrant(handshake.Target.Id, Permission.ExecuteRegisteredScenario, 60, 4);
+            service.Catalog.UseGrant(grant);
+            service.Catalog.UseGrant(grant);
+
+            // Pre-flight check in StartExecutionAsync reports 2/4 used, remaining=2, required=6
+            var preflightErr = await Assert.ThrowsAsync<LabException>(() =>
+                service.StartExecutionAsync(handshake.Target.Id, handshake.Target.Epoch, plan.Id, grant.Id, "budget-check", CancellationToken.None));
+            Assert.Equal("permission_denied", preflightErr.Code);
+            Assert.Contains("2/4", preflightErr.Message);
+            Assert.Contains("remaining_operations=2", preflightErr.Message);
+            Assert.Contains("required_operations=6", preflightErr.Message);
+
+            // Exhaust the grant via UseGrant and verify actionable error
+            service.Catalog.UseGrant(grant);
+            service.Catalog.UseGrant(grant);
+            var useErr = Assert.Throws<LabException>(() => service.Catalog.UseGrant(grant));
+            Assert.Equal("permission_denied", useErr.Code);
+            Assert.Contains("4/4", useErr.Message);
+            Assert.Contains("remaining_operations=0", useErr.Message);
+            Assert.Contains("required_operations=1", useErr.Message);
+        }
+        finally { if (!target.HasExited) target.Kill(true); await target.WaitForExitAsync(); }
+    }
+
+    [Fact, Case("UT-COMPARE-SUMMARY-001", "FR-STATS", "M1", "Unit")]
+    public void Compare_SurfacesBaselineCandidateMeansAndSpeedupRatioEvenWhenExploratory()
+    {
+        var pairs = Enumerable.Range(0, 12).Select(i =>
+            new CostPair($"b{i}", $"b{i}", 100.0 + i * 0.5, 20.0 + i * 0.1, $"rb{i}", $"rc{i}")).ToArray();
+        var cmp = StatisticalEngine.Paired(pairs, new AnalysisPolicy(), independent: false);
+        Assert.Equal(EffectClass.Inconclusive, cmp.EffectClass);
+        Assert.NotNull(cmp.Ratio);
+        Assert.NotNull(cmp.BaselineMean);
+        Assert.NotNull(cmp.CandidateMean);
+        Assert.NotNull(cmp.SpeedupRatio);
+        Assert.InRange(cmp.BaselineMean!.Value, 102.0, 103.5);
+        Assert.InRange(cmp.CandidateMean!.Value, 20.0, 21.0);
+        Assert.InRange(cmp.SpeedupRatio!.Value, 4.9, 5.1);
+
+        var policy = Metrics.Primary(new ExperimentPlan("p", "s", "1", "h", ["baseline", "candidate"], 12, 100, 0, 1, "quiet-validation", false, "exploratory", false, 30, new()));
+        string scope = Metrics.Define(policy.Metric).Scope;
+        var metricPairs = pairs.Select(p => new MetricPair(p.BlockId, p.ClusterId,
+            new MetricValue(policy.Metric, Availability.Available, p.Baseline, policy.Unit, policy.ObservationKind, scope),
+            new MetricValue(policy.Metric, Availability.Available, p.Candidate, policy.Unit, policy.ObservationKind, scope),
+            p.BaselineRunId, p.CandidateRunId)).ToArray();
+        var effect = ObjectiveEngine.Evaluate(policy, new AnalysisPolicy(), metricPairs, independent: false);
+        Assert.Equal(EffectClass.Inconclusive, effect.EffectClass);
+        Assert.NotNull(effect.BaselineMean);
+        Assert.NotNull(effect.CandidateMean);
+        Assert.NotNull(effect.SpeedupRatio);
+        Assert.InRange(effect.SpeedupRatio!.Value, 4.9, 5.1);
+    }
+
+    [Fact, Case("UT-LOCK-STATUS-001", "FR-DISCOVER", "M1", "Unit")]
+    public async Task DiscoverLockStatus_ReportsOsMutexAndWaitsUntilReleased()
+    {
+        using var workspace = new TestWorkspace();
+        var gate = new ParserMeasurementGate();
+        await using var service = new LabService(workspace.Root, activityScheduler: gate);
+
+        var held = await gate.EnterMeasurementAsync();
+        try
+        {
+            var busy = await service.MeasurementLockStatusAsync(wait: false);
+            Assert.True(busy.Busy);
+            Assert.False(busy.Available);
+            Assert.True(busy.MachineMutexHeld);
+            Assert.True(busy.HeldByThisController);
+            Assert.Equal(MachineMutex.MeasurementName, busy.MutexName);
+
+            // Release the OS mutex in background and verify wait succeeds
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(250);
+                held.Dispose();
+            });
+            var waited = await service.MeasurementLockStatusAsync(wait: true, timeoutSeconds: 5);
+            Assert.False(waited.TimedOut);
+            Assert.True(waited.Available);
+            Assert.False(waited.MachineMutexHeld);
+            Assert.True(waited.WaitedMilliseconds > 0);
+        }
+        finally { held.Dispose(); }
+
+        // MCP surface smoke test
+        var tools = new LabTools(service);
+        var mcp = await tools.Discover(new DiscoverLockStatus());
+        Assert.Equal("ok", mcp.Status);
+        Assert.True(mcp.Data!.Value.TryGetProperty("available", out _));
+        Assert.True(mcp.Data!.Value.TryGetProperty("busy", out _));
+        Assert.Equal(MachineMutex.MeasurementName, mcp.Data!.Value.GetProperty("mutex_name").GetString());
+    }
+
+    [Fact, Case("IT-JIT-DISASM-QUEUE-001", "FR-DISASM", "M1", "Integration")]
+    public async Task JitDisasm_ParallelSubmissionsOnSameScratchDir_QueueWithoutLeaseConflict()
+    {
+        using var workspace = new TestWorkspace();
+        string scratchDir = Path.Combine(workspace.Root, "scratch-disasm");
+        var scaffold = ScaffoldService.Create(scratchDir, "scratch-bench", overwrite: true);
+        var psi = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = scratchDir,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        psi.Environment["TEMP"] = workspace.Root;
+        psi.Environment["TMP"] = workspace.Root;
+        psi.ArgumentList.Add("build");
+        psi.ArgumentList.Add(scaffold.ProjectPath);
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add("Release");
+        psi.ArgumentList.Add("-nologo");
+        psi.ArgumentList.Add("-v");
+        psi.ArgumentList.Add("q");
+        using var buildProcess = Process.Start(psi)!;
+        string buildStdout = await buildProcess.StandardOutput.ReadToEndAsync();
+        string buildStderr = await buildProcess.StandardError.ReadToEndAsync();
+        await buildProcess.WaitForExitAsync();
+        Assert.True(buildProcess.ExitCode == 0, $"Build failed:\n{buildStderr}\n{buildStdout}");
+
+        string dllPath = Path.Combine(scratchDir, "bin", "Release", "net10.0", "ScratchBench.dll");
+        await using var service = new LabService(workspace.Root);
+        var grant = service.IssueScratchGrant(scratchDir, Permission.ExecuteRegisteredScenario, 120, 10);
+
+        // Submit two capture_jit_disasm operations in parallel against the same scratch dir
+        var op1 = service.StartJitDisasm("*Execute*", "scratch-bench", "baseline", grant.Id, "parallel-disasm-1", executablePath: dllPath, operations: 100, warmupBatches: 1, maximumDurationSeconds: 60);
+        var op2 = service.StartJitDisasm("*Execute*", "scratch-bench", "candidate", grant.Id, "parallel-disasm-2", executablePath: dllPath, operations: 100, warmupBatches: 1, maximumDurationSeconds: 60);
+
+        var done1 = await ServiceTests.Wait(service, op1.Id);
+        var done2 = await ServiceTests.Wait(service, op2.Id);
+        Assert.True(done1.State == OperationState.Completed, $"op1 state={done1.State} error={done1.ErrorCode}");
+        Assert.True(done2.State == OperationState.Completed, $"op2 state={done2.State} error={done2.ErrorCode}");
+    }
+
+    [Fact, Case("UT-OP-ERRORDETAIL-001", "FR-OPS", "M1", "Unit")]
+    public async Task Operation_ErrorDetail_PersistedAndReturnedOnFailedOperations()
+    {
+        using var workspace = new TestWorkspace();
+        await using var service = new LabService(workspace.Root);
+        var tools = new LabTools(service);
+
+        var op = service.Catalog.Accept("local", "err-detail-1", Wire.Hash("err-detail-1"), "execution", "target-x");
+        service.Catalog.Transition(op.Id, OperationState.Running);
+        service.Catalog.Transition(op.Id, OperationState.Tainted, error: "scenario_failed",
+            errorDetail: "InvalidDataException: Frame header mismatch | at MyBench.ExecuteBatch(Int64 count)");
+
+        var status = await tools.Run(new OperationStatus(op.Id));
+        Assert.Equal("ok", status.Status);
+        Assert.Equal("tainted", status.Data!.Value.GetProperty("state").GetString());
+        Assert.Equal("scenario_failed", status.Data!.Value.GetProperty("error_code").GetString());
+        Assert.Contains("InvalidDataException: Frame header mismatch", status.Data!.Value.GetProperty("error_detail").GetString());
+
+        var queried = await tools.Query(new QueryOperation(op.Id));
+        Assert.Equal("ok", queried.Status);
+        Assert.Contains("Frame header mismatch", queried.Data!.Value.GetProperty("error_detail").GetString());
+
+        // Completed operation has no error_detail
+        var okOp = service.Catalog.Accept("local", "err-detail-ok", Wire.Hash("err-detail-ok"), "execution", "target-y");
+        service.Catalog.Transition(okOp.Id, OperationState.Running);
+        service.Catalog.Transition(okOp.Id, OperationState.Completed, resultId: "res-1");
+        var okStatus = await tools.Run(new OperationStatus(okOp.Id));
+        Assert.False(okStatus.Data!.Value.TryGetProperty("error_detail", out _));
+    }
+
+    [Fact, Case("UT-PLAN-VALIDATION-001", "FR-PLAN", "M1", "Unit")]
+    public async Task LiveBenchmarkAndLatencyPlan_FieldLevelValidationErrors()
+    {
+        var warmupErr = Assert.Throws<LabException>(() => new LiveBenchmarkPolicy(MinimumWarmupIterations: 3).Validate());
+        Assert.Equal("invalid_plan", warmupErr.Code);
+        Assert.Contains("policy.minimum_warmup_iterations", warmupErr.Message);
+        Assert.Contains("got 3", warmupErr.Message);
+
+        var iterErr = Assert.Throws<LabException>(() => new LiveBenchmarkPolicy(MeasurementIterations: 2).Validate());
+        Assert.Equal("invalid_plan", iterErr.Code);
+        Assert.Contains("policy.measurement_iterations", iterErr.Message);
+        Assert.Contains("got 2", iterErr.Message);
+
+        using var workspace = new TestWorkspace();
+        await using var service = new LabService(workspace.Root);
+        var latErr = Assert.Throws<LabException>(() =>
+            service.CreateIndividualLatencyPlan("s", "1", "h", "baseline", operations: 20000));
+        Assert.Equal("invalid_plan", latErr.Code);
+        Assert.Contains("operations", latErr.Message);
+        Assert.Contains("20000", latErr.Message);
+    }
+
+    [Fact, Case("UT-DISCOVER-CAP-001", "FR-DISCOVER", "M1", "Unit")]
+    public async Task DiscoverTargets_ProcessIdFilter_AndCapabilitiesAutoRegister()
+    {
+        using var workspace = new TestWorkspace();
+        var caps = new Dictionary<string, Capability>
+        {
+            ["eventpipe"] = new(CapabilityState.Unknown, "test"),
+            ["harness"] = new(CapabilityState.Unknown, "test"),
+            ["native_inspection"] = new(CapabilityState.Unsupported, "test")
+        };
+        var stub = new StubTargetRegistry([
+            new(new("target-a", 2001, 1, "target-a", "10.0.0", "X64"), "AppA", caps),
+            new(new("target-b", 2002, 2, "target-b", "10.0.0", "X64"), "AppB", caps)
+        ]);
+        await using var service = new LabService(workspace.Root, targetRegistry: stub);
+        var tools = new LabTools(service);
+
+        // Capabilities auto-registers unregistered target_id without prior targets call
+        var capResp = await tools.Discover(new DiscoverCapabilities(TargetId: "target-b"));
+        Assert.Equal("ok", capResp.Status);
+        Assert.Equal("AppB", capResp.Data!.Value.GetProperty("name").GetString());
+
+        // Targets filtered by process_id returns only that PID
+        var pidResp = await tools.Discover(new DiscoverTargets(ProcessId: 2001));
+        Assert.Equal("ok", pidResp.Status);
+        var rows = pidResp.Data!.Value.GetProperty("rows");
+        Assert.Equal(1, rows.GetArrayLength());
+        Assert.Equal("target-a", rows[0].GetProperty("target_id").GetString());
+    }
+
+    [Fact, Case("IT-LATENCY-QUANTILES-WAIT-001", "FR-LATENCY", "M1", "Integration")]
+    public async Task IndividualLatencyRun_PrecomputesQuantiles_AndLabRunWaitMsCompletesInOneCall()
+    {
+        using var workspace = new TestWorkspace();
+        await using var service = new LabService(workspace.Root);
+        using var target = await CaptureTests.StartTarget(workspace.Root);
+        try
+        {
+            var handshake = await service.ScenariosAsync(null, target.Id, CancellationToken.None);
+            var scenario = handshake.Scenarios.Single(s => s.Id == "cpu-sum");
+            var plan = service.CreateIndividualLatencyPlan(scenario.Id, scenario.Version, scenario.InputHash, scenario.Variants[0], operations: 25, warmupBatches: 1, maximumDurationSeconds: 30);
+            var grant = service.IssueGrant(handshake.Target.Id, Permission.ExecuteRegisteredScenario, 60, 5);
+            var tools = new LabTools(service);
+
+            // Use wait_ms on lab_run to complete in one call
+            var runResp = await tools.Run(new StartIndividualLatencies(handshake.Target.Id, handshake.Target.Epoch.ToString(), plan.Id, grant.Id, "lat-wait-1") { WaitMs = 20000 });
+            Assert.Equal("ok", runResp.Status);
+            Assert.Equal("completed", runResp.Data!.Value.GetProperty("state").GetString());
+            string runId = runResp.Data!.Value.GetProperty("result_id").GetString()!;
+
+            var run = service.Catalog.Get<IndividualLatencyRun>(runId);
+            Assert.NotNull(run.Summary);
+            Assert.Equal(25, run.Summary!.Count);
+            Assert.True(run.Summary.MinNanoseconds <= run.Summary.P50Nanoseconds);
+            Assert.True(run.Summary.P50Nanoseconds <= run.Summary.P95Nanoseconds);
+            Assert.True(run.Summary.P95Nanoseconds <= run.Summary.P99Nanoseconds);
+            Assert.True(run.Summary.P99Nanoseconds <= run.Summary.MaxNanoseconds);
+            Assert.True(run.Summary.MeanNanoseconds >= 0);
+
+            var sliceResp = await tools.Query(new QueryIndividualLatencies(runId, Offset: 0, Count: 10));
+            Assert.Equal("ok", sliceResp.Status);
+            Assert.Equal(25, sliceResp.Data!.Value.GetProperty("summary").GetProperty("count").GetInt32());
+        }
+        finally { if (!target.HasExited) target.Kill(true); await target.WaitForExitAsync(); }
+    }
+
+    [Fact, Case("UT-SCAFFOLD-DOTS-001", "FR-SCAFFOLD", "M1", "Unit")]
+    public void ScaffoldService_AllowsDotsInScenarioId_AndRejectsDotDot()
+    {
+        using var workspace = new TestWorkspace();
+        string dir = Path.Combine(workspace.Root, "dotted-bench");
+        var res = ScaffoldService.Create(dir, "forcecraft.net.roundtrip");
+        Assert.Equal("forcecraft.net.roundtrip", res.ScenarioId);
+        Assert.Contains("\"forcecraft.net.roundtrip\"", File.ReadAllText(res.ProgramPath));
+
+        var err = Assert.Throws<LabException>(() => ScaffoldService.Create(Path.Combine(workspace.Root, "bad-bench"), "bad..id"));
+        Assert.Equal("invalid_request", err.Code);
+    }
+
+    [Fact, Case("UT-MCP-VALIDATION-001", "FR-MCP", "M1", "Unit")]
+    public async Task McpTools_MissingWrapperAndFieldTypeMismatch_ReturnActionableErrors()
+    {
+        using var workspace = new TestWorkspace();
+        await using var service = new LabService(workspace.Root);
+        var labTools = new LabTools(service);
+        var mcpTools = new McpTools(labTools);
+
+        // Missing request wrapper returns structured actionable error instead of generic SDK failure
+        var missing = await mcpTools.Run(null);
+        Assert.True(missing.IsError);
+        var missingText = ((ModelContextProtocol.Protocol.TextContentBlock)missing.Content[0]).Text;
+        using var missingDoc = JsonDocument.Parse(missingText);
+        Assert.Contains("Missing required 'request' wrapper object", missingDoc.RootElement.GetProperty("message").GetString());
+
+        // Wrong field type returns JSON path in error message
+        using var badDoc = JsonDocument.Parse("""{"action":"status","operation_id":12345}""");
+        var badResp = await labTools.InvokeMcpAsync("lab.run", badDoc.RootElement);
+        Assert.Equal("error", badResp.Status);
+        Assert.Equal("invalid_request", badResp.Code);
+        Assert.Contains("operation_id", badResp.Message);
+    }
+
+    [Fact, Case("UT-GRANT-TTL-RENEW-001", "FR-GRANT", "M1", "Unit")]
+    public async Task Grant_Supports24HourTtl_ExplicitRenewal_AndSpecificExpiryError()
+    {
+        using var workspace = new TestWorkspace();
+        await using var service = new LabService(workspace.Root);
+        string scratchDir = Path.Combine(workspace.Root, "scratch-ttl");
+        Directory.CreateDirectory(scratchDir);
+
+        // 8-hour TTL succeeds (previously capped at 3600s)
+        var grant = service.IssueScratchGrant(scratchDir, Permission.ExecuteRegisteredScenario, 28800, 50);
+        Assert.True(grant.ExpiresAt > DateTimeOffset.UtcNow.AddHours(7));
+
+        // Explicit renewal issues a fresh immutable grant with the same scope and extended TTL/budget
+        var renewed = service.RenewGrant(grant.Id, 43200, maximumOperations: 75);
+        Assert.NotEqual(grant.Id, renewed.Id);
+        Assert.Equal(grant.TargetId, renewed.TargetId);
+        Assert.Equal(grant.ContentHash, renewed.ContentHash);
+        Assert.Equal(75, renewed.MaximumOperations);
+        Assert.True(renewed.ExpiresAt > DateTimeOffset.UtcNow.AddHours(11));
+
+        // Specific expiry message in Policies.Authorize
+        var expired = grant with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-5) };
+        var ex = Assert.Throws<LabException>(() => Policies.Authorize(expired, workspace.Root, new("t", 1, 1, "t", "10.0.0", "X64"), Permission.ExecuteRegisteredScenario, DateTimeOffset.UtcNow));
+        Assert.Equal("permission_denied", ex.Code);
+        Assert.Contains("expired at", ex.Message);
+    }
+
+    [Fact, Case("UT-FOOTPRINT-FILTER-001", "FR-HARNESS", "M1", "Unit")]
+    public void RuntimeFootprint_AssemblyFilter_MatchesPrefixAndExactNames()
+    {
+        Assert.True(Tedd.DotNetLab.Harness.FootprintReader.MatchesAssemblyFilter("Tedd.Forcecraft.Common.dll", "Tedd.Forcecraft.*"));
+        Assert.False(Tedd.DotNetLab.Harness.FootprintReader.MatchesAssemblyFilter("xunit.core.dll", "Tedd.Forcecraft.*"));
+        Assert.True(Tedd.DotNetLab.Harness.FootprintReader.MatchesAssemblyFilter("MyBench.dll", "Tedd.Forcecraft.*, MyBench"));
+        Assert.True(Tedd.DotNetLab.Harness.FootprintReader.MatchesAssemblyFilter("Anything.dll", null));
+    }
+
+    [Fact, Case("IT-LIVE-BATCH-QUEUE-001", "FR-LIVE", "M1", "Integration")]
+    public async Task LiveBenchmarkBatch_RunsMultipleScenariosUnderSingleLease_AndQueueTimeoutWaits()
+    {
+        using var workspace = new TestWorkspace();
+        await using var service = new LabService(workspace.Root);
+        using var target = await CaptureTests.StartTarget(workspace.Root);
+        try
+        {
+            var handshake = await service.ScenariosAsync(null, target.Id, CancellationToken.None);
+            var grant = service.IssueGrant(handshake.Target.Id, Permission.ExecuteRegisteredScenario, 300, 20);
+            var tools = new LabTools(service);
+            var fastPolicy = new LiveBenchmarkPolicy(
+                MaximumOperationsPerIteration: 1024, TargetIterationMilliseconds: 1,
+                MeasurementIterations: 6, MinimumWarmupIterations: 6,
+                MaximumWarmupIterations: 8, OverheadIterations: 5);
+
+            // Hold a temporary lease on the target and release it after 300ms to verify QueueTimeoutSeconds waits cleanly
+            var blocker = service.Catalog.Accept("local", "lease-blocker", Wire.Hash("lease-blocker"), "capture", handshake.Target.Id);
+            service.Catalog.AcquireLease(handshake.Target.Id, blocker.Id);
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(300);
+                service.Catalog.ReleaseLease(handshake.Target.Id, blocker.Id, quiescent: true);
+            });
+
+            var batchResp = await tools.Run(new StartLiveBenchmarkBatch(
+                handshake.Target.Id,
+                handshake.Target.Epoch.ToString(),
+                [new LiveBenchmarkBatchItem("cpu-sum", "baseline"), new LiveBenchmarkBatchItem("cpu-sum", "candidate")],
+                grant.Id,
+                "live-batch-1",
+                fastPolicy,
+                MaximumDurationSeconds: 60)
+            {
+                QueueTimeoutSeconds = 5,
+                WaitMs = 25000
+            });
+            Assert.True(batchResp.Status == "ok", $"batch failed: {batchResp.Code} {batchResp.Message}");
+            string batchState = batchResp.Data!.Value.GetProperty("state").GetString()!;
+            string? batchErr = batchResp.Data!.Value.TryGetProperty("error_detail", out var ed) ? ed.GetString() : null;
+            Assert.True(batchState == "completed", $"state={batchState} err={batchErr}");
+            string batchId = batchResp.Data!.Value.GetProperty("result_id").GetString()!;
+
+            var batchResult = service.Catalog.Get<LiveBenchmarkBatchResult>(batchId);
+            Assert.Equal("completed", batchResult.State);
+            Assert.Equal(2, batchResult.Rows.Count);
+            Assert.All(batchResult.Rows, row =>
+            {
+                Assert.Equal("completed", row.State);
+                Assert.NotNull(row.MeanNanoseconds);
+                Assert.NotNull(row.MedianNanoseconds);
+                Assert.NotNull(row.ResultId);
+            });
+        }
+        finally { if (!target.HasExited) target.Kill(true); await target.WaitForExitAsync(); }
+    }
+
+    [Fact, Case("UT-REVISE-HYP-PATCH-001", "FR-EXPERIMENT", "M1", "Unit")]
+    public async Task ReviseHypothesis_PatchStyle_UpdatesStateAndAppendsEvidenceWithoutResendingAllFields()
+    {
+        using var workspace = new TestWorkspace();
+        await using var service = new LabService(workspace.Root);
+        var tools = new LabTools(service);
+
+        var created = service.Hypothesis("SIMD loop removes bounds check", "2x faster", []);
+        var ev1 = service.Candidate("c1", "build-1", []);
+        var ev2 = service.Candidate("c2", "build-2", []);
+
+        // Patch only state + append_evidence_ids without mechanism, prediction, or expected_revision
+        var revised = await tools.Experiment(new ReviseHypothesis(created.Id, State: "supported", AppendEvidenceIds: [ev1.Id, ev2.Id]));
+        Assert.Equal("ok", revised.Status);
+        Assert.Equal("supported", revised.Data!.Value.GetProperty("state").GetString());
+        Assert.Equal("SIMD loop removes bounds check", revised.Data!.Value.GetProperty("mechanism").GetString());
+        Assert.Equal("2x faster", revised.Data!.Value.GetProperty("prediction").GetString());
+        var evArr = revised.Data!.Value.GetProperty("evidence_ids");
+        Assert.Equal(2, evArr.GetArrayLength());
+    }
+
+    [Fact, Case("UT-DISCOVER-HARNESS-ONLY-001", "FR-DISCOVER", "M1", "Unit")]
+    public async Task DiscoverTargets_OnlyHarness_FiltersToSupportedHarnessTargets()
+    {
+        using var workspace = new TestWorkspace();
+        var supportedCaps = new Dictionary<string, Capability>
+        {
+            ["eventpipe"] = new(CapabilityState.Unknown, "test"),
+            ["harness"] = new(CapabilityState.Supported, "verified"),
+            ["native_inspection"] = new(CapabilityState.Unsupported, "test")
+        };
+        var unknownCaps = new Dictionary<string, Capability>
+        {
+            ["eventpipe"] = new(CapabilityState.Unknown, "test"),
+            ["harness"] = new(CapabilityState.Unknown, "unverified"),
+            ["native_inspection"] = new(CapabilityState.Unsupported, "test")
+        };
+        var stub = new StubTargetRegistry([
+            new(new("target-h", 3001, 1, "target-h", "10.0.0", "X64"), "ScratchBench", supportedCaps),
+            new(new("target-other", 3002, 2, "target-other", "10.0.0", "X64"), "UnrelatedApp", unknownCaps)
+        ]);
+        await using var service = new LabService(workspace.Root, targetRegistry: stub);
+        var tools = new LabTools(service);
+
+        var harnessOnly = await tools.Discover(new DiscoverTargets(OnlyHarness: true));
+        Assert.Equal("ok", harnessOnly.Status);
+        var rows = harnessOnly.Data!.Value.GetProperty("rows");
+        Assert.Equal(1, rows.GetArrayLength());
+        Assert.Equal("target-h", rows[0].GetProperty("target_id").GetString());
     }
 
     private static async Task<string> SeedStackReportAsync(LabService service, StackEvidence evidence)
