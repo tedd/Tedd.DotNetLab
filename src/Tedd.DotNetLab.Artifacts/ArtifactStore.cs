@@ -20,7 +20,7 @@ public sealed partial class ArtifactStore
     }
     public string CreateIncoming(string operationId)
     {
-        if (!System.Text.RegularExpressions.Regex.IsMatch(operationId, @"\A[a-z0-9-]{1,100}\z"))
+        if (!IsValidOperationId(operationId))
             throw new LabException("invalid_path", "Invalid incoming operation identity.");
         string dir = Path.Combine(Root, "incoming", operationId);
         VerifyAncestors(dir);
@@ -64,9 +64,31 @@ public sealed partial class ArtifactStore
     }
     private string PathForHash(string hash)
     {
-        if (!System.Text.RegularExpressions.Regex.IsMatch(hash, @"\A[0-9a-f]{64}\z"))
+        if (!IsValidSha256Hex(hash))
             throw new LabException("invalid_path", "Invalid content hash.");
         return Path.Combine(Root, "artifacts", "sha256", hash[..2], hash);
+    }
+    private static bool IsValidOperationId(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > 100) return false;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (!((uint)(c - 'a') <= ('z' - 'a') || (uint)(c - '0') <= ('9' - '0') || c == '-'))
+                return false;
+        }
+        return true;
+    }
+    private static bool IsValidSha256Hex(string value)
+    {
+        if (value is null || value.Length != 64) return false;
+        for (int i = 0; i < 64; i++)
+        {
+            char c = value[i];
+            if (!((uint)(c - '0') <= ('9' - '0') || (uint)(c - 'a') <= ('f' - 'a')))
+                return false;
+        }
+        return true;
     }
     public async Task VerifyAsync(string hash, long length, CancellationToken cancellation = default)
     {
