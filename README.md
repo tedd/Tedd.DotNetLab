@@ -142,7 +142,20 @@ dotnet add package Tedd.DotNetLab.Harness
 
 Tedd.DotNetLab embeds its version at compilation. On MCP connection, it checks GitHub's latest stable release with a three-second timeout and caches the result for six hours per controller process. The AI receives the installed version and, when a newer release exists, instructions to notify you and offer an upgrade. Offline or rate-limited checks do not prevent use. Run `dotnetlab version` to inspect the version and update status directly.
 
-For a script installation, stop active experiments, close connected AI sessions, and rerun the [installer](#option-1-one-line-shell-installer-recommended) with the same client, scope, installation directory, workspace, and native-extension options. Remove any pinned version option to select the latest release. For a global .NET tool installation, run `dotnet tool update -g Tedd.DotNetLab`, then `dotnetlab install` with your existing client and scope options to refresh the bundled skill and MCP configuration. Restart your AI sessions after upgrading. For a source checkout, pull the desired revision and rerun the source installer.
+To upgrade in place, run:
+
+```bash
+# Interactive upgrade (detects install location, downloads and verifies SHA-256, and prompts before stopping running instances):
+dotnetlab update
+
+# Non-interactive / batch upgrade (automatically stops running instances without prompting):
+dotnetlab update --kill
+
+# Check for updates and running instances without modifying files:
+dotnetlab update --check
+```
+
+`dotnetlab update` automatically detects where it is installed (archive/script directory or `.NET` global/custom-path tool), verifies the release archive's SHA-256 checksum, and replaces the installation in place. Pass `--version <tag>` to target a specific release, `--force` to reinstall the same version, or `--install-dir <path>` to target a specific directory. Restart your AI sessions after upgrading (and run `dotnetlab install` if you want to refresh client skill files). For a source checkout, pull the desired revision and rerun the source installer.
 
 ### Option 4: Manual Setup Instructions
 

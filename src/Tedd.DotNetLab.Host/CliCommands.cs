@@ -48,6 +48,9 @@ internal static class CliCommands
 
         Commands:
           version | --version               Print installed version info
+          update [options]                  Download and upgrade this dotnetlab installation
+          install [clients] [options]       Configure AI clients and copy bundled skill
+          uninstall [clients] [options]     Remove AI client configuration and bundled skill
           compatibility                     Check runtime and profiler compatibility
           profiles                          List available EventPipe capture profiles
           schema <name>                     Print wire JSON schema
@@ -79,6 +82,8 @@ internal static class CliCommands
             "Usage: dotnetlab call <workspace> <tool> [--request <json>|--request-file <path>] [--wait]",
         "scaffold" =>
             "Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force]",
+        "update" =>
+            SelfUpdater.UsageText,
         "capture" =>
             "Usage: dotnetlab capture <workspace> <pid> <profile> <seconds>",
         _ => GeneralHelp()

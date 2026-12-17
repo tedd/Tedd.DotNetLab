@@ -76,6 +76,13 @@ try
     {
         Console.WriteLine(Wire.Serialize(await Installer.RunAsync(args))); return;
     }
+    if(args.Length>0&&args[0]=="update")
+    {
+        var updateResult=await SelfUpdater.RunAsync(args);
+        Console.WriteLine(Wire.Serialize(updateResult));
+        if(updateResult.Status=="cancelled") Environment.ExitCode=1;
+        return;
+    }
     if(args.Length>0&&args[0]=="scaffold")
     {
         if(args.Length<2||args.Length>7)
@@ -94,7 +101,7 @@ try
         Console.WriteLine(Wire.Serialize(ScaffoldService.Create(outputDir,scenarioId,force,engine)));
         return;
     }
-    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force] | compatibility | profiles | schema <name> | <init|serve|connect|call|disasm|hotspots|allocations|inlining|capture|backup|checkpoint|import> <workspace> [arguments]");
+    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | update [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force] | compatibility | profiles | schema <name> | <init|serve|connect|call|disasm|hotspots|allocations|inlining|capture|backup|checkpoint|import> <workspace> [arguments]");
     bool serveNative=false,serveUnderscore=false;
     if(args[0]=="serve"&&!ConnectionLog.TryParseMcpFlags(args,out serveNative,out serveUnderscore))
         throw new LabException("invalid_request","Usage: dotnetlab serve <workspace> [--enable-native-extension] [--underscore-tools]");

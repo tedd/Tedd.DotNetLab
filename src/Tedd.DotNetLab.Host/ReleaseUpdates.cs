@@ -55,7 +55,7 @@ internal static class ReleaseUpdates
                 tag is null||!TryVersion(tag,out var latest)||tag.Contains('-')||
                 !TryVersion(installedVersion,out var installed))
                 return new(installedVersion,"unavailable",null,false);
-            bool newer=latest>installed||(latest==installed&&installedVersion.Contains('-'));
+            bool newer=IsNewer(installedVersion,installed,latest);
             return new(installedVersion,"checked",tag,newer);
         }
         catch(Exception error) when(error is HttpRequestException or OperationCanceledException or JsonException or
@@ -65,7 +65,32 @@ internal static class ReleaseUpdates
         }
     }
 
-    private static bool TryVersion(string value,out Version version)
+    internal static bool IsNewer(string installedVersion,Version installed,Version latest)=>
+        latest>installed||(latest==installed&&installedVersion.Contains('-'));
+
+    internal static bool TryCompareVersions(string installedVersion,string targetTag,out int comparison)
+    {
+        comparison=0;
+        if(!TryVersion(installedVersion,out var installed)||!TryVersion(targetTag,out var target))
+            return false;
+        int core=target.CompareTo(installed);
+        if(core!=0)
+        {
+            comparison=core;
+            return true;
+        }
+        bool installedPre=installedVersion.Split('+')[0].Contains('-',StringComparison.Ordinal);
+        bool targetPre=targetTag.Split('+')[0].Contains('-',StringComparison.Ordinal);
+        if(installedPre!=targetPre)
+        {
+            comparison=installedPre?1:-1;
+            return true;
+        }
+        comparison=0;
+        return true;
+    }
+
+    internal static bool TryVersion(string value,out Version version)
     {
         string core=value.TrimStart('v').Split('+')[0].Split('-')[0];
         if(Version.TryParse(core,out var parsed)&&parsed.Build>=0&&parsed.Revision<0)

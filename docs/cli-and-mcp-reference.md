@@ -9,14 +9,17 @@ This document covers the `Tedd.DotNetLab.Host` (`dotnetlab`) command-line interf
 
 ## CLI Commands
 
-### Setup and Client Configuration
+### Setup, Self-Update, and Client Configuration
 
 ```text
+dotnetlab update [options]
 dotnetlab install [all|codex|claude|cursor|antigravity] [options]
 dotnetlab uninstall [all|codex|claude|cursor|antigravity] [options]
 ```
 
-Copies the bundled `dotnetlab` agent skill and registers the `dotnetlab` MCP server idempotently (with `--roll-forward Major` and `DOTNET_ROLL_FORWARD_TO_PRERELEASE=1`) while preserving all unrelated client settings.
+`dotnetlab update` detects where `Tedd.DotNetLab` is installed (archive/script directory or `.NET` tool), checks GitHub Releases, verifies the archive SHA-256 checksum, prompts to stop any running instances using that installation directory (or stops them automatically in batch mode with `--kill` / `--stop-running` / `--yes` / `-y`), and upgrades in place. Supported options: `--version <tag|latest>`, `--repo <owner/repo>`, `--install-dir <path>`, `--kill` (`--stop-running`, `--yes`, `-y`), `--batch` (`--no-prompt`), `--force`, and `--check` (`--dry-run`).
+
+`dotnetlab install` copies the bundled `dotnetlab` agent skill and registers the `dotnetlab` MCP server idempotently (with `--roll-forward Major` and `DOTNET_ROLL_FORWARD_TO_PRERELEASE=1`) while preserving all unrelated client settings.
 
 | Option | Description |
 | --- | --- |
