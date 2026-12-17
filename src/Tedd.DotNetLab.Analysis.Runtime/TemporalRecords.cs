@@ -20,28 +20,76 @@ public static class TemporalReconstruction
 {
     public static TemporalResult Reconstruct(IReadOnlyList<GcObservation> gc,IReadOnlyList<SuspensionObservation> pauses)
     {
-        if(gc.Count+pauses.Count>1000000||gc.Any(value=>!double.IsFinite(value.Time)||value.Time<0)||pauses.Any(value=>!double.IsFinite(value.Time)||value.Time<0))
+        if(gc.Count+pauses.Count>1000000)
             throw new LabException("invalid_interval","Temporal input must be bounded, finite, and nonnegative.");
-        var warnings=new HashSet<string>();
-        IEnumerable<T> Unique<T>(IReadOnlyList<T> rows,Func<T,string?> identity)
+
+        bool gcHasIdentity=false,gcSorted=true;
+        double prevGcTime=-1; bool prevGcStart=true;
+        for(int i=0;i<gc.Count;i++)
         {
-            var seen=new Dictionary<string,T>();
-            foreach(var row in rows)
-            {
-                string? key=identity(row);
-                if(key is null) { yield return row; continue; }
-                if(seen.TryGetValue(key,out var previous))
-                {
-                    if(EqualityComparer<T>.Default.Equals(previous,row)) { warnings.Add("known_duplicate_record"); continue; }
-                    warnings.Add("conflicting_record_identity");
-                }
-                else seen[key]=row;
-                yield return row;
-            }
+            var v=gc[i];
+            if(!double.IsFinite(v.Time)||v.Time<0)
+                throw new LabException("invalid_interval","Temporal input must be bounded, finite, and nonnegative.");
+            if(v.RecordIdentity is not null) gcHasIdentity=true;
+            if(i>0&&(v.Time<prevGcTime||(v.Time==prevGcTime&&v.Start&&!prevGcStart))) gcSorted=false;
+            prevGcTime=v.Time; prevGcStart=v.Start;
         }
-        var cycles=new List<GcCycle>(); var active=new Dictionary<(int,int),int>();
-        foreach(var value in Unique(gc,row=>row.RecordIdentity).OrderBy(row=>row.Time).ThenByDescending(row=>row.Start))
+
+        bool pauseHasIdentity=false,pauseSorted=true;
+        double prevPauseTime=-1; bool prevPauseStart=true;
+        for(int i=0;i<pauses.Count;i++)
         {
+            var v=pauses[i];
+            if(!double.IsFinite(v.Time)||v.Time<0)
+                throw new LabException("invalid_interval","Temporal input must be bounded, finite, and nonnegative.");
+            if(v.RecordIdentity is not null) pauseHasIdentity=true;
+            if(i>0&&(v.Time<prevPauseTime||(v.Time==prevPauseTime&&v.Start&&!prevPauseStart))) pauseSorted=false;
+            prevPauseTime=v.Time; prevPauseStart=v.Start;
+        }
+
+        var warnings=new HashSet<string>();
+
+        IReadOnlyList<GcObservation> gcOrdered=gc;
+        if(gcHasIdentity||!gcSorted)
+        {
+            var list=new List<GcObservation>(gc.Count);
+            if(gcHasIdentity)
+            {
+                var seen=new Dictionary<string,GcObservation>();
+                for(int i=0;i<gc.Count;i++)
+                {
+                    var row=gc[i];
+                    string? key=row.RecordIdentity;
+                    if(key is null) { list.Add(row); continue; }
+                    if(seen.TryGetValue(key,out var previous))
+                    {
+                        if(previous==row) { warnings.Add("known_duplicate_record"); continue; }
+                        warnings.Add("conflicting_record_identity");
+                    }
+                    else seen[key]=row;
+                    list.Add(row);
+                }
+            }
+            else
+            {
+                for(int i=0;i<gc.Count;i++) list.Add(gc[i]);
+            }
+            if(!gcSorted)
+            {
+                list.Sort(static (a,b)=>
+                {
+                    int cmp=a.Time.CompareTo(b.Time);
+                    return cmp!=0?cmp:b.Start.CompareTo(a.Start);
+                });
+            }
+            gcOrdered=list;
+        }
+
+        var cycles=new List<GcCycle>(gcOrdered.Count/2+1);
+        var active=new Dictionary<(int,int),int>();
+        for(int i=0;i<gcOrdered.Count;i++)
+        {
+            var value=gcOrdered[i];
             var key=(value.RuntimeInstance,value.Number);
             if(value.Start)
             {
@@ -53,9 +101,48 @@ public static class TemporalReconstruction
             else warnings.Add("unmatched_gc_end");
         }
         if(active.Count>0) warnings.Add("unmatched_gc_start");
-        var suspensions=new List<SuspensionInterval>(); var suspended=new Dictionary<int,SuspensionObservation>();
-        foreach(var value in Unique(pauses,row=>row.RecordIdentity).OrderBy(row=>row.Time).ThenByDescending(row=>row.Start))
+
+        IReadOnlyList<SuspensionObservation> pausesOrdered=pauses;
+        if(pauseHasIdentity||!pauseSorted)
         {
+            var list=new List<SuspensionObservation>(pauses.Count);
+            if(pauseHasIdentity)
+            {
+                var seen=new Dictionary<string,SuspensionObservation>();
+                for(int i=0;i<pauses.Count;i++)
+                {
+                    var row=pauses[i];
+                    string? key=row.RecordIdentity;
+                    if(key is null) { list.Add(row); continue; }
+                    if(seen.TryGetValue(key,out var previous))
+                    {
+                        if(previous==row) { warnings.Add("known_duplicate_record"); continue; }
+                        warnings.Add("conflicting_record_identity");
+                    }
+                    else seen[key]=row;
+                    list.Add(row);
+                }
+            }
+            else
+            {
+                for(int i=0;i<pauses.Count;i++) list.Add(pauses[i]);
+            }
+            if(!pauseSorted)
+            {
+                list.Sort(static (a,b)=>
+                {
+                    int cmp=a.Time.CompareTo(b.Time);
+                    return cmp!=0?cmp:b.Start.CompareTo(a.Start);
+                });
+            }
+            pausesOrdered=list;
+        }
+
+        var suspensions=new List<SuspensionInterval>(pausesOrdered.Count/2+1);
+        var suspended=new Dictionary<int,SuspensionObservation>();
+        for(int i=0;i<pausesOrdered.Count;i++)
+        {
+            var value=pausesOrdered[i];
             if(value.Start)
             {
                 if(suspended.TryGetValue(value.RuntimeInstance,out var previous))
@@ -70,6 +157,27 @@ public static class TemporalReconstruction
             else { suspensions.Add(new(value.RuntimeInstance,null,value.Time,"unknown","missing_start")); warnings.Add("unmatched_suspension_end"); }
         }
         foreach(var start in suspended.Values) { suspensions.Add(new(start.RuntimeInstance,start.Time,null,start.Reason,"missing_end")); warnings.Add("unmatched_suspension_start"); }
-        return new(cycles,suspensions.OrderBy(value=>value.StartMilliseconds??value.EndMilliseconds).ToArray(),warnings.Order().ToArray());
+
+        bool suspSorted=true;
+        for(int i=1;i<suspensions.Count;i++)
+        {
+            double? a=suspensions[i-1].StartMilliseconds??suspensions[i-1].EndMilliseconds;
+            double? b=suspensions[i].StartMilliseconds??suspensions[i].EndMilliseconds;
+            if(Nullable.Compare(a,b)>0) { suspSorted=false; break; }
+        }
+        if(!suspSorted)
+        {
+            suspensions.Sort(static (a,b)=>Nullable.Compare(a.StartMilliseconds??a.EndMilliseconds,b.StartMilliseconds??b.EndMilliseconds));
+        }
+
+        string[] sortedWarnings;
+        if(warnings.Count==0) sortedWarnings=[];
+        else
+        {
+            sortedWarnings=new string[warnings.Count];
+            warnings.CopyTo(sortedWarnings);
+            Array.Sort(sortedWarnings,StringComparer.Ordinal);
+        }
+        return new(cycles,suspensions,sortedWarnings);
     }
 }
