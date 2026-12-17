@@ -1,3 +1,4 @@
+using System.Buffers;
 using Tedd.DotNetLab.Contracts;
 
 namespace Tedd.DotNetLab.Analysis.Statistics;
@@ -52,7 +53,7 @@ public static class LiveBenchmarkStatistics
         double sd=costs.Length>1?Math.Sqrt(costs.Sum(v=>(v-mean)*(v-mean))/(costs.Length-1)):0;
         double cv=mean>0?sd/mean:0;
         int half=costs.Length/2;
-        double first=half>0?Median(costs.Take(half)):0, last=half>0?Median(costs.TakeLast(half)):0;
+        double first=half>0?Median(costs.AsSpan(0,half)):0, last=half>0?Median(costs.AsSpan(costs.Length-half,half)):0;
         double? drift=first>0?last/first:null;
         var overhead=session.Iterations.Where(r=>r.Phase=="overhead").Select(r=>r.Measurement.ElapsedNanoseconds).ToArray();
         double? floor=overhead.Length>0?Median(overhead):null;
@@ -79,9 +80,20 @@ public static class LiveBenchmarkStatistics
             actual.Average(m=>(double)m.ProcessAllocationBytes/m.CompletedOperations),telemetry,
             warnings.Contains("incomplete_or_incorrect")?"invalid":warnings.Count>0?"unstable":"stable_live_observation",warnings);
     }
-    private static double Median(IEnumerable<double> values)
+    private static double Median(ReadOnlySpan<double> values)
     {
-        var sorted=values.Order().ToArray(); int middle=sorted.Length/2;
-        return sorted.Length%2==0?sorted[middle-1]/2+sorted[middle]/2:sorted[middle];
+        double[] rented=ArrayPool<double>.Shared.Rent(values.Length);
+        try
+        {
+            Span<double> sorted=rented.AsSpan(0,values.Length);
+            values.CopyTo(sorted);
+            sorted.Sort();
+            int middle=sorted.Length/2;
+            return sorted.Length%2==0?sorted[middle-1]/2+sorted[middle]/2:sorted[middle];
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(rented);
+        }
     }
 }

@@ -1,3 +1,4 @@
+using System.Buffers;
 using Tedd.DotNetLab.Contracts;
 using Tedd.DotNetLab.Domain;
 
@@ -14,11 +15,18 @@ public static class ObjectiveEngine
         bool ratio=policy.Scale==EffectScale.PositiveRatio;
         string estimator=ratio?StatisticalEngine.Version:"paired-additive/v1";
         double alpha=analysis.AlphaFamily/analysis.FamilySize;
-        var ids=pairs.SelectMany(pair=>new[]{pair.BaselineRunId,pair.CandidateRunId}).ToArray();
+        int n=pairs.Count;
+        var ids=n==0?[]:new string[n*2];
+        for(int i=0;i<n;i++)
+        {
+            ids[i*2]=pairs[i].BaselineRunId;
+            ids[i*2+1]=pairs[i].CandidateRunId;
+        }
         string[] assumptions=[independent?"independent_blocks_declared_by_plan":"independence_not_established","fixed_family_and_sample_budget","no_posthoc_exclusions",
             ratio?"t_model_for_paired_log_costs":"t_model_for_paired_absolute_differences",
             "intervals_describe_the_declared_estimand_not_distributional_equivalence"];
         double? baselineMean=null,candidateMean=null;
+        int distinctClusters=-1;
         MetricEffect Result(Availability availability,EffectClass effect,string quality,IReadOnlyList<string> reasons,
             double? estimate=null,double? se=null,double? df=null,Interval? difference=null,Interval? equivalence=null,
             double? p=null,double? tost=null,bool equivalent=false,bool noninferior=false)
@@ -29,63 +37,118 @@ public static class ObjectiveEngine
                 double raw=policy.Direction==MetricDirection.LowerIsBetter?1.0/estimate.Value:estimate.Value;
                 if(double.IsFinite(raw)) speedup=raw;
             }
+            int units=0;
+            if(independent)
+            {
+                if(distinctClusters<0)
+                {
+                    var cs=new HashSet<string>(n);
+                    for(int i=0;i<n;i++) cs.Add(pairs[i].ClusterId);
+                    distinctClusters=cs.Count;
+                }
+                units=distinctClusters;
+            }
             return new(policy.Metric,policy.Unit,policy.ObservationKind,definition.Scope,policy,estimator,availability,effect,quality,
-                independent?pairs.Select(pair=>pair.ClusterId).Distinct().Count():0,estimate,ratio?"ratio":policy.Unit,se,ratio?"log_ratio":"absolute_difference",df,
+                units,estimate,ratio?"ratio":policy.Unit,se,ratio?"log_ratio":"absolute_difference",df,
                 difference,equivalence,p,tost,equivalent,noninferior,analysis.AlphaFamily,alpha,analysis.FamilySize,reasons,assumptions,ids,
                 baselineMean,candidateMean,speedup);
         }
         if(blockers is {Count:>0}) return Result(Availability.Invalid,EffectClass.NotComparable,"blocked",blockers.Distinct().ToArray());
-        if(pairs.Count==0||pairs.Count>100000) return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["empty_or_oversized_metric_input"]);
-        if(pairs.Select(pair=>pair.BlockId).Distinct().Count()!=pairs.Count)
-            return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["duplicate_block"]);
-        if(pairs.Select(pair=>pair.ClusterId).Distinct().Count()!=pairs.Count)
+        if(n==0||n>100000) return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["empty_or_oversized_metric_input"]);
+        var seenBlocks=new HashSet<string>(n);
+        for(int i=0;i<n;i++)
+            if(!seenBlocks.Add(pairs[i].BlockId))
+                return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["duplicate_block"]);
+        var seenClusters=new HashSet<string>(n);
+        for(int i=0;i<n;i++) seenClusters.Add(pairs[i].ClusterId);
+        distinctClusters=seenClusters.Count;
+        if(distinctClusters!=n)
             return Result(Availability.Partial,EffectClass.NotComparable,"blocked",["dependent_cluster_rows"]);
-        var values=pairs.SelectMany(pair=>new[]{pair.Baseline,pair.Candidate}).ToArray();
-        if(values.Any(value=>value.Metric!=policy.Metric||value.Unit!=policy.Unit||value.ObservationKind!=policy.ObservationKind||value.Scope!=definition.Scope))
-            return Result(Availability.Invalid,EffectClass.NotComparable,"blocked",["metric_unit_scope_or_estimand_mismatch"]);
-        if(values.Any(value=>value.Status!=Availability.Available))
+        bool hasUnavailable=false;
+        for(int i=0;i<n;i++)
         {
-            var states=values.Select(value=>value.Status).Distinct().ToArray();
-            Availability status=states.Length==1?states[0]:Availability.Partial;
-            return Result(status,EffectClass.NotComparable,policy.DescriptiveOnly?"descriptive_only":"blocked",
-                values.Where(value=>value.Status!=Availability.Available).Select(value=>"metric_unavailable:"+value.Status.ToString()).Distinct().ToArray());
+            var b=pairs[i].Baseline; var c=pairs[i].Candidate;
+            if(b.Metric!=policy.Metric||b.Unit!=policy.Unit||b.ObservationKind!=policy.ObservationKind||b.Scope!=definition.Scope||
+               c.Metric!=policy.Metric||c.Unit!=policy.Unit||c.ObservationKind!=policy.ObservationKind||c.Scope!=definition.Scope)
+                return Result(Availability.Invalid,EffectClass.NotComparable,"blocked",["metric_unit_scope_or_estimand_mismatch"]);
+            if(b.Status!=Availability.Available||c.Status!=Availability.Available) hasUnavailable=true;
         }
-        if(values.Any(value=>value.Value is null||!double.IsFinite(value.Value.Value)||value.Value<0||ratio&&value.Value<=0))
-            return Result(Availability.Invalid,EffectClass.Invalid,"invalid",[ratio?"nonpositive_or_nonfinite_cost":"invalid_absolute_cost"]);
-        baselineMean=StatisticalEngine.Mean(pairs.Select(pair=>pair.Baseline.Value!.Value).ToArray());
-        candidateMean=StatisticalEngine.Mean(pairs.Select(pair=>pair.Candidate.Value!.Value).ToArray());
-        var contrasts=pairs.Select(pair=>ratio?Math.Log(pair.Candidate.Value!.Value)-Math.Log(pair.Baseline.Value!.Value):
-            pair.Candidate.Value!.Value-pair.Baseline.Value!.Value).ToArray();
-        if(contrasts.Any(value=>!double.IsFinite(value))) return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["contrast_outside_finite_range"]);
-        var (mean,se)=StatisticalEngine.Moments(contrasts);
-        double estimate=ratio?Math.Exp(mean):mean;
-        if(!double.IsFinite(estimate)||ratio&&estimate==0||!double.IsFinite(se))
-            return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["effect_outside_finite_range"]);
-        if(descriptiveReasons is {Count:>0}) return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",descriptiveReasons,estimate,se);
-        if(policy.DescriptiveOnly) return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["predeclared_descriptive_objective"],estimate,se);
-        if(!independent||pairs.Count<policy.MinimumBlocks)
-            return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["insufficient_independent_evidence"],estimate,se);
-        if(se==0) return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["degenerate_variance"],estimate,se);
-        double df=pairs.Count-1;
-        double differenceCritical=StudentT.Quantile(1-alpha/2,df),equivalenceCritical=StudentT.Quantile(1-alpha,df);
-        double Transform(double value)=>ratio?Math.Exp(value):value;
-        var difference=new Interval(Transform(mean-differenceCritical*se),Transform(mean+differenceCritical*se),1-alpha);
-        var equivalence=new Interval(Transform(mean-equivalenceCritical*se),Transform(mean+equivalenceCritical*se),1-2*alpha);
-        if(new[]{difference.Lower,difference.Upper,equivalence.Lower,equivalence.Upper}.Any(value=>!double.IsFinite(value))||ratio&&difference.Lower==0)
-            return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["interval_outside_finite_range"],estimate,se,df);
-        if(difference.Lower==difference.Upper||equivalence.Lower==equivalence.Upper)
-            return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["measurement_resolution_floor"],estimate,se,df);
-        double lower=ratio?Math.Log(policy.EquivalenceLower):policy.EquivalenceLower;
-        double upper=ratio?Math.Log(policy.EquivalenceUpper):policy.EquivalenceUpper;
-        double p=2*StudentT.Survival(Math.Abs(mean/se),df);
-        double tost=Math.Max(StudentT.Survival((mean-lower)/se,df),StudentT.Cdf((mean-upper)/se,df));
-        bool equivalent=tost<alpha&&equivalence.Lower>policy.EquivalenceLower&&equivalence.Upper<policy.EquivalenceUpper;
-        bool improved=policy.Direction==MetricDirection.LowerIsBetter?difference.Upper<policy.UsefulImprovement:difference.Lower>policy.UsefulImprovement;
-        bool regressed=policy.Direction==MetricDirection.LowerIsBetter?difference.Lower>policy.MeaningfulRegression:difference.Upper<policy.MeaningfulRegression;
-        bool noninferior=policy.Direction==MetricDirection.LowerIsBetter?difference.Upper<policy.MeaningfulRegression:difference.Lower>policy.MeaningfulRegression;
-        EffectClass effect=improved?EffectClass.Improved:regressed?EffectClass.Regressed:equivalent?EffectClass.EquivalentWithinMargin:EffectClass.Inconclusive;
-        return Result(Availability.Available,effect,"usable",effect==EffectClass.Inconclusive?["effect_not_resolved_at_declared_margin"]:[],
-            estimate,se,df,difference,equivalence,p,tost,equivalent,noninferior);
+        if(hasUnavailable)
+        {
+            var states=new HashSet<Availability>();
+            var unavailableReasons=new List<string>();
+            var seenReasonStates=new HashSet<Availability>();
+            for(int i=0;i<n;i++)
+            {
+                var bs=pairs[i].Baseline.Status; var cs=pairs[i].Candidate.Status;
+                states.Add(bs); states.Add(cs);
+                if(bs!=Availability.Available&&seenReasonStates.Add(bs)) unavailableReasons.Add("metric_unavailable:"+bs);
+                if(cs!=Availability.Available&&seenReasonStates.Add(cs)) unavailableReasons.Add("metric_unavailable:"+cs);
+            }
+            Availability status=states.Count==1?states.First():Availability.Partial;
+            return Result(status,EffectClass.NotComparable,policy.DescriptiveOnly?"descriptive_only":"blocked",unavailableReasons);
+        }
+        for(int i=0;i<n;i++)
+        {
+            var bv=pairs[i].Baseline.Value; var cv=pairs[i].Candidate.Value;
+            if(bv is null||!double.IsFinite(bv.Value)||bv.Value<0||(ratio&&bv.Value<=0)||
+               cv is null||!double.IsFinite(cv.Value)||cv.Value<0||(ratio&&cv.Value<=0))
+                return Result(Availability.Invalid,EffectClass.Invalid,"invalid",[ratio?"nonpositive_or_nonfinite_cost":"invalid_absolute_cost"]);
+        }
+        double[] contrasts=ArrayPool<double>.Shared.Rent(n);
+        try
+        {
+            double bSum=0,bComp=0,cSum=0,cComp=0;
+            for(int i=0;i<n;i++)
+            {
+                double bv=pairs[i].Baseline.Value!.Value;
+                double cv=pairs[i].Candidate.Value!.Value;
+                double by=(bv/n)-bComp, bNext=bSum+by; bComp=(bNext-bSum)-by; bSum=bNext;
+                double cy=(cv/n)-cComp, cNext=cSum+cy; cComp=(cNext-cSum)-cy; cSum=cNext;
+                double contrast=ratio?Math.Log(cv)-Math.Log(bv):cv-bv;
+                if(!double.IsFinite(contrast))
+                {
+                    baselineMean=bSum; candidateMean=cSum;
+                    return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["contrast_outside_finite_range"]);
+                }
+                contrasts[i]=contrast;
+            }
+            baselineMean=bSum;
+            candidateMean=cSum;
+            var (mean,se)=StatisticalEngine.MomentsSpan(contrasts.AsSpan(0,n));
+            double estimate=ratio?Math.Exp(mean):mean;
+            if(!double.IsFinite(estimate)||ratio&&estimate==0||!double.IsFinite(se))
+                return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["effect_outside_finite_range"]);
+            if(descriptiveReasons is {Count:>0}) return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",descriptiveReasons,estimate,se);
+            if(policy.DescriptiveOnly) return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["predeclared_descriptive_objective"],estimate,se);
+            if(!independent||n<policy.MinimumBlocks)
+                return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["insufficient_independent_evidence"],estimate,se);
+            if(se==0) return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["degenerate_variance"],estimate,se);
+            double df=n-1;
+            double differenceCritical=StudentT.Quantile(1-alpha/2,df),equivalenceCritical=StudentT.Quantile(1-alpha,df);
+            double Transform(double value)=>ratio?Math.Exp(value):value;
+            var difference=new Interval(Transform(mean-differenceCritical*se),Transform(mean+differenceCritical*se),1-alpha);
+            var equivalence=new Interval(Transform(mean-equivalenceCritical*se),Transform(mean+equivalenceCritical*se),1-2*alpha);
+            if(!double.IsFinite(difference.Lower)||!double.IsFinite(difference.Upper)||!double.IsFinite(equivalence.Lower)||!double.IsFinite(equivalence.Upper)||(ratio&&difference.Lower==0))
+                return Result(Availability.Invalid,EffectClass.Invalid,"invalid",["interval_outside_finite_range"],estimate,se,df);
+            if(difference.Lower==difference.Upper||equivalence.Lower==equivalence.Upper)
+                return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["measurement_resolution_floor"],estimate,se,df);
+            double lower=ratio?Math.Log(policy.EquivalenceLower):policy.EquivalenceLower;
+            double upper=ratio?Math.Log(policy.EquivalenceUpper):policy.EquivalenceUpper;
+            double p=2*StudentT.Survival(Math.Abs(mean/se),df);
+            double tost=Math.Max(StudentT.Survival((mean-lower)/se,df),StudentT.Cdf((mean-upper)/se,df));
+            bool equivalent=tost<alpha&&equivalence.Lower>policy.EquivalenceLower&&equivalence.Upper<policy.EquivalenceUpper;
+            bool improved=policy.Direction==MetricDirection.LowerIsBetter?difference.Upper<policy.UsefulImprovement:difference.Lower>policy.UsefulImprovement;
+            bool regressed=policy.Direction==MetricDirection.LowerIsBetter?difference.Lower>policy.MeaningfulRegression:difference.Upper<policy.MeaningfulRegression;
+            bool noninferior=policy.Direction==MetricDirection.LowerIsBetter?difference.Upper<policy.MeaningfulRegression:difference.Lower>policy.MeaningfulRegression;
+            EffectClass effect=improved?EffectClass.Improved:regressed?EffectClass.Regressed:equivalent?EffectClass.EquivalentWithinMargin:EffectClass.Inconclusive;
+            return Result(Availability.Available,effect,"usable",effect==EffectClass.Inconclusive?["effect_not_resolved_at_declared_margin"]:[],
+                estimate,se,df,difference,equivalence,p,tost,equivalent,noninferior);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(contrasts);
+        }
     }
 
     public static (bool Eligible,IReadOnlyList<string> Reasons) Promotion(IReadOnlyList<MetricEffect> effects,bool freshConfirmation)

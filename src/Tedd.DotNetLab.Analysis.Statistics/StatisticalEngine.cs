@@ -169,51 +169,139 @@ public static class StatisticalEngine
     {
         Policies.Validate(policy);
         double alpha=policy.AlphaFamily/policy.FamilySize;
-        var runIds=pairs.SelectMany(p=>new[]{p.BaselineRunId,p.CandidateRunId}).Where(s=>s.Length>0).ToArray();
+        int n=pairs.Count;
+        int runIdCount=0;
+        for(int i=0;i<n;i++)
+        {
+            if(pairs[i].BaselineRunId.Length>0) runIdCount++;
+            if(pairs[i].CandidateRunId.Length>0) runIdCount++;
+        }
+        var runIds=runIdCount==0?[]:new string[runIdCount];
+        if(runIdCount>0)
+        {
+            int pos=0;
+            for(int i=0;i<n;i++)
+            {
+                var p=pairs[i];
+                if(p.BaselineRunId.Length>0) runIds[pos++]=p.BaselineRunId;
+                if(p.CandidateRunId.Length>0) runIds[pos++]=p.CandidateRunId;
+            }
+        }
         double? baselineMean=null,candidateMean=null;
+        int distinctClusters=-1;
         Comparison Result(EffectClass effect,string quality,string[] reasons,double? ratio=null,double? change=null,
             double? se=null,double? df=null,Interval? difference=null,Interval? equivalence=null,
             double? differenceP=null,double? tostP=null,bool passed=false,bool promotion=false)
         {
             double? speedup=ratio is >0 && double.IsFinite(1.0/ratio.Value)?1.0/ratio.Value:null;
-            return new(Wire.Id("cmp"),Version,effect,quality,independent?pairs.Select(pair=>pair.ClusterId).Distinct().Count():0,ratio,change,se,df,difference,equivalence,
+            int units=0;
+            if(independent)
+            {
+                if(distinctClusters<0)
+                {
+                    var cs=new HashSet<string>(n);
+                    for(int i=0;i<n;i++) cs.Add(pairs[i].ClusterId);
+                    distinctClusters=cs.Count;
+                }
+                units=distinctClusters;
+            }
+            return new(Wire.Id("cmp"),Version,effect,quality,units,ratio,change,se,df,difference,equivalence,
                 differenceP,tostP,passed,alpha,promotion,reasons,runIds,BaselineMean:baselineMean,CandidateMean:candidateMean,SpeedupRatio:speedup);
         }
         if(blockers is {Count:>0}) return Result(EffectClass.NotComparable,"blocked",blockers.ToArray());
-        if(pairs.Count==0||pairs.Count>100000||
-            pairs.Any(p=>!double.IsFinite(p.Baseline)||!double.IsFinite(p.Candidate)||p.Baseline<=0||p.Candidate<=0))
+        if(n==0||n>100000)
             return Result(EffectClass.Invalid,"invalid",["nonpositive_or_nonfinite_cost"]);
-        if(pairs.Select(p=>p.BlockId).Distinct().Count()!=pairs.Count)
-            return Result(EffectClass.Invalid,"invalid",["duplicate_block"]);
-        if(pairs.Select(p=>p.ClusterId).Distinct().Count()!=pairs.Count)
+        for(int i=0;i<n;i++)
+        {
+            var p=pairs[i];
+            if(!double.IsFinite(p.Baseline)||!double.IsFinite(p.Candidate)||p.Baseline<=0||p.Candidate<=0)
+                return Result(EffectClass.Invalid,"invalid",["nonpositive_or_nonfinite_cost"]);
+        }
+        var seenBlocks=new HashSet<string>(n);
+        for(int i=0;i<n;i++)
+        {
+            if(!seenBlocks.Add(pairs[i].BlockId))
+                return Result(EffectClass.Invalid,"invalid",["duplicate_block"]);
+        }
+        var seenClusters=new HashSet<string>(n);
+        for(int i=0;i<n;i++) seenClusters.Add(pairs[i].ClusterId);
+        distinctClusters=seenClusters.Count;
+        if(distinctClusters!=n)
             return Result(EffectClass.NotComparable,"blocked",["dependent_cluster_rows"]);
-        baselineMean=Mean(pairs.Select(p=>p.Baseline).ToArray());
-        candidateMean=Mean(pairs.Select(p=>p.Candidate).ToArray());
-        var logs=pairs.Select(p=>Math.Log(p.Candidate)-Math.Log(p.Baseline)).ToArray();
-        var (mean,se)=Moments(logs);
-        double ratio=Math.Exp(mean),change=100*(ratio-1);
-        if(!double.IsFinite(ratio)||ratio==0) return Result(EffectClass.Invalid,"invalid",["effect_outside_finite_range"]);
-        if(!independent||pairs.Count<policy.MinimumBlocks)
-            return Result(EffectClass.Inconclusive,"descriptive_only",["insufficient_independent_evidence"],ratio,change,se);
-        if(se==0) return Result(EffectClass.Inconclusive,"descriptive_only",["degenerate_variance"],ratio,change,se);
-        double df=pairs.Count-1;
-        double criticalDifference=StudentT.Quantile(1-alpha/2,df),criticalEquivalence=StudentT.Quantile(1-alpha,df);
-        var difference=new Interval(Math.Exp(mean-criticalDifference*se),Math.Exp(mean+criticalDifference*se),1-alpha);
-        var equivalence=new Interval(Math.Exp(mean-criticalEquivalence*se),Math.Exp(mean+criticalEquivalence*se),1-2*alpha);
-        if(!double.IsFinite(difference.Upper)||difference.Lower==0)
-            return Result(EffectClass.Invalid,"invalid",["interval_outside_finite_range"],ratio,change,se,df);
-        if(difference.Lower==difference.Upper||equivalence.Lower==equivalence.Upper)
-            return Result(EffectClass.Inconclusive,"descriptive_only",["measurement_resolution_floor"],ratio,change,se,df);
-        double p=2*StudentT.Survival(Math.Abs(mean/se),df);
-        double tost=Math.Max(StudentT.Survival((mean-Math.Log(policy.EquivalenceLowerRatio))/se,df),
-            StudentT.Cdf((mean-Math.Log(policy.EquivalenceUpperRatio))/se,df));
-        bool passed=tost<alpha && equivalence.Lower>policy.EquivalenceLowerRatio && equivalence.Upper<policy.EquivalenceUpperRatio;
-        var effect=difference.Upper<policy.UsefulImprovementRatio ? EffectClass.Improved :
-            difference.Lower>policy.MeaningfulRegressionRatio ? EffectClass.Regressed :
-            passed ? EffectClass.EquivalentWithinMargin : EffectClass.Inconclusive;
-        return Result(effect,"usable",effect==EffectClass.Inconclusive?["effect_not_resolved_at_declared_margin"]:[],
-            ratio,change,se,df,difference,equivalence,p,tost,passed,
-            freshConfirmation && effect==EffectClass.Improved);
+
+        double[] logs=ArrayPool<double>.Shared.Rent(n);
+        try
+        {
+            double bSum=0,bComp=0,cSum=0,cComp=0;
+            for(int i=0;i<n;i++)
+            {
+                var p=pairs[i];
+                double by=(p.Baseline/n)-bComp, bNext=bSum+by; bComp=(bNext-bSum)-by; bSum=bNext;
+                double cy=(p.Candidate/n)-cComp, cNext=cSum+cy; cComp=(cNext-cSum)-cy; cSum=cNext;
+                logs[i]=Math.Log(p.Candidate)-Math.Log(p.Baseline);
+            }
+            baselineMean=bSum;
+            candidateMean=cSum;
+            var (mean,se)=MomentsSpan(logs.AsSpan(0,n));
+            double ratio=Math.Exp(mean),change=100*(ratio-1);
+            if(!double.IsFinite(ratio)||ratio==0) return Result(EffectClass.Invalid,"invalid",["effect_outside_finite_range"]);
+            if(!independent||n<policy.MinimumBlocks)
+                return Result(EffectClass.Inconclusive,"descriptive_only",["insufficient_independent_evidence"],ratio,change,se);
+            if(se==0) return Result(EffectClass.Inconclusive,"descriptive_only",["degenerate_variance"],ratio,change,se);
+            double df=n-1;
+            double criticalDifference=StudentT.Quantile(1-alpha/2,df),criticalEquivalence=StudentT.Quantile(1-alpha,df);
+            var difference=new Interval(Math.Exp(mean-criticalDifference*se),Math.Exp(mean+criticalDifference*se),1-alpha);
+            var equivalence=new Interval(Math.Exp(mean-criticalEquivalence*se),Math.Exp(mean+criticalEquivalence*se),1-2*alpha);
+            if(!double.IsFinite(difference.Upper)||difference.Lower==0)
+                return Result(EffectClass.Invalid,"invalid",["interval_outside_finite_range"],ratio,change,se,df);
+            if(difference.Lower==difference.Upper||equivalence.Lower==equivalence.Upper)
+                return Result(EffectClass.Inconclusive,"descriptive_only",["measurement_resolution_floor"],ratio,change,se,df);
+            double pVal=2*StudentT.Survival(Math.Abs(mean/se),df);
+            double tost=Math.Max(StudentT.Survival((mean-Math.Log(policy.EquivalenceLowerRatio))/se,df),
+                StudentT.Cdf((mean-Math.Log(policy.EquivalenceUpperRatio))/se,df));
+            bool passed=tost<alpha && equivalence.Lower>policy.EquivalenceLowerRatio && equivalence.Upper<policy.EquivalenceUpperRatio;
+            var effect=difference.Upper<policy.UsefulImprovementRatio ? EffectClass.Improved :
+                difference.Lower>policy.MeaningfulRegressionRatio ? EffectClass.Regressed :
+                passed ? EffectClass.EquivalentWithinMargin : EffectClass.Inconclusive;
+            return Result(effect,"usable",effect==EffectClass.Inconclusive?["effect_not_resolved_at_declared_margin"]:[],
+                ratio,change,se,df,difference,equivalence,pVal,tost,passed,
+                freshConfirmation && effect==EffectClass.Improved);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(logs);
+        }
+    }
+    internal static (double Mean,double Se) MomentsSpan(ReadOnlySpan<double> values)
+    {
+        int count=values.Length;
+        if(count==0||count>1000000)
+            throw new LabException("invalid_statistical_input","Expected bounded finite observations.");
+        double mean=0,comp=0;
+        for(int i=0;i<count;i++)
+        {
+            double v=values[i];
+            if(!double.IsFinite(v))
+                throw new LabException("invalid_statistical_input","Expected bounded finite observations.");
+            double y=(v/count)-comp, next=mean+y;
+            comp=(next-mean)-y; mean=next;
+        }
+        if(count<2) return(mean,0);
+        double scale=0;
+        for(int i=0;i<count;i++)
+        {
+            double d=Math.Abs(values[i]-mean);
+            if(d>scale) scale=d;
+        }
+        if(scale==0) return(mean,0);
+        double total=0,sqComp=0;
+        for(int i=0;i<count;i++)
+        {
+            double z=(values[i]-mean)/scale;
+            double y=(z*z)-sqComp, next=total+y;
+            sqComp=(next-total)-y; total=next;
+        }
+        return(mean,scale*Math.Sqrt((total/(count-1))/count));
     }
     public static Estimate AdditivePaired(IReadOnlyList<double> baseline,IReadOnlyList<double> candidate,double alpha=.05)
     {
