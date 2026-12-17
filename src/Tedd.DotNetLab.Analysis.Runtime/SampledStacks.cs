@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Collections.Frozen;
+using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
 using Tedd.DotNetLab.Contracts;
 
@@ -19,7 +22,7 @@ public record AllocationStackEvidence(long TotalSampledBytes,long TotalTicks,IRe
 
 public static class StackFrameClassifier
 {
-    private static readonly string[] IdleNameFragments =
+    private static readonly SearchValues<string> IdleNameSearch = SearchValues.Create(
     [
         "WaitForSignal",
         "IOCompletionPoller",
@@ -46,18 +49,9 @@ public static class StackFrameClassifier
         "GetQueuedCompletionStatus",
         "Socket.Receive",
         "SafeWaitHandle"
-    ];
+    ], StringComparison.OrdinalIgnoreCase);
 
-    private static readonly string[] FrameworkPrefixes =
-    [
-        "System.",
-        "Microsoft.",
-        "Internal.",
-        "Interop+",
-        "Tedd.DotNetLab.Harness."
-    ];
-
-    private static readonly HashSet<string> FrameworkModules = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> FrameworkModules = new[]
     {
         "System.Private.CoreLib",
         "System.Runtime",
@@ -67,33 +61,45 @@ public static class StackFrameClassifier
         "kernel32",
         "kernelbase",
         "ucrtbase"
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> FrameworkModulesLookup =
+        FrameworkModules.GetAlternateLookup<ReadOnlySpan<char>>();
 
     public static bool IsIdleFrame(SampleFrame frame)
     {
-        if (string.IsNullOrEmpty(frame.Name)) return false;
-        foreach (string fragment in IdleNameFragments)
-        {
-            if (frame.Name.Contains(fragment, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
+        string? name = frame.Name;
+        return !string.IsNullOrEmpty(name) && name.AsSpan().ContainsAny(IdleNameSearch);
     }
 
     public static bool IsFrameworkFrame(SampleFrame frame)
     {
-        if (!string.IsNullOrEmpty(frame.Name))
+        string? name = frame.Name;
+        if (!string.IsNullOrEmpty(name))
         {
-            foreach (string prefix in FrameworkPrefixes)
+            switch (name[0])
             {
-                if (frame.Name.StartsWith(prefix, StringComparison.Ordinal))
-                    return true;
+                case 'S':
+                    if (name.StartsWith("System.", StringComparison.Ordinal)) return true;
+                    break;
+                case 'M':
+                    if (name.StartsWith("Microsoft.", StringComparison.Ordinal)) return true;
+                    break;
+                case 'I':
+                    if (name.StartsWith("Internal.", StringComparison.Ordinal) ||
+                        name.StartsWith("Interop+", StringComparison.Ordinal))
+                        return true;
+                    break;
+                case 'T':
+                    if (name.StartsWith("Tedd.DotNetLab.Harness.", StringComparison.Ordinal)) return true;
+                    break;
             }
         }
-        if (!string.IsNullOrEmpty(frame.Module))
+        string? module = frame.Module;
+        if (!string.IsNullOrEmpty(module))
         {
-            string moduleName = Path.GetFileNameWithoutExtension(frame.Module);
-            if (FrameworkModules.Contains(moduleName) ||
+            ReadOnlySpan<char> moduleName = Path.GetFileNameWithoutExtension(module.AsSpan());
+            if (FrameworkModulesLookup.Contains(moduleName) ||
                 moduleName.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
                 moduleName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase))
             {
@@ -106,8 +112,9 @@ public static class StackFrameClassifier
     public static bool MatchesAnyPattern(SampleFrame frame, IReadOnlyList<string>? patterns)
     {
         if (patterns is null || patterns.Count == 0) return false;
-        foreach (string pattern in patterns)
+        for (int i = 0; i < patterns.Count; i++)
         {
+            string pattern = patterns[i];
             if (string.IsNullOrWhiteSpace(pattern)) continue;
             if ((!string.IsNullOrEmpty(frame.Name) && frame.Name.Contains(pattern, StringComparison.OrdinalIgnoreCase)) ||
                 (!string.IsNullOrEmpty(frame.Module) && frame.Module.Contains(pattern, StringComparison.OrdinalIgnoreCase)))
@@ -119,14 +126,18 @@ public static class StackFrameClassifier
 
 public sealed class StackAccumulator(int maximumMethods=10000,int maximumDepth=256,int maximumEdges=50000)
 {
-    private sealed class Counts(SampleFrame frame)
+    private sealed class Counts(SampleFrame frame,int index)
     {
         public SampleFrame Frame { get; }=frame;
-        public long Self,Inclusive;
+        public int Index { get; }=index;
+        public long Self,Inclusive,LastSeenSample;
     }
     private readonly Dictionary<string,Counts> methods=new(StringComparer.Ordinal);
-    private readonly Dictionary<(string CallerId,string CalleeId),long> edges=new();
+    private readonly List<Counts> methodList=new();
+    private readonly Dictionary<ulong,long> edges=new();
+    private readonly HashSet<ulong> seenEdges=new();
     private readonly HashSet<string> warnings=new();
+    private int[]? sampleMethodIds;
     private long samples,missing,truncated,frames,resolved;
     public long ObservedSamples=>samples;
     public void Add(IReadOnlyList<SampleFrame> stack,bool truncatedInput=false)
@@ -134,54 +145,118 @@ public sealed class StackAccumulator(int maximumMethods=10000,int maximumDepth=2
         if(maximumMethods is <1 or >100000||maximumDepth is <1 or >1024||maximumEdges is <1 or >500000)
             throw new LabException("resource_limit","Invalid stack attribution limits.");
         samples++;
-        if(stack.Count==0) { missing++; warnings.Add("sample_without_retained_stack"); return; }
-        if(truncatedInput||stack.Count>maximumDepth) { truncated++; warnings.Add("stack_depth_cap"); }
-        var seen=new HashSet<string>(StringComparer.Ordinal);
-        int limit=Math.Min(stack.Count,maximumDepth);
+        int stackCount=stack.Count;
+        if(stackCount==0) { missing++; warnings.Add("sample_without_retained_stack"); return; }
+        if(truncatedInput||stackCount>maximumDepth) { truncated++; warnings.Add("stack_depth_cap"); }
+        int limit=Math.Min(stackCount,maximumDepth);
+        int[] ids=sampleMethodIds??=new int[maximumDepth];
         for(int i=0;i<limit;i++)
         {
             var frame=stack[i];
             if(string.IsNullOrEmpty(frame.Id)||frame.Resolution is not ("managed_rundown" or "unresolved"))
                 throw new LabException("invalid_stack","Frame identity or resolution convention is invalid.");
-            if(frame.Resolution=="managed_rundown"&&string.IsNullOrWhiteSpace(frame.Name))
+            bool isResolved=frame.Resolution=="managed_rundown";
+            if(isResolved&&string.IsNullOrWhiteSpace(frame.Name))
                 throw new LabException("invalid_stack","Resolved frames require retained metadata names.");
-            if(frame.Resolution=="unresolved"&&frame.Name is not null)
+            if(!isResolved&&frame.Name is not null)
                 throw new LabException("invalid_stack","Unresolved frames cannot contain a guessed symbol name.");
-            frames++; if(frame.Resolution=="managed_rundown") resolved++; else warnings.Add("unresolved_stack_frames");
-            if(!methods.TryGetValue(frame.Id,out var count))
+            frames++;
+            if(isResolved) resolved++; else warnings.Add("unresolved_stack_frames");
+            ref Counts? countRef=ref CollectionsMarshal.GetValueRefOrAddDefault(methods,frame.Id,out bool exists);
+            Counts count;
+            if(!exists)
             {
-                if(methods.Count==maximumMethods) throw new LabException("resource_limit","Sampled method cardinality exceeds policy.");
-                count=new(frame); methods.Add(frame.Id,count);
+                if(methodList.Count==maximumMethods)
+                {
+                    methods.Remove(frame.Id);
+                    throw new LabException("resource_limit","Sampled method cardinality exceeds policy.");
+                }
+                count=new(frame,methodList.Count);
+                countRef=count;
+                methodList.Add(count);
             }
-            else if(count.Frame.Name!=frame.Name||count.Frame.Module!=frame.Module||count.Frame.Resolution!=frame.Resolution||count.Frame.MethodToken!=frame.MethodToken)
-                throw new LabException("invalid_stack","One frame identity has conflicting symbol metadata.");
+            else
+            {
+                count=countRef!;
+                var existingFrame=count.Frame;
+                if(!ReferenceEquals(existingFrame,frame)&&
+                    (existingFrame.Name!=frame.Name||existingFrame.Module!=frame.Module||existingFrame.Resolution!=frame.Resolution||existingFrame.MethodToken!=frame.MethodToken))
+                    throw new LabException("invalid_stack","One frame identity has conflicting symbol metadata.");
+            }
+            ids[i]=count.Index;
             if(i==0) count.Self++;
-            if(seen.Add(frame.Id)) count.Inclusive++;
+            if(count.LastSeenSample!=samples)
+            {
+                count.LastSeenSample=samples;
+                count.Inclusive++;
+            }
         }
         if(limit>1)
         {
-            var seenEdges=new HashSet<(string,string)>();
+            seenEdges.Clear();
             for(int i=0;i<limit-1;i++)
             {
-                var key=(stack[i+1].Id,stack[i].Id);
+                ulong key=((ulong)(uint)ids[i+1]<<32)|(uint)ids[i];
                 if(!seenEdges.Add(key)) continue;
-                if(edges.TryGetValue(key,out long existing)) edges[key]=existing+1;
-                else if(edges.Count<maximumEdges) edges[key]=1;
-                else warnings.Add("stack_edge_cap");
+                ref long edgeCount=ref CollectionsMarshal.GetValueRefOrAddDefault(edges,key,out bool edgeExists);
+                if(edgeExists)
+                {
+                    edgeCount++;
+                }
+                else if(edges.Count<=maximumEdges)
+                {
+                    edgeCount=1;
+                }
+                else
+                {
+                    edges.Remove(key);
+                    warnings.Add("stack_edge_cap");
+                }
             }
         }
     }
     public StackEvidence Snapshot()
     {
-        var edgeList=edges.Count>0
-            ?edges.Select(kv=>new SampledCallEdge(kv.Key.CallerId,kv.Key.CalleeId,kv.Value))
-                .OrderByDescending(e=>e.Count).ThenBy(e=>e.CallerId,StringComparer.Ordinal).ThenBy(e=>e.CalleeId,StringComparer.Ordinal).ToArray()
-            :null;
+        SampledCallEdge[]? edgeList=null;
+        if(edges.Count>0)
+        {
+            edgeList=new SampledCallEdge[edges.Count];
+            int idx=0;
+            foreach(var kv in edges)
+                edgeList[idx++]=new SampledCallEdge(methodList[(int)(kv.Key>>32)].Frame.Id,methodList[(int)(uint)kv.Key].Frame.Id,kv.Value);
+            Array.Sort(edgeList,static (a,b)=>
+            {
+                int cmp=b.Count.CompareTo(a.Count);
+                if(cmp!=0) return cmp;
+                cmp=string.CompareOrdinal(a.CallerId,b.CallerId);
+                return cmp!=0?cmp:string.CompareOrdinal(a.CalleeId,b.CalleeId);
+            });
+        }
+        var sampledMethods=new SampledMethod[methodList.Count];
+        double invSamples=samples>0?1.0/samples:0;
+        for(int i=0;i<methodList.Count;i++)
+        {
+            var m=methodList[i];
+            sampledMethods[i]=new SampledMethod(m.Frame,m.Self,m.Inclusive,samples>0?(double)m.Self/samples:0,samples>0?(double)m.Inclusive/samples:0);
+        }
+        _ = invSamples;
+        Array.Sort(sampledMethods,static (a,b)=>
+        {
+            int cmp=b.InclusiveCount.CompareTo(a.InclusiveCount);
+            if(cmp!=0) return cmp;
+            cmp=b.SelfCount.CompareTo(a.SelfCount);
+            return cmp!=0?cmp:string.CompareOrdinal(a.Frame.Id,b.Frame.Id);
+        });
+        string[] sortedWarnings;
+        if(warnings.Count==0) sortedWarnings=[];
+        else
+        {
+            sortedWarnings=new string[warnings.Count];
+            warnings.CopyTo(sortedWarnings);
+            Array.Sort(sortedWarnings,StringComparer.Ordinal);
+        }
         return new(samples,missing,truncated,frames,resolved,frames>0?(double)resolved/frames:null,
-            methods.Values.Select(m=>new SampledMethod(m.Frame,m.Self,m.Inclusive,samples>0?(double)m.Self/samples:0,samples>0?(double)m.Inclusive/samples:0))
-                .OrderByDescending(m=>m.InclusiveCount).ThenByDescending(m=>m.SelfCount).ThenBy(m=>m.Frame.Id,StringComparer.Ordinal).ToArray(),
-            warnings.Order().ToArray(),
-            Edges:edgeList);
+            sampledMethods,sortedWarnings,Edges:edgeList);
     }
 }
 
@@ -202,6 +277,7 @@ public sealed class AllocationStackAccumulator(int maximumTypes=2000,int maximum
     }
     private readonly Dictionary<string,TypeEntry> types=new(StringComparer.Ordinal);
     private readonly HashSet<string> warnings=new();
+    private char[] keyBuffer=new char[512];
     private long totalBytes,totalTicks;
 
     public void Add(string typeName,long amountBytes,IReadOnlyList<SampleFrame> stack)
@@ -210,33 +286,85 @@ public sealed class AllocationStackAccumulator(int maximumTypes=2000,int maximum
         long bytes=Math.Max(0,amountBytes);
         totalBytes+=bytes;
         totalTicks++;
-        if(!types.TryGetValue(normalizedType,out var entry))
+        ref TypeEntry? entryRef=ref CollectionsMarshal.GetValueRefOrAddDefault(types,normalizedType,out bool typeExists);
+        TypeEntry entry;
+        if(!typeExists)
         {
-            if(types.Count>=maximumTypes) { warnings.Add("allocation_type_cardinality_cap"); return; }
+            if(types.Count>maximumTypes)
+            {
+                types.Remove(normalizedType);
+                warnings.Add("allocation_type_cardinality_cap");
+                return;
+            }
             entry=new(normalizedType);
-            types[normalizedType]=entry;
+            entryRef=entry;
+        }
+        else
+        {
+            entry=entryRef!;
         }
         entry.Bytes+=bytes;
         entry.Ticks++;
-        if(stack.Count==0) return;
-        int take=Math.Min(stack.Count,maximumFramesPerStack);
-        var frameNames=new string[take];
-        for(int i=0;i<take;i++)
-            frameNames[i]=stack[i].Name??$"unresolved!0x{stack[i].Address:x}";
-        string key=string.Join("\n",frameNames);
-        if(entry.Stacks.TryGetValue(key,out var stackEntry))
+        int stackCount=stack.Count;
+        if(stackCount==0) return;
+        int take=Math.Min(stackCount,maximumFramesPerStack);
+        int keyLen=BuildStackKey(stack,take);
+        ReadOnlySpan<char> keySpan=keyBuffer.AsSpan(0,keyLen);
+        var lookup=entry.Stacks.GetAlternateLookup<ReadOnlySpan<char>>();
+        if(lookup.TryGetValue(keySpan,out var stackEntry))
         {
             stackEntry.Bytes+=bytes;
             stackEntry.Ticks++;
         }
         else if(entry.Stacks.Count<maximumStacksPerType)
         {
-            entry.Stacks[key]=new(frameNames) { Bytes=bytes,Ticks=1 };
+            var frameNames=new string[take];
+            for(int i=0;i<take;i++)
+                frameNames[i]=stack[i].Name??$"unresolved!0x{stack[i].Address:x}";
+            entry.Stacks[new string(keySpan)]=new(frameNames) { Bytes=bytes,Ticks=1 };
         }
         else
         {
             warnings.Add("allocation_stack_cardinality_cap");
         }
+    }
+
+    private int BuildStackKey(IReadOnlyList<SampleFrame> stack,int take)
+    {
+        int pos=0;
+        for(int i=0;i<take;i++)
+        {
+            if(i>0)
+            {
+                EnsureKeyCapacity(pos+1);
+                keyBuffer[pos++]='\n';
+            }
+            string? name=stack[i].Name;
+            if(name is not null)
+            {
+                EnsureKeyCapacity(pos+name.Length);
+                name.AsSpan().CopyTo(keyBuffer.AsSpan(pos));
+                pos+=name.Length;
+            }
+            else
+            {
+                // "unresolved!0x" (13) + up to 16 hex chars = 29 chars max
+                EnsureKeyCapacity(pos+29);
+                "unresolved!0x".AsSpan().CopyTo(keyBuffer.AsSpan(pos));
+                pos+=13;
+                stack[i].Address.TryFormat(keyBuffer.AsSpan(pos),out int written,"x");
+                pos+=written;
+            }
+        }
+        return pos;
+    }
+
+    private void EnsureKeyCapacity(int required)
+    {
+        if(required<=keyBuffer.Length) return;
+        int next=keyBuffer.Length*2;
+        while(next<required) next*=2;
+        Array.Resize(ref keyBuffer,next);
     }
 
     public AllocationStackEvidence Snapshot()

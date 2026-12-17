@@ -1,9 +1,10 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 using Tedd.DotNetLab.Artifacts;
 using Tedd.DotNetLab.Contracts;
 using Tedd.DotNetLab.Harness;
@@ -42,9 +43,8 @@ public record JitDisasmResult(
 public static class JitDisasmParser
 {
     private const string HeaderPrefix = "; Assembly listing for method ";
-    private static readonly Regex SubRspRegex = new(@"\bsub\s+rsp,\s*(?:0x([0-9A-Fa-f]+)|([0-9]+))\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex CodeBytesRegex = new(@";\s*Total bytes of code:?\s*([0-9]+)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex SimdRegRegex = new(@"\b(?:[xyz]mm(?:[0-9]|[12][0-9]|3[01]))\b", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly SearchValues<string> SimdPrefixSearch =
+        SearchValues.Create(["xmm", "ymm", "zmm"], StringComparison.OrdinalIgnoreCase);
 
     public static string NormalizeJitMethodFilter(string filter)
     {
@@ -71,34 +71,52 @@ public static class JitDisasmParser
     public static string StripSummaryLines(string text)
     {
         if (string.IsNullOrEmpty(text)) return text;
-        if (!text.Contains("JIT compiled ", StringComparison.Ordinal) && !text.Contains("Total methods ", StringComparison.Ordinal))
+        ReadOnlySpan<char> span = text.AsSpan();
+        if (!span.Contains("JIT compiled ", StringComparison.Ordinal) &&
+            !span.Contains("Total methods ", StringComparison.Ordinal))
             return text;
-        var sb = new StringBuilder(text.Length);
-        using var reader = new StringReader(text);
-        string? line;
-        bool first = true;
-        while ((line = reader.ReadLine()) is not null)
+
+        // Match StringReader.ReadLine() behavior on a single trailing newline
+        if (span.Length > 0 && span[^1] == '\n')
+            span = span.Length >= 2 && span[^2] == '\r' ? span[..^2] : span[..^1];
+        else if (span.Length > 0 && span[^1] == '\r')
+            span = span[..^1];
+
+        char[] rented = ArrayPool<char>.Shared.Rent(span.Length);
+        try
         {
-            if (line.StartsWith("JIT compiled ", StringComparison.Ordinal) ||
-                line.StartsWith("Total methods ", StringComparison.Ordinal))
-                continue;
-            if (!first) sb.Append('\n');
-            sb.Append(line);
-            first = false;
+            int pos = 0;
+            bool first = true;
+            foreach (ReadOnlySpan<char> line in span.EnumerateLines())
+            {
+                if (line.StartsWith("JIT compiled ", StringComparison.Ordinal) ||
+                    line.StartsWith("Total methods ", StringComparison.Ordinal))
+                    continue;
+                if (!first) rented[pos++] = '\n';
+                line.CopyTo(rented.AsSpan(pos));
+                pos += line.Length;
+                first = false;
+            }
+            return new string(rented, 0, pos);
         }
-        return sb.ToString();
+        finally
+        {
+            ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
     public static IReadOnlyList<JitDisasmMethodSummary> Parse(string text)
     {
         if (string.IsNullOrEmpty(text)) return [];
+        ReadOnlySpan<char> span = text.AsSpan();
         var starts = new List<int>();
         int searchFrom = 0;
-        while (searchFrom < text.Length)
+        while (searchFrom < span.Length)
         {
-            int idx = text.IndexOf(HeaderPrefix, searchFrom, StringComparison.Ordinal);
-            if (idx < 0) break;
-            if (idx == 0 || text[idx - 1] is '\n' or '\r') starts.Add(idx);
+            int rel = span[searchFrom..].IndexOf(HeaderPrefix, StringComparison.Ordinal);
+            if (rel < 0) break;
+            int idx = searchFrom + rel;
+            if (idx == 0 || span[idx - 1] is '\n' or '\r') starts.Add(idx);
             searchFrom = idx + HeaderPrefix.Length;
             if (starts.Count >= 512) break;
         }
@@ -107,33 +125,32 @@ public static class JitDisasmParser
         for (int i = 0; i < starts.Count; i++)
         {
             int blockStart = starts[i];
-            int blockEnd = i + 1 < starts.Count ? starts[i + 1] : text.Length;
-            while (blockEnd > blockStart && text[blockEnd - 1] is '\r' or '\n' or ' ') blockEnd--;
-            string block = text[blockStart..blockEnd];
-            results.Add(ParseBlock(i, block, blockStart));
+            int blockEnd = i + 1 < starts.Count ? starts[i + 1] : span.Length;
+            while (blockEnd > blockStart && span[blockEnd - 1] is '\r' or '\n' or ' ') blockEnd--;
+            results.Add(ParseBlock(i, span[blockStart..blockEnd], blockStart));
         }
         return results;
     }
 
-    private static JitDisasmMethodSummary ParseBlock(int index, string block, int offset)
+    private static JitDisasmMethodSummary ParseBlock(int index, ReadOnlySpan<char> block, int offset)
     {
-        int firstLineEnd = block.IndexOfAny(['\r', '\n']);
-        string headerLine = (firstLineEnd >= 0 ? block[..firstLineEnd] : block)[HeaderPrefix.Length..].Trim();
-        string signature = headerLine;
+        int firstLineEnd = block.IndexOfAny('\r', '\n');
+        ReadOnlySpan<char> headerLine = (firstLineEnd >= 0 ? block[..firstLineEnd] : block)[HeaderPrefix.Length..].Trim();
+        ReadOnlySpan<char> signatureSpan = headerLine;
         string tier = "Unknown";
 
         int lastOpenParen = headerLine.LastIndexOf(" (", StringComparison.Ordinal);
         if (lastOpenParen > 0 && headerLine.EndsWith(')'))
         {
-            string candidateTier = headerLine[(lastOpenParen + 2)..^1].Trim();
+            ReadOnlySpan<char> candidateTier = headerLine[(lastOpenParen + 2)..^1].Trim();
             if (candidateTier.StartsWith("Tier", StringComparison.OrdinalIgnoreCase) ||
                 candidateTier.Contains("FullOpts", StringComparison.OrdinalIgnoreCase) ||
                 candidateTier.Contains("MinOpts", StringComparison.OrdinalIgnoreCase) ||
                 candidateTier.Contains("OSR", StringComparison.OrdinalIgnoreCase) ||
                 candidateTier.Contains("Instrumented", StringComparison.OrdinalIgnoreCase))
             {
-                tier = candidateTier;
-                signature = headerLine[..lastOpenParen].Trim();
+                tier = new string(candidateTier);
+                signatureSpan = headerLine[..lastOpenParen].Trim();
             }
         }
 
@@ -145,10 +162,10 @@ public static class JitDisasmParser
         int writeBarriers = 0;
         int simdInstructions = 0;
 
-        foreach (string rawLine in block.Split('\n'))
+        foreach (ReadOnlySpan<char> line in block.EnumerateLines())
         {
-            string line = rawLine.TrimEnd('\r');
-            if (line.StartsWith(';'))
+            if (line.IsEmpty) continue;
+            if (line[0] == ';')
             {
                 if (tier == "Unknown")
                 {
@@ -157,39 +174,129 @@ public static class JitDisasmParser
                     else if (line.Contains("FullOpts", StringComparison.OrdinalIgnoreCase)) tier = "FullOpts";
                     else if (line.Contains("MinOpts", StringComparison.OrdinalIgnoreCase)) tier = "MinOpts";
                 }
-                var bytesMatch = CodeBytesRegex.Match(line);
-                if (bytesMatch.Success && int.TryParse(bytesMatch.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int cb))
+                if (TryParseCodeBytes(line, out int cb))
                     codeBytes = cb;
                 continue;
             }
 
-            if (line.Length == 0 || line.EndsWith(':')) continue;
+            if (line[^1] == ':') continue;
 
-            var subRsp = SubRspRegex.Match(line);
-            if (subRsp.Success)
+            if (TryParseSubRsp(line, out int imm) && imm > stackAllocBytes)
+                stackAllocBytes = imm;
+
+            int bracket = line.IndexOf('[');
+            if (bracket >= 0)
             {
-                int imm = subRsp.Groups[1].Success
-                    ? int.Parse(subRsp.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture)
-                    : int.Parse(subRsp.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture);
-                if (imm > stackAllocBytes) stackAllocBytes = imm;
+                ReadOnlySpan<char> afterBracket = line[bracket..];
+                if (afterBracket.Contains("[rsp", StringComparison.OrdinalIgnoreCase) ||
+                    afterBracket.Contains("[rbp", StringComparison.OrdinalIgnoreCase))
+                    stackRefs++;
             }
 
-            if (line.Contains("[rsp", StringComparison.OrdinalIgnoreCase) || line.Contains("[rbp", StringComparison.OrdinalIgnoreCase))
-                stackRefs++;
-            if (line.Contains("CORINFO_HELP_RNGCHKFAIL", StringComparison.Ordinal))
-                boundsChecks++;
-            if (line.Contains("CORINFO_HELP_NEW", StringComparison.Ordinal) || line.Contains("CORINFO_HELP_BOX", StringComparison.Ordinal))
-                allocHelpers++;
-            if (line.Contains("CORINFO_HELP_ASSIGN_REF", StringComparison.Ordinal) || line.Contains("CORINFO_HELP_CHECKED_ASSIGN_REF", StringComparison.Ordinal))
-                writeBarriers++;
-            if (SimdRegRegex.IsMatch(line))
+            if (line.Contains("CORINFO_HELP_", StringComparison.Ordinal))
+            {
+                if (line.Contains("CORINFO_HELP_RNGCHKFAIL", StringComparison.Ordinal))
+                    boundsChecks++;
+                if (line.Contains("CORINFO_HELP_NEW", StringComparison.Ordinal) ||
+                    line.Contains("CORINFO_HELP_BOX", StringComparison.Ordinal))
+                    allocHelpers++;
+                if (line.Contains("CORINFO_HELP_ASSIGN_REF", StringComparison.Ordinal) ||
+                    line.Contains("CORINFO_HELP_CHECKED_ASSIGN_REF", StringComparison.Ordinal))
+                    writeBarriers++;
+            }
+
+            if (ContainsSimdRegister(line))
                 simdInstructions++;
         }
 
         return new JitDisasmMethodSummary(
-            index, signature, tier, codeBytes, stackAllocBytes,
+            index, new string(signatureSpan), tier, codeBytes, stackAllocBytes,
             stackRefs, boundsChecks, allocHelpers, writeBarriers, simdInstructions,
             offset, block.Length);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsWordChar(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
+
+    private static bool TryParseCodeBytes(ReadOnlySpan<char> line, out int codeBytes)
+    {
+        codeBytes = 0;
+        const string marker = "Total bytes of code";
+        int idx = line.IndexOf(marker, StringComparison.Ordinal);
+        if (idx < 0) return false;
+        for (int i = 1; i < idx; i++)
+            if (!char.IsWhiteSpace(line[i])) return false;
+        int pos = idx + marker.Length;
+        if (pos < line.Length && line[pos] == ':') pos++;
+        while (pos < line.Length && char.IsWhiteSpace(line[pos])) pos++;
+        int start = pos;
+        while (pos < line.Length && char.IsAsciiDigit(line[pos])) pos++;
+        return pos > start && int.TryParse(line[start..pos], NumberStyles.None, CultureInfo.InvariantCulture, out codeBytes);
+    }
+
+    private static bool TryParseSubRsp(ReadOnlySpan<char> line, out int imm)
+    {
+        imm = 0;
+        int searchFrom = 0;
+        while (searchFrom < line.Length)
+        {
+            int rel = line[searchFrom..].IndexOf("sub", StringComparison.Ordinal);
+            if (rel < 0) return false;
+            int idx = searchFrom + rel;
+            searchFrom = idx + 3;
+            if (idx > 0 && IsWordChar(line[idx - 1])) continue;
+            int pos = idx + 3;
+            if (pos >= line.Length || !char.IsWhiteSpace(line[pos])) continue;
+            while (pos < line.Length && char.IsWhiteSpace(line[pos])) pos++;
+            if (!line[pos..].StartsWith("rsp,", StringComparison.Ordinal)) continue;
+            pos += 4;
+            while (pos < line.Length && char.IsWhiteSpace(line[pos])) pos++;
+            if (pos >= line.Length) return false;
+            if (pos + 2 < line.Length && line[pos] == '0' && line[pos + 1] == 'x')
+            {
+                pos += 2;
+                int start = pos;
+                while (pos < line.Length && char.IsAsciiHexDigit(line[pos])) pos++;
+                if (pos > start && (pos == line.Length || !IsWordChar(line[pos])))
+                    return int.TryParse(line[start..pos], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out imm);
+            }
+            else if (char.IsAsciiDigit(line[pos]))
+            {
+                int start = pos;
+                while (pos < line.Length && char.IsAsciiDigit(line[pos])) pos++;
+                if (pos > start && (pos == line.Length || !IsWordChar(line[pos])))
+                    return int.TryParse(line[start..pos], NumberStyles.None, CultureInfo.InvariantCulture, out imm);
+            }
+        }
+        return false;
+    }
+
+    private static bool ContainsSimdRegister(ReadOnlySpan<char> line)
+    {
+        int searchFrom = 0;
+        while (searchFrom < line.Length)
+        {
+            int rel = line[searchFrom..].IndexOfAny(SimdPrefixSearch);
+            if (rel < 0) return false;
+            int idx = searchFrom + rel;
+            searchFrom = idx + 3;
+            if (idx > 0 && IsWordChar(line[idx - 1])) continue;
+            int pos = idx + 3;
+            if (pos >= line.Length) return false;
+            char d1 = line[pos];
+            if (!char.IsAsciiDigit(d1)) continue;
+            pos++;
+            if (pos < line.Length && char.IsAsciiDigit(line[pos]))
+            {
+                char d2 = line[pos];
+                bool validTwoDigit = (d1 is '1' or '2') || (d1 == '3' && d2 is '0' or '1');
+                if (!validTwoDigit) continue;
+                pos++;
+            }
+            if (pos == line.Length || !IsWordChar(line[pos]))
+                return true;
+        }
+        return false;
     }
 }
 

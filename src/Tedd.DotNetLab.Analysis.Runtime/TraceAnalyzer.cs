@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Tedd.DotNetLab.Contracts;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Parsers;
@@ -75,7 +76,8 @@ public sealed class TraceAnalyzer
         int retainedInlineSuccesses = 0, retainedInlineFailures = 0;
         long contentionTotal = 0, contentionManaged = 0, contentionNative = 0;
         double contentionTotalMs = 0, contentionMaxMs = 0;
-        var counts = new Dictionary<string,long>();
+        var rawCounts = new Dictionary<(string Provider, string Event, int Version), long>();
+        var metricPayload = new Dictionary<string, object>(16);
         var warnings = new HashSet<string>();
         long samples = 0;
         int events = 0;
@@ -203,8 +205,11 @@ public sealed class TraceAnalyzer
                 {
                     try
                     {
-                        var payload=data.PayloadNames.ToDictionary(name=>name,name=>data.PayloadByName(name));
-                        counters.AddRange(modern.Parse(data.EventName,data.Version,data.TimeStampRelativeMSec,payload));
+                        metricPayload.Clear();
+                        var names = data.PayloadNames;
+                        for (int i = 0; i < names.Length; i++)
+                            metricPayload[names[i]] = data.PayloadValue(i);
+                        counters.AddRange(modern.Parse(data.EventName,data.Version,data.TimeStampRelativeMSec,metricPayload));
                     }
                     catch(Exception error) when(error is not OutOfMemoryException)
                     { warnings.Add("unsupported_modern_metrics_schema"); counterParseFailure?.Invoke(data,error); }
@@ -215,9 +220,11 @@ public sealed class TraceAnalyzer
                 if (++events > maximumEvents) { warnings.Add("analysis_event_cap"); source.StopProcessing(); return; }
                 if(double.IsFinite(data.TimeStampRelativeMSec)&&data.TimeStampRelativeMSec>=0)
                 { first=Math.Min(first,data.TimeStampRelativeMSec); last=Math.Max(last,data.TimeStampRelativeMSec); }
-                string key = data.ProviderName + "/" + data.EventName + "/v" + data.Version;
-                if (counts.Count < 10000 || counts.ContainsKey(key)) counts[key] = counts.GetValueOrDefault(key) + 1;
-                else warnings.Add("event_name_cardinality_cap");
+                var key = (data.ProviderName, data.EventName, data.Version);
+                ref long countRef = ref CollectionsMarshal.GetValueRefOrAddDefault(rawCounts, key, out bool exists);
+                if (exists) countRef++;
+                else if (rawCounts.Count <= 10000) countRef = 1;
+                else { rawCounts.Remove(key); warnings.Add("event_name_cardinality_cap"); }
             };
             source.Process();
             loss = source.EventsLost > 0 ? "reported_loss" : "none_reported";
@@ -225,6 +232,9 @@ public sealed class TraceAnalyzer
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         { warnings.Add("parser_failed"); }
+        var counts = new Dictionary<string, long>(rawCounts.Count);
+        foreach (var kv in rawCounts)
+            counts[kv.Key.Provider + "/" + kv.Key.Event + "/v" + kv.Key.Version] = kv.Value;
         var temporal=TemporalReconstruction.Reconstruct(gc,pauses);
         foreach(string warning in modern.Warnings) warnings.Add(warning);
         foreach(string warning in temporal.Warnings) warnings.Add(warning);

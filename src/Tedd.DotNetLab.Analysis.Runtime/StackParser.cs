@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
 using Tedd.DotNetLab.Contracts;
 using Microsoft.Diagnostics.Tracing;
@@ -50,11 +51,19 @@ public static class StackParser
             TraceLog.CreateFromEventTraceLogFile(source,etlx,options);
         }
         CheckTemporary(); using var log=new TraceLog(etlx);
+        var frameCache=new Dictionary<CodeAddressIndex,SampleFrame>();
+        var frames=new List<SampleFrame>(Math.Min(policy.MaximumDepth,64));
+        var eventKeyCache=new Dictionary<(string Provider,string Event),string>();
         foreach(var data in log.Events)
         {
             cancellation.ThrowIfCancellationRequested();
-            string eventKey=data.ProviderName+"/"+data.EventName;
-            if(indexedCounts.Count<64||indexedCounts.ContainsKey(eventKey)) indexedCounts[eventKey]=indexedCounts.GetValueOrDefault(eventKey)+1;
+            var rawKey=(data.ProviderName,data.EventName);
+            ref string? cachedKey=ref CollectionsMarshal.GetValueRefOrAddDefault(eventKeyCache,rawKey,out bool keyExists);
+            if(!keyExists) cachedKey=data.ProviderName+"/"+data.EventName;
+            string eventKey=cachedKey!;
+            ref long countRef=ref CollectionsMarshal.GetValueRefOrNullRef(indexedCounts,eventKey);
+            if(!System.Runtime.CompilerServices.Unsafe.IsNullRef(ref countRef)) countRef++;
+            else if(indexedCounts.Count<64) indexedCounts.Add(eventKey,1);
             if(isAllocation)
             {
                 if(data.ProviderName!="Microsoft-Windows-DotNETRuntime"||data.EventName!="GC/AllocationTick") continue;
@@ -66,16 +75,22 @@ public static class StackParser
             if(data.ProcessID!=capture.Target.ProcessId) { other++; continue; }
             if(policy.StartMilliseconds.HasValue&&(data.TimeStampRelativeMSec<policy.StartMilliseconds||data.TimeStampRelativeMSec>=policy.EndMilliseconds)) continue;
             if(accumulator.ObservedSamples>=policy.MaximumSamples) { warnings.Add("stack_sample_cap"); break; }
-            var current=data.CallStack(); var frames=new List<SampleFrame>(); int depth=0;
+            var current=data.CallStack(); frames.Clear(); int depth=0;
             for(;current is not null&&depth++<policy.MaximumDepth;current=current.Caller)
             {
-                var code=current.CodeAddress; var method=code.Method;
-                bool named=method is not null&&method.MethodToken!=0&&!string.IsNullOrWhiteSpace(method.FullMethodName);
-                string? module=code.ModuleFile?.Name;
-                string id="sampled-method-"+Wire.Hash(new { artifact.Hash,process=capture.Target.ProcessId,
-                    module_index=code.ModuleFile is null?-1:(int)code.ModuleFile.ModuleFileIndex,
-                    token=named?method!.MethodToken:0,name=named?method!.FullMethodName:null,address=named?0UL:code.Address });
-                frames.Add(new(id,named?method!.FullMethodName:null,module,named?"managed_rundown":"unresolved",code.Address,named?method!.MethodToken:null));
+                var code=current.CodeAddress;
+                ref SampleFrame? cachedFrame=ref CollectionsMarshal.GetValueRefOrAddDefault(frameCache,code.CodeAddressIndex,out bool frameExists)!;
+                if(!frameExists)
+                {
+                    var method=code.Method;
+                    bool named=method is not null&&method.MethodToken!=0&&!string.IsNullOrWhiteSpace(method.FullMethodName);
+                    string? module=code.ModuleFile?.Name;
+                    string id="sampled-method-"+Wire.Hash(new { artifact.Hash,process=capture.Target.ProcessId,
+                        module_index=code.ModuleFile is null?-1:(int)code.ModuleFile.ModuleFileIndex,
+                        token=named?method!.MethodToken:0,name=named?method!.FullMethodName:null,address=named?0UL:code.Address });
+                    cachedFrame=new(id,named?method!.FullMethodName:null,module,named?"managed_rundown":"unresolved",code.Address,named?method!.MethodToken:null);
+                }
+                frames.Add(cachedFrame!);
             }
             accumulator.Add(frames,current is not null);
             if(allocationAccumulator is not null)
