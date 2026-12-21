@@ -93,7 +93,7 @@ jobs:
 
           dotnet restore src/Tedd.DotNetLab.Host/Tedd.DotNetLab.Host.csproj --locked-mode "-p:DotNetLabBuildRoot=$buildRoot"
           if ($LASTEXITCODE) { throw 'Locked restore failed.' }
-          dotnet publish src/Tedd.DotNetLab.Host/Tedd.DotNetLab.Host.csproj -c Release --no-restore --output $publishDir "-p:DotNetLabBuildRoot=$buildRoot" "-p:Version=$version" -p:UseAppHost=false -p:SelfContained=false -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishReadyToRun=false
+          dotnet publish src/Tedd.DotNetLab.Host/Tedd.DotNetLab.Host.csproj -c Release --no-restore -m:1 --output $publishDir "-p:DotNetLabBuildRoot=$buildRoot" "-p:Version=$version" -p:UseAppHost=false -p:SelfContained=false -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishReadyToRun=false
           if ($LASTEXITCODE) { throw 'Windows publish failed.' }
 
           foreach ($file in @('Tedd.DotNetLab.Host.dll', 'Tedd.DotNetLab.TraceWorker.runtimeconfig.json', 'Tedd.DotNetLab.Profiler.dll', 'skills/dotnetlab/SKILL.md')) {
@@ -157,7 +157,7 @@ jobs:
           mkdir -p "$PUBLISH_DIR" "${{ runner.temp }}/dist"
 
           dotnet restore src/Tedd.DotNetLab.Host/Tedd.DotNetLab.Host.csproj --locked-mode "-p:DotNetLabBuildRoot=$BUILD_ROOT"
-          dotnet publish src/Tedd.DotNetLab.Host/Tedd.DotNetLab.Host.csproj -c Release --no-restore --output "$PUBLISH_DIR" "-p:DotNetLabBuildRoot=$BUILD_ROOT" "-p:Version=$VERSION" -p:UseAppHost=false -p:SelfContained=false -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishReadyToRun=false
+          dotnet publish src/Tedd.DotNetLab.Host/Tedd.DotNetLab.Host.csproj -c Release --no-restore -m:1 --output "$PUBLISH_DIR" "-p:DotNetLabBuildRoot=$BUILD_ROOT" "-p:Version=$VERSION" -p:UseAppHost=false -p:SelfContained=false -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishReadyToRun=false
 
           if [[ -f "$BUILD_ROOT/native/Tedd.DotNetLab.Profiler.so" ]]; then
             cp "$BUILD_ROOT/native/Tedd.DotNetLab.Profiler.so" "$PUBLISH_DIR/"
