@@ -9,7 +9,8 @@ Reference for connecting to DotNetLab, profiling bottlenecks via EventPipe, mana
 ```
 
 - **Shared Controller Architecture:** `connect` launches a lightweight stdio connector to a per-workspace shared controller over a current-user-only named pipe. Multiple MCP clients share the workspace catalog; the controller auto-starts on demand and exits after **5 seconds** of inactivity once all clients disconnect and no jobs or uncertain measurements remain. (`serve` runs a single-client dedicated stdio controller.)
-- **Machine-Wide Measurement Mutex:** Cooperating controllers serialize timed runs, standalone captures, and trace parsing through a machine-wide named mutex.
+- **Natural Multi-Agent Coordination:** Cooperating controllers serialize timed runs, BenchmarkDotNet jobs, paired confirmation blocks, standalone captures, and trace parsing through a machine-wide named mutex (`Tedd.DotNetLab.Measurement.v1`) with crash-safe holder visibility (`lab.discover` `action="lock_status"`). `lab.run` also automatically queues on same-target `lease_conflict` (default 30s; override with `queue_timeout_seconds`).
+- **Non-Invasive Benchmark Quality Scoring & Loaded-System Testing:** Every benchmark automatically records an outside-window `benchmark_quality` summary (`score` 0–100, `rating`, `rerun_recommended`, `top_causes`, `queue_wait_ms`) directly on `Operation`, benchmark results, and `Comparison` with zero in-window polling overhead. Inspect ranked causes and top external processes via `lab.query` `{"request":{"view":"benchmark_quality","operation_id":"op_..."}}` (also accepts `result_id` or `report_id`), and check live host calmness before re-running via `lab.discover` `{"request":{"action":"host_status"}}`. When intentionally benchmarking a system under load, pass `expected_load: "under_load"` (and optionally `allow_concurrent: true` to run alongside other DotNetLab runs).
 - **Supported Runtimes:**
   - **Controller (`Tedd.DotNetLab.Host.dll`):** Windows/Linux x64 CoreCLR **10.0.0 or later** (`.NET 10.x`, `.NET 11` previews/RCs/GA, `.NET 12+` with `--roll-forward Major` and `DOTNET_ROLL_FORWARD_TO_PRERELEASE=1`). Prefer an installed Release binary (`%LOCALAPPDATA%\Tedd.DotNetLab\bin\Tedd.DotNetLab.Host.dll` or `~/.local/share/dotnetlab/bin/Tedd.DotNetLab.Host.dll`) or verified Release build output.
   - **Targets & Normal Builds:** Managed target execution, EventPipe capture, fresh normal-build confirmation, and native `ICorProfilerInfo12` inspection/probes/ReJIT accept **any CoreCLR `.NET 6.0` or later** runtime (`.NET 6`, `.NET 8`, `.NET 9`, `.NET 10`, `.NET 11` RCs/previews, `.NET 12+`) on Windows/Linux x64. Live profiler attach (`attach_profiler`) is supported on Windows x64 CoreCLR `.NET 6.0+`. Raw `corerun.exe` (`12.0.0-dev`) is supported on Windows x64 `quiet-validation` with leased CoreLib/CoreCLR/JIT SHA-256 hashes at epoch `"0"`.
@@ -26,6 +27,8 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
 {"request":{"action":"capabilities","target_id":"tgt_..."}}
 {"request":{"action":"compatibility","target_id":"tgt_..."}}
 {"request":{"action":"scenarios","target_id":"tgt_..."}}
+{"request":{"action":"lock_status"}}
+{"request":{"action":"host_status","sample_milliseconds":150}}
 ```
 
 - Always inspect `capabilities` and `compatibility` **reasons** for the selected `target_id`; diagnostic visibility alone does not imply cooperative `Tedd.DotNetLab.Harness` scenario support or native profiler readiness.

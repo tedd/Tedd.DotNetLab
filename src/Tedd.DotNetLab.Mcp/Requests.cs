@@ -14,6 +14,7 @@ namespace Tedd.DotNetLab.Mcp;
 [JsonDerivedType(typeof(DiscoverWorkspace),"workspace")]
 [JsonDerivedType(typeof(DiscoverCompatibility),"compatibility")]
 [JsonDerivedType(typeof(DiscoverLockStatus),"lock_status")]
+[JsonDerivedType(typeof(DiscoverHostStatus),"host_status")]
 public abstract record DiscoverRequest;
 public record DiscoverTargets(int Limit=100,string? Cursor=null,string? NameFilter=null,int? ProcessId=null,bool OnlyHarness=false) : DiscoverRequest;
 public record DiscoverProfiles : DiscoverRequest;
@@ -23,6 +24,7 @@ public record DiscoverProfiler(string TargetId) : DiscoverRequest;
 public record DiscoverWorkspace : DiscoverRequest;
 public record DiscoverCompatibility(string? TargetId=null) : DiscoverRequest;
 public record DiscoverLockStatus(bool Wait=false,int TimeoutSeconds=0) : DiscoverRequest;
+public record DiscoverHostStatus(int SampleMilliseconds=150) : DiscoverRequest;
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName="action")]
 [JsonDerivedType(typeof(InspectRecord),"record")]
@@ -79,7 +81,9 @@ public record CreatePlan(string ScenarioId,string ScenarioVersion,string InputHa
     IReadOnlyList<string>? GuardrailMetrics=null,IReadOnlyList<MetricPolicy>? GuardrailPolicies=null,
     string? BaselineId=null,string? BaselineAliasId=null,FactorialDesign? Factorial=null,MetricPolicy? PrimaryPolicy=null,DiagnosticWindowPolicy? DiagnosticWindows=null,string? CompilationControlId=null,
     [property:Description("Exact target runtime, including preview suffix; must match the harness handshake. Other .NET 10+ Windows x64 versions require quiet managed execution and leased runtime-image identities. Does not select the controller runtime or qualify native profiling.")]
-    string? TargetRuntimeVersion=null) : ExperimentRequest;
+    string? TargetRuntimeVersion=null,
+    [property:Description("Host load expectation for benchmark quality scoring: 'quiet' (default, penalizes external CPU/memory noise) or 'under_load' (intentional loaded-system test; reports observed load without falsely recommending re-run).")]
+    BenchmarkLoadMode? ExpectedLoad=null) : ExperimentRequest;
 public record CreateBaseline(IReadOnlyList<string> RunIds,string Role) : ExperimentRequest;
 public record SetBaselineAlias(string Name,string BaselineId,string? ExpectedRevision=null) : ExperimentRequest;
 public record PrepareExport(IReadOnlyList<string> RecordIds,IReadOnlyList<string> ArtifactIds,bool PrivacyFiltered=true,
@@ -100,7 +104,9 @@ public record CreateNativeSeries(IReadOnlyList<string> TrialPlanIds,AnalysisPoli
     string CarryoverJustification="",int MaximumDurationSeconds=300) : ExperimentRequest;
 public record CreateIndividualLatencyPlan(string ScenarioId,string ScenarioVersion,string InputHash,string Variant,int Operations=100,int WarmupBatches=1,int MaximumDurationSeconds=60,string? CompilationControlId=null,
     [property:Description("Exact target runtime, including preview suffix; must match the harness handshake. Other .NET 10+ Windows x64 versions require quiet managed execution and leased runtime-image identities. Does not select the controller runtime or qualify native profiling.")]
-    string? TargetRuntimeVersion=null) : ExperimentRequest;
+    string? TargetRuntimeVersion=null,
+    [property:Description("Host load expectation for benchmark quality scoring: 'quiet' (default, penalizes external CPU/memory noise) or 'under_load' (intentional loaded-system test; reports observed load without falsely recommending re-run).")]
+    BenchmarkLoadMode? ExpectedLoad=null) : ExperimentRequest;
 public record RecordInvestigation(string Area,string Approach,string Status,string Notes,
     IReadOnlyList<string>? EvidenceIds=null,string? PullRequestUrl=null,string? ExpectedRevision=null,
     IReadOnlyList<string>? TargetKeys=null) : ExperimentRequest;
@@ -147,15 +153,15 @@ public abstract record RunRequest
     public int? WaitSeconds { get; init; }
     public int? QueueTimeoutSeconds { get; init; }
 }
-public record StartLiveBenchmark(string PlanId,string IdempotencyKey) : RunRequest;
+public record StartLiveBenchmark(string PlanId,string IdempotencyKey,BenchmarkLoadMode ExpectedLoad=BenchmarkLoadMode.Quiet,bool AllowConcurrent=false) : RunRequest;
 public record StartLiveBenchmarkBatch(string TargetId,string ExpectedTargetEpoch,IReadOnlyList<LiveBenchmarkBatchItem> Scenarios,
-    string IdempotencyKey,LiveBenchmarkPolicy? Policy=null,int MaximumDurationSeconds=300) : RunRequest;
-public record StartBenchmarkDotNet(string ExecutablePath,string IdempotencyKey,string Filter="*",string Job="default",int LaunchCount=2,int MaximumDurationSeconds=600) : RunRequest;
+    string IdempotencyKey,LiveBenchmarkPolicy? Policy=null,int MaximumDurationSeconds=300,BenchmarkLoadMode ExpectedLoad=BenchmarkLoadMode.Quiet,bool AllowConcurrent=false) : RunRequest;
+public record StartBenchmarkDotNet(string ExecutablePath,string IdempotencyKey,string Filter="*",string Job="default",int LaunchCount=2,int MaximumDurationSeconds=600,BenchmarkLoadMode ExpectedLoad=BenchmarkLoadMode.Quiet,bool AllowConcurrent=false) : RunRequest;
 public record StartProfilerAttachment(string PlanId,string IdempotencyKey) : RunRequest;
 public record ReconcileProfilerAttachment(string OperationId) : RunRequest;
 public record StartJitDisasm(string MethodFilter,string ScenarioId,string Variant,string IdempotencyKey,string? BuildId=null,string? ExecutablePath=null,int Operations=1000,int WarmupBatches=5,bool TieredPgo=true,int MaximumDurationSeconds=60) : RunRequest;
 public record StartCapture(string TargetId,string ExpectedTargetEpoch,string Profile,int DurationSeconds,string IdempotencyKey) : RunRequest;
-public record StartExecution(string TargetId,string ExpectedTargetEpoch,string PlanId,string IdempotencyKey) : RunRequest;
+public record StartExecution(string TargetId,string ExpectedTargetEpoch,string PlanId,string IdempotencyKey,BenchmarkLoadMode? ExpectedLoad=null,bool AllowConcurrent=false) : RunRequest;
 public record OperationStatus(string OperationId) : RunRequest;
 public record CancelOperation(string OperationId) : RunRequest;
 public record StopCapture(string OperationId) : RunRequest;
@@ -171,7 +177,7 @@ public record StartReferenceRelease(string PlanId,string IdempotencyKey) : RunRe
 public record StartStackAnalysis(string CaptureId,string IdempotencyKey,StackAnalysisPolicy? Policy=null) : RunRequest;
 public record StartTraceAnalysis(string CaptureId,string IdempotencyKey) : RunRequest;
 public record StartQuantileComparison(string DatasetId,string IdempotencyKey) : RunRequest;
-public record StartIndividualLatencies(string TargetId,string ExpectedTargetEpoch,string PlanId,string IdempotencyKey) : RunRequest;
+public record StartIndividualLatencies(string TargetId,string ExpectedTargetEpoch,string PlanId,string IdempotencyKey,BenchmarkLoadMode ExpectedLoad=BenchmarkLoadMode.Quiet,bool AllowConcurrent=false) : RunRequest;
 public record StartNativeSeriesComparison(string DatasetId,string IdempotencyKey) : RunRequest;
 public record RegisterNativeSeriesResults(string PlanId,IReadOnlyList<string> ResultIds,string IdempotencyKey) : RunRequest;
 
@@ -210,8 +216,10 @@ public record RegisterNativeSeriesResults(string PlanId,IReadOnlyList<string> Re
 [JsonDerivedType(typeof(QueryLiveBenchmarkSummary),"live_benchmark_summary")]
 [JsonDerivedType(typeof(QueryLiveBenchmarkComparison),"live_benchmark_comparison")]
 [JsonDerivedType(typeof(QueryOperation),"operation")]
+[JsonDerivedType(typeof(QueryBenchmarkQuality),"benchmark_quality")]
 public abstract record QueryRequest;
 public record QueryOperation(string OperationId) : QueryRequest;
+public record QueryBenchmarkQuality(string? OperationId=null,string? ResultId=null,string? ReportId=null) : QueryRequest;
 public record QueryRecord(string Id,string? Revision=null) : QueryRequest;
 public record QueryHistory(string Kind,int Limit=100,string? Cursor=null) : QueryRequest;
 public record QueryInvestigations(string? Area=null,string? Approach=null,int Limit=20,string? Cursor=null,

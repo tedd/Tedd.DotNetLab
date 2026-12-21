@@ -75,6 +75,7 @@ public sealed class LabTools(LabService service)
         DiscoverWorkspace=>service.Workspace,
         DiscoverCompatibility compatibility=>service.Compatibility(compatibility.TargetId is null?null:service.ResolveTarget(compatibility.TargetId).Identity.Id),
         DiscoverLockStatus lockStatus=>await service.MeasurementLockStatusAsync(lockStatus.Wait,lockStatus.TimeoutSeconds),
+        DiscoverHostStatus hostStatus=>await service.HostStatusAsync(hostStatus.SampleMilliseconds),
         _=>throw new LabException("invalid_request","Invalid discovery action.")
     });
 
@@ -103,7 +104,7 @@ public sealed class LabTools(LabService service)
         CreatePlan plan=>service.Plan(new("",plan.ScenarioId,plan.ScenarioVersion,plan.InputHash,plan.Variants,
             plan.Blocks,plan.OperationsPerRun,plan.WarmupBatches,ulong.Parse(plan.Seed,CultureInfo.InvariantCulture),plan.Profile,
             plan.IndependentBlocks,plan.IndependenceJustification,plan.Confirmatory,plan.MaximumDurationSeconds,
-            plan.Analysis??new(),plan.PrimaryMetric,GuardrailMetrics:plan.GuardrailMetrics,GuardrailPolicies:plan.GuardrailPolicies,Factorial:plan.Factorial,PrimaryPolicy:plan.PrimaryPolicy,DiagnosticWindows:plan.DiagnosticWindows,TargetRuntimeVersion:plan.TargetRuntimeVersion),plan.BaselineId,plan.BaselineAliasId,plan.CompilationControlId),
+            plan.Analysis??new(),plan.PrimaryMetric,GuardrailMetrics:plan.GuardrailMetrics,GuardrailPolicies:plan.GuardrailPolicies,Factorial:plan.Factorial,PrimaryPolicy:plan.PrimaryPolicy,DiagnosticWindows:plan.DiagnosticWindows,TargetRuntimeVersion:plan.TargetRuntimeVersion,ExpectedLoad:plan.ExpectedLoad),plan.BaselineId,plan.BaselineAliasId,plan.CompilationControlId),
         CreateBaseline baseline=>await service.CreateBaselineAsync(baseline.RunIds,baseline.Role),
         SetBaselineAlias alias=>service.SetBaselineAlias(alias.Name,alias.BaselineId,Revision(alias.ExpectedRevision)),
         PrepareExport export=>await service.PrepareExportAsync(export.RecordIds,export.ArtifactIds,export.PrivacyFiltered,Integer(export.MaximumBundleBytes),export.MaximumDurationSeconds),
@@ -166,7 +167,7 @@ public sealed class LabTools(LabService service)
             StartCapture capture=>service.StartCapture(capture.TargetId,Integer(capture.ExpectedTargetEpoch),capture.Profile,
                 capture.DurationSeconds,capture.IdempotencyKey),
             StartExecution execution=>await service.StartExecutionAsync(execution.TargetId,Integer(execution.ExpectedTargetEpoch),
-                execution.PlanId,execution.IdempotencyKey,CancellationToken.None),
+                execution.PlanId,execution.IdempotencyKey,CancellationToken.None,execution.ExpectedLoad,execution.AllowConcurrent),
             OperationStatus status=>service.Status(status.OperationId),
             CancelOperation cancel=>service.Cancel(cancel.OperationId),
             StopCapture stop=>service.StopCapture(stop.OperationId),
@@ -182,20 +183,21 @@ public sealed class LabTools(LabService service)
             StartStackAnalysis stacks=>service.StartStackAnalysis(stacks.CaptureId,stacks.IdempotencyKey,stacks.Policy),
             StartTraceAnalysis trace=>service.StartTraceAnalysis(trace.CaptureId,trace.IdempotencyKey),
             StartQuantileComparison quantile=>service.StartQuantileComparison(quantile.DatasetId,quantile.IdempotencyKey),
-            StartIndividualLatencies latency=>await service.StartIndividualLatenciesAsync(latency.TargetId,Integer(latency.ExpectedTargetEpoch),latency.PlanId,latency.IdempotencyKey,CancellationToken.None),
+            StartIndividualLatencies latency=>await service.StartIndividualLatenciesAsync(latency.TargetId,Integer(latency.ExpectedTargetEpoch),latency.PlanId,latency.IdempotencyKey,CancellationToken.None,latency.ExpectedLoad,latency.AllowConcurrent),
             StartNativeSeriesComparison series=>service.StartNativeSeriesComparison(series.DatasetId,series.IdempotencyKey),
             RegisterNativeSeriesResults series=>service.StartNativeSeriesRegistration(series.PlanId,series.ResultIds,series.IdempotencyKey),
             StartJitDisasm disasm=>service.StartJitDisasm(disasm.MethodFilter,disasm.ScenarioId,disasm.Variant,disasm.IdempotencyKey,disasm.BuildId,disasm.ExecutablePath,disasm.Operations,disasm.WarmupBatches,disasm.TieredPgo,disasm.MaximumDurationSeconds),
-            StartBenchmarkDotNet benchmark=>service.StartBenchmarkDotNet(benchmark.ExecutablePath,benchmark.IdempotencyKey,benchmark.Filter,benchmark.Job,benchmark.LaunchCount,benchmark.MaximumDurationSeconds),
-            StartLiveBenchmark live=>await service.StartLiveBenchmarkAsync(live.PlanId,live.IdempotencyKey),
-            StartLiveBenchmarkBatch batch=>await service.StartLiveBenchmarkBatchAsync(batch.TargetId,Integer(batch.ExpectedTargetEpoch),batch.Scenarios,batch.IdempotencyKey,batch.Policy,batch.MaximumDurationSeconds),
+            StartBenchmarkDotNet benchmark=>service.StartBenchmarkDotNet(benchmark.ExecutablePath,benchmark.IdempotencyKey,benchmark.Filter,benchmark.Job,benchmark.LaunchCount,benchmark.MaximumDurationSeconds,benchmark.ExpectedLoad,benchmark.AllowConcurrent),
+            StartLiveBenchmark live=>await service.StartLiveBenchmarkAsync(live.PlanId,live.IdempotencyKey,expectedLoad:live.ExpectedLoad,allowConcurrent:live.AllowConcurrent),
+            StartLiveBenchmarkBatch batch=>await service.StartLiveBenchmarkBatchAsync(batch.TargetId,Integer(batch.ExpectedTargetEpoch),batch.Scenarios,batch.IdempotencyKey,batch.Policy,batch.MaximumDurationSeconds,expectedLoad:batch.ExpectedLoad,allowConcurrent:batch.AllowConcurrent),
             _=>throw new LabException("invalid_request","Invalid run action.")
         };
+        int effectiveQueueTimeoutSeconds=request.QueueTimeoutSeconds??(request is StartExecution or StartLiveBenchmark or StartLiveBenchmarkBatch or StartBenchmarkDotNet or StartConfirmation or StartIndividualLatencies or StartCapture or StartJitDisasm?30:0);
         object result;
-        if(request.QueueTimeoutSeconds is >0)
+        if(effectiveQueueTimeoutSeconds>0)
         {
             var queueSw=Stopwatch.StartNew();
-            var queueBudget=TimeSpan.FromSeconds(request.QueueTimeoutSeconds.Value);
+            var queueBudget=TimeSpan.FromSeconds(effectiveQueueTimeoutSeconds);
             while(true)
             {
                 try { result=await DispatchAsync(); break; }
@@ -264,6 +266,7 @@ public sealed class LabTools(LabService service)
         QueryAvailability availability=>Available(availability.CaptureId),
         QueryArtifact artifact=>Wire.Deserialize<JsonElement>(await service.ArtifactSliceAsync(artifact.ArtifactId,Integer(artifact.Offset),artifact.Count)),
         QueryOperation operation=>service.Status(operation.OperationId),
+        QueryBenchmarkQuality quality=>service.GetBenchmarkQuality(quality.OperationId,quality.ResultId,quality.ReportId),
         _=>throw new LabException("invalid_request","Invalid query view.")
     });
     private static Tedd.DotNetLab.Harness.RuntimeFootprint? CompactRuntime(Tedd.DotNetLab.Harness.RuntimeFootprint? runtime,bool includeAssemblyHashes)
@@ -499,7 +502,7 @@ public sealed class LabTools(LabService service)
     private object History(QueryHistory request)
     {
         if(!new[]{"hypothesis","candidate","plan","execution","run","comparison","work_item","decision","capture","analysis","baseline","baseline_alias","analysis_failure",
-            "normal_build","confirmation_plan","confirmation_execution","normal_build_session","confirmation_decision","objective_vector","factorial_comparison","execution_window","export_plan","export_result","bundle_import_plan","bundle_import_result","imported_evidence_member","controller_resource_snapshot","controller_resource_unavailable","deletion_plan","deletion_result","artifact_recovery","catalog_backup","reference_release_plan","reference_release_result","stack_analysis","stack_analysis_failure","quantile_plan","quantile_dataset","quantile_comparison","individual_latency_plan","individual_latency_run","compilation_control_plan","compilation_control_measurement","compilation_control_result","native_trial_plan","native_trial_run","native_trial_result","native_series_plan","native_series_dataset","native_series_comparison","jit_disasm_result","benchmarkdotnet_result","live_benchmark_plan","live_benchmark_result","live_benchmark_batch_result"}.Contains(request.Kind))
+            "normal_build","confirmation_plan","confirmation_execution","normal_build_session","confirmation_decision","objective_vector","factorial_comparison","execution_window","export_plan","export_result","bundle_import_plan","bundle_import_result","imported_evidence_member","controller_resource_snapshot","controller_resource_unavailable","deletion_plan","deletion_result","artifact_recovery","catalog_backup","reference_release_plan","reference_release_result","stack_analysis","stack_analysis_failure","quantile_plan","quantile_dataset","quantile_comparison","individual_latency_plan","individual_latency_run","compilation_control_plan","compilation_control_measurement","compilation_control_result","native_trial_plan","native_trial_run","native_trial_result","native_series_plan","native_series_dataset","native_series_comparison","jit_disasm_result","benchmarkdotnet_result","live_benchmark_plan","live_benchmark_result","live_benchmark_batch_result","benchmark_quality"}.Contains(request.Kind))
             throw new LabException("invalid_request","Unknown notebook/evidence view.");
         return service.Catalog.List(request.Kind,request.Limit,request.Cursor,includeOversizedFirst:true);
     }

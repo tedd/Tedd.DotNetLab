@@ -33,7 +33,8 @@ public record Artifact(string Id, string Hash, long Length, string MediaType, st
     string Producer, bool Complete);
 public record Operation(string Id, string Kind, OperationState State, long Revision, string? TargetId,
     string? ResultId, string? ErrorCode, DateTimeOffset CreatedAt,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ErrorDetail=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ErrorDetail=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null);
 public record Capture(string Id, TargetIdentity Target, CaptureProfile Profile, CaptureState State,
     string? ArtifactId, EvidenceQuality? Quality, DateTimeOffset CreatedAt, string? Reason = null);
 public record ScenarioDescriptor(string Id, string Version, string InputHash, ResetLevel ResetLevel,
@@ -79,7 +80,8 @@ public record ExperimentPlan(string Id, string ScenarioId, string ScenarioVersio
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] MetricPolicy? PrimaryPolicy=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DiagnosticWindowPolicy? DiagnosticWindows=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CompilationControlBinding? CompilationControl=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? TargetRuntimeVersion=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? TargetRuntimeVersion=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkLoadMode? ExpectedLoad=null);
 public record CompilationControlBinding(string ResultId,long Revision,string RecordHash,string ArtifactId,string ArtifactHash);
 public record FrozenBaseline(string Id,long Revision,string Hash,string? AliasId=null,long? AliasRevision=null,string? AliasHash=null,
     string SamplingPolicy="fresh_matched_control_runs");
@@ -94,7 +96,8 @@ public record Comparison(string Id, string Estimator, EffectClass EffectClass, s
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? InputRunCount=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? BaselineMean=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? CandidateMean=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? SpeedupRatio=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? SpeedupRatio=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null);
 public record NotebookRecord(string Id, string Kind, long Revision, string Hash, string Json,
     DateTimeOffset CreatedAt);
 public record Page<T>(IReadOnlyList<T> Rows, bool Truncated, string? NextCursor);

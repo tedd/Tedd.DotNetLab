@@ -24,8 +24,8 @@ public sealed class McpTools(LabTools tools)
     }
 
     [McpServerTool(Name="lab.discover",ReadOnly=true,Destructive=false,UseStructuredContent=false)]
-    [Description("Discover bounded local targets, capabilities, profiles, and registered scenarios.")]
-    public Task<CallToolResult> Discover(JsonElement? request=null)=>InvokeOrMissing("lab.discover",request,"{\"request\":{\"action\":\"targets|scenarios|capabilities|lock_status|...\"}}");
+    [Description("Discover bounded local targets, capabilities, profiles, registered scenarios, cross-agent lock status, and current host load/noise status.")]
+    public Task<CallToolResult> Discover(JsonElement? request=null)=>InvokeOrMissing("lab.discover",request,"{\"request\":{\"action\":\"targets|scenarios|capabilities|lock_status|host_status|...\"}}");
 
     [McpServerTool(Name="lab.inspect",ReadOnly=true,Destructive=false,UseStructuredContent=false)]
     [Description("Read retained records and artifact manifests. Unqualified native inspection is explicitly unsupported.")]
@@ -40,8 +40,8 @@ public sealed class McpTools(LabTools tools)
     public Task<CallToolResult> Run(JsonElement? request=null)=>InvokeOrMissing("lab.run",request,"{\"request\":{\"action\":\"start|live_benchmark|live_benchmark_batch|capture_jit_disasm|status|...\"}}");
 
     [McpServerTool(Name="lab.query",ReadOnly=true,Destructive=false,UseStructuredContent=false)]
-    [Description("Query investigation coverage by exact target keys (filename, path, or qualified type), area, or approach. Also query operation status, retained metrics, sampled hotspots, run windows, runtime observations, history, verified exports, availability, and bounded artifact slices.")]
-    public Task<CallToolResult> Query(JsonElement? request=null)=>InvokeOrMissing("lab.query",request,"{\"request\":{\"view\":\"operation|record|hotspots|allocations|jit_disasm|...\"}}");
+    [Description("Query investigation coverage by exact target keys (filename, path, or qualified type), area, or approach. Also query operation status, benchmark quality/noise cause reports, retained metrics, sampled hotspots, run windows, runtime observations, history, verified exports, availability, and bounded artifact slices.")]
+    public Task<CallToolResult> Query(JsonElement? request=null)=>InvokeOrMissing("lab.query",request,"{\"request\":{\"view\":\"operation|benchmark_quality|record|hotspots|allocations|jit_disasm|...\"}}");
 
     [McpServerTool(Name="lab.compare",Destructive=false,Idempotent=true,UseStructuredContent=false)]
     [Description("Compute frozen comparisons, bounded objective vectors, complete four-arm factorial effects/interactions, or normal-build promotion decisions.")]

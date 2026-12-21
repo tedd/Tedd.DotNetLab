@@ -267,6 +267,14 @@ public sealed partial class Catalog : IDisposable
             if (detailQuery.ExecuteScalar() is string json)
                 op = op with { ErrorDetail = Wire.Deserialize<string>(json) };
         }
+        if (op.State is OperationState.Completed or OperationState.Failed)
+        {
+            using var qualityQuery = Command(db, tx,
+                "SELECT Json FROM Record WHERE Id=$id AND Kind='benchmark_quality_summary' ORDER BY Revision DESC LIMIT 1",
+                ("$id", id + "-quality-summary"));
+            if (qualityQuery.ExecuteScalar() is string qualityJson)
+                op = op with { BenchmarkQuality = Wire.Deserialize<BenchmarkQualitySummary>(qualityJson) };
+        }
         return op;
     }
     private T Read<T>(Func<SqliteConnection,T> query)

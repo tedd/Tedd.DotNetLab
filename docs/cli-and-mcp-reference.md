@@ -73,6 +73,8 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 | `capabilities` | Evaluates live capabilities (`eventpipe`, `registered_scenarios`, `native_inspection`, `rejit`, `timing_probes`) on `target_id`. |
 | `scenarios` | Performs a cooperative harness handshake with `target_id`, returning registered scenario IDs, versions, input hashes, variants, and runtime footprint (supports optional `filter`, `limit`, and `cursor`). |
 | `profiler` | Queries the loaded CoreCLR native profiler handshake (`ICorProfilerInfo12`, startup vs. attach, inliner handling, active epoch). |
+| `lock_status` | Probes (or optionally waits on) the machine-wide measurement mutex and reports active holder metadata (`active_holder`) and active concurrent `under_load` runs. |
+| `host_status` | Samples host CPU load, memory pressure, power/CPU throttling, top busy external processes, and lock availability over a short bounded window (`sample_milliseconds`, default `150`, range `50..1000`) to check if the host is quiet before running or re-running benchmarks. |
 
 ### 2. `lab.inspect` — Records, Stored Assemblies, and Live Disassembly
 
@@ -93,7 +95,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 | `create_work_item` / `revise_work_item` | Tracks investigation questions and DAG dependencies (rejecting cycles). |
 | `record_investigation` | Claims or revises an area and approach, with notes, evidence references, and a pull request link. |
 | `create_candidate` / `record_decision` | Registers optimization candidates and records evidence-backed adoption/rejection decisions. |
-| `create_plan` | Freezes an experiment plan (1-variant non-confirmatory diagnostic/exploratory runs, 2-arm A/B, multi-variant, or $2 \times 2$ `FactorialDesign`, primary metric, guardrails, warmup, seed, and optional `target_runtime_version`). |
+| `create_plan` | Freezes an experiment plan (1-variant non-confirmatory diagnostic/exploratory runs, 2-arm A/B, multi-variant, or $2 \times 2$ `FactorialDesign`, primary metric, guardrails, warmup, seed, optional `target_runtime_version`, and optional `expected_load`: `"quiet"` or `"under_load"`). |
 | `create_quantile_plan` | Freezes a cluster-bootstrapped tail-latency quantile plan (e.g., p50, p95, p99) over paired runs or observation sets. |
 | `create_individual_latency_plan` | Freezes a per-operation individual latency capture plan. |
 | `create_baseline` / `set_baseline_alias` | Seals control runs into an immutable baseline fingerprint and binds named baseline aliases. |
@@ -110,8 +112,10 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 | --- | --- |
 | `start_capture` / `stop_capture` | Starts or stops a bounded EventPipe diagnostic trace capture on a target process. |
 | `analyze_capture` / `analyze_stacks` | Launches isolated `TraceWorker` parsing for GC/counter timelines or inclusive/exclusive CPU & allocation call-stack hotspots. |
-| `start` | Executes a frozen `ExperimentPlan` against a cooperative target harness. |
-| `individual_latencies` | Executes a frozen `IndividualLatencyPlan` and retains the per-operation latency vector. |
+| `start` | Executes a frozen `ExperimentPlan` against a cooperative target harness (supports optional `expected_load` and `allow_concurrent` when `expected_load="under_load"`). |
+| `live_benchmark` / `live_benchmark_batch` | Runs calibrated live benchmarks for one scenario or up to 32 scenarios under one measurement lock (supports optional `expected_load` and `allow_concurrent`). |
+| `benchmarkdotnet` | Runs isolated Release BenchmarkDotNet microbenchmarks with process-tree accounting, full JSON/CSV retention, and host quality scoring (supports optional `expected_load` and `allow_concurrent`). |
+| `individual_latencies` | Executes a frozen `IndividualLatencyPlan` and retains the per-operation latency vector (supports optional `expected_load` and `allow_concurrent`). |
 | `compare_quantiles` | Runs deterministic cluster bootstrap inference over registered quantile blocks/observations. |
 | `start_confirmation` | Launches fresh, diagnostics-disabled OS processes per randomized block arm to confirm a candidate in normal builds. |
 | `attach_profiler` / `reconcile_profiler_attachment` | Executes or reconciles a prepared live Windows profiler attachment. |
@@ -123,7 +127,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 Supported `view` values:
 - **Hotspots & Traces:** `hotspots` (inclusive/exclusive rankings, with optional `exclude_idle`, `exclude_framework`, and `exclude_patterns`), `sampled_method` (exact or automatic substring matching with `top_callers` and `top_callees`), `allocations` (top allocated types with optional time-window slicing and filter), `allocation_stacks` (symbolized per-type allocation call stacks from `analyze_stacks`), `metric`, `gc_timeline`, `suspensions`, `counters`, `counter_window`, `run_window`, `available_evidence`.
 - **Latencies & Native:** `individual_latency_slice`, `verify_native_trial`, `native_series_comparison`.
-- **Catalog & Chunks:** `investigations` (exact target keys, area, or area and approach), `record`, `history`, `artifact_slice` (reads chunked oversized MCP responses or artifacts), `controller_resources`, `operation_policy`.
+- **Catalog, Quality & Chunks:** `benchmark_quality` (full 0–100 benchmark quality score, host resource delta, timing noise metrics, ranked cause breakdown, top external processes, and monitor overhead by `operation_id`, `result_id`, or `report_id`), `operation`, `investigations` (exact target keys, area, or area and approach), `record`, `history`, `artifact_slice` (reads chunked oversized MCP responses or artifacts), `controller_resources`, `operation_policy`.
 
 Evidence administration is available through `dotnetlab call <workspace> <tool>`, with a JSON request on stdin. These actions are excluded from connected MCP schemas:
 

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using Tedd.DotNetLab.Contracts;
 
 namespace Tedd.DotNetLab.Application;
@@ -10,13 +11,16 @@ public record BenchmarkDotNetResult(string Id, string State, string ExecutablePa
     string Filter, string Job, int LaunchCount, string EvidenceDirectory, IReadOnlyList<string> ArtifactIds,
     IReadOnlyList<BenchmarkDotNetReport> Reports, string? Failure = null,
     bool PromotionEligible = false,
-    string SamplingUnit = "BenchmarkDotNet workload iterations within launches; not independent randomized DotNetLab blocks.");
+    string SamplingUnit = "BenchmarkDotNet workload iterations within launches; not independent randomized DotNetLab blocks.",
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality = null);
 
 public sealed partial class LabService
 {
     public Operation StartBenchmarkDotNet(string executablePath, string idempotencyKey,
-        string filter = "*", string job = "default", int launchCount = 2, int maximumDurationSeconds = 600)
+        string filter = "*", string job = "default", int launchCount = 2, int maximumDurationSeconds = 600,
+        BenchmarkLoadMode expectedLoad = BenchmarkLoadMode.Quiet, bool allowConcurrent = false)
     {
+        ValidateLoadMode(expectedLoad, allowConcurrent);
         if (string.IsNullOrWhiteSpace(filter) || filter.Length > 256 || filter[0] is '-' or '@' || filter.Any(char.IsControl) ||
             string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > 128)
             throw new LabException("invalid_request", "A bounded benchmark filter and idempotency key are required.");
@@ -25,13 +29,14 @@ public sealed partial class LabService
             throw new LabException("invalid_plan", "Invalid BenchmarkDotNet job, launch count, or duration budget.");
 
         string executable = ValidateManagedExecutable(executablePath);
-        string hash = Wire.Hash(new { executable, filter, job, launchCount, maximumDurationSeconds });
-        var target = new TargetIdentity("benchmarkdotnet-" + Wire.Hash(new { executable })[..24], 0, 0, "benchmarkdotnet", RuntimeSupport.Current, "X64");
+        string hash = Wire.Hash(new { executable, filter, job, launchCount, maximumDurationSeconds, expectedLoad, allowConcurrent });
+        string leaseScope = "benchmarkdotnet-" + Wire.Hash(new { executable, hash, idempotencyKey })[..24];
+        var target = new TargetIdentity(leaseScope, 0, 0, "benchmarkdotnet", RuntimeSupport.Current, "X64");
         return Start("benchmarkdotnet", target, idempotencyKey, hash, async (operation, cancellation) =>
         {
+            using var permit = await AcquireCoordinatedMeasurementAsync(operation.Id, "benchmarkdotnet", expectedLoad, allowConcurrent, cancellation);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(TimeSpan.FromSeconds(maximumDurationSeconds));
-            using var permit = await activityScheduler.EnterMeasurementAsync(deadline.Token);
             executable = ValidateManagedExecutable(executable);
 
             string directory = Path.Combine(Catalog.Root, "benchmarks", operation.Id);
@@ -47,6 +52,8 @@ public sealed partial class LabService
             var artifacts = new List<string>();
             var reports = new List<BenchmarkDotNetReport>();
             string? failure = null;
+            var noiseCapture = BeginHostNoiseCapture(targetProcessId: null);
+            ExternalProcessTreeAccounting? treeAccounting = null;
             try
             {
                 var (runtimeVersion, rollForward) = ReadRuntimeConfig(Path.ChangeExtension(executable, ".runtimeconfig.json"));
@@ -74,6 +81,7 @@ public sealed partial class LabService
 
                 using var process = new Process { StartInfo = start };
                 bool started = false;
+                IDisposable? accountingJob = null;
                 using var outputCancellation = new CancellationTokenSource();
                 Task? stdout = null, stderr = null;
                 try
@@ -81,6 +89,8 @@ public sealed partial class LabService
                     deadline.Token.ThrowIfCancellationRequested();
                     if (!process.Start()) throw new LabException("process_start_failed", "BenchmarkDotNet process could not start.");
                     started = true;
+                    if (OperatingSystem.IsWindows())
+                        accountingJob = BenchmarkAccountingJob.TryAttach(process);
                     process.StandardInput.Close();
                     stdout = SaveBenchmarkOutputAsync(process.StandardOutput, Path.Combine(directory, "stdout.log"), outputCancellation.Token);
                     stderr = SaveBenchmarkOutputAsync(process.StandardError, Path.Combine(directory, "stderr.log"), outputCancellation.Token);
@@ -100,6 +110,9 @@ public sealed partial class LabService
                         process.Kill(entireProcessTree: true);
                         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
                     }
+                    if (OperatingSystem.IsWindows() && accountingJob is BenchmarkAccountingJob winJob)
+                        treeAccounting = winJob.ReadAccounting();
+                    accountingJob?.Dispose();
                     outputCancellation.Cancel();
                     foreach (var drain in new[] { stdout, stderr })
                         if (drain is not null)
@@ -142,8 +155,12 @@ public sealed partial class LabService
             {
                 failure ??= error is LabException lab ? lab.Code : "benchmark_report_failed";
             }
+            var qualitySummary = FinalizeBenchmarkQuality(
+                operation.Id, result.Id, "benchmarkdotnet", expectedLoad, permit, noiseCapture,
+                BenchmarkQualityEvaluator.ComputeTimingMetrics(reports),
+                processTreeOverride: treeAccounting);
             result = result with { State = failure is null ? "completed" : "failed", Failure = failure,
-                ArtifactIds = artifacts.ToArray(), Reports = reports.ToArray() };
+                ArtifactIds = artifacts.ToArray(), Reports = reports.ToArray(), BenchmarkQuality = qualitySummary };
             Catalog.Put(result.Id, "benchmarkdotnet_result", result);
             Catalog.Transition(operation.Id, failure is null ? OperationState.Completed : OperationState.Failed, result.Id, failure);
             return true;

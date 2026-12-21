@@ -25,6 +25,8 @@ public sealed partial class LabService : IAsyncDisposable
     private readonly Action<MutationEvent>? mutationJournalCommitted;
     private readonly Action<string>? normalBuildFileStaged;
     private readonly bool collectControllerResources;
+    private readonly bool collectHostNoise;
+    private readonly IHostNoiseMonitor hostNoiseMonitor;
     private readonly ITraceParserClient traceParser;
     private readonly ParserMeasurementGate activityScheduler;
     private readonly string approvedProfilerPath,profilerAttachWorkerAssemblyPath;
@@ -33,7 +35,7 @@ public sealed partial class LabService : IAsyncDisposable
         public CancellationTokenSource Cancellation { get; }=new();
         public Task Work { get; set; }=Task.CompletedTask; public TaskCompletionSource Stop { get; }=new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
-    public LabService(string workspace,ResourceLimits? limits=null,ITargetRegistry? targetRegistry=null,Action<MutationEvent>? mutationJournalCommitted=null,bool collectControllerResources=true,ITraceParserClient? traceParser=null,ParserMeasurementGate? activityScheduler=null,Action<string>? normalBuildFileStaged=null,string? approvedProfilerPath=null,string? profilerAttachWorkerAssemblyPath=null)
+    public LabService(string workspace,ResourceLimits? limits=null,ITargetRegistry? targetRegistry=null,Action<MutationEvent>? mutationJournalCommitted=null,bool collectControllerResources=true,ITraceParserClient? traceParser=null,ParserMeasurementGate? activityScheduler=null,Action<string>? normalBuildFileStaged=null,string? approvedProfilerPath=null,string? profilerAttachWorkerAssemblyPath=null,IHostNoiseMonitor? hostNoiseMonitor=null,bool collectHostNoise=true)
     {
         if(limits is not null) Policies.Validate(limits);
         targets=targetRegistry??new Targets();
@@ -42,6 +44,8 @@ public sealed partial class LabService : IAsyncDisposable
         this.approvedProfilerPath=Path.GetFullPath(approvedProfilerPath??Path.Combine(AppContext.BaseDirectory,"Tedd.DotNetLab.Profiler.dll"));
         this.profilerAttachWorkerAssemblyPath=Path.GetFullPath(profilerAttachWorkerAssemblyPath??Path.Combine(AppContext.BaseDirectory,"Tedd.DotNetLab.Host.dll"));
         this.collectControllerResources=collectControllerResources;
+        this.collectHostNoise=collectHostNoise;
+        this.hostNoiseMonitor=hostNoiseMonitor??HostNoiseMonitor.Default;
         this.traceParser=traceParser??new TraceWorkerClient();
         Catalog=new(workspace,backupDiskReserveBytes:limits?.DiskReserveBytes??new ResourceLimits().DiskReserveBytes);
         try
@@ -225,7 +229,7 @@ public sealed partial class LabService : IAsyncDisposable
         return Start("capture",target,key,hash,async(op,token)=>
         {
             Capture capture;
-            using(var permit=await activityScheduler.EnterMeasurementAsync(token))
+            using(var permit=await activityScheduler.EnterMeasurementAsync(op.Id,"capture",BenchmarkLoadMode.Quiet,token))
             {
                 targets.Verify(target,epoch);
                 capture=await new EventPipeCollector(Catalog,Artifacts,targets,new EventPipeSessionFactory(),Limits)
@@ -237,12 +241,14 @@ public sealed partial class LabService : IAsyncDisposable
         });
     }
     public async Task<Operation> StartExecutionAsync(string targetId,long epoch,string planId,
-        string key,CancellationToken cancellation)
+        string key,CancellationToken cancellation,BenchmarkLoadMode? expectedLoad=null,bool allowConcurrent=false)
     {
         var initial=Target(targetId).Identity;
         targets.Verify(initial,epoch);
         if(Catalog.Get(planId).Kind!="plan") throw new LabException("invalid_request","Expected frozen plan ID.");
         var plan=Catalog.Get<ExperimentPlan>(planId); Policies.Validate(plan);
+        BenchmarkLoadMode effectiveLoad=expectedLoad??plan.ExpectedLoad??BenchmarkLoadMode.Quiet;
+        ValidateLoadMode(effectiveLoad,allowConcurrent);
         if(plan.Baseline is not null) await VerifyBaselineAsync(plan.Baseline,cancellation);
         bool hasCapture=Profiles.Resolve(plan.Profile).Providers.Count>0;
         var handshake=await ScenariosAsync(targetId,cancellation);
@@ -270,20 +276,22 @@ public sealed partial class LabService : IAsyncDisposable
         VerifyBaselineTarget(plan,handshake,descriptor,observer,compilation);
         if(plan.Profile=="targeted-probes"&&!(descriptor.MutationScopes?.Contains(handshake.ProbeHelper!.MethodScope!)??false))
             throw new LabException("scenario_scope_mismatch","Targeted-probes scenario does not declare the selected method scope.");
-        string hash=Wire.Hash(new { targetId,epoch,plan_id=planId,plan_hash=Wire.Hash(plan) });
+        string hash=Wire.Hash(new { targetId,epoch,plan_id=planId,plan_hash=Wire.Hash(plan),expected_load=effectiveLoad,allow_concurrent=allowConcurrent });
         return Start("execution",handshake.Target,key,hash,async(op,token)=>
         {
             var execution=new ExecutionRecord(Wire.Id("exec"),plan.Id,Wire.Hash(plan),handshake.Target,"running",[],DateTimeOffset.UtcNow);
             long revision=Catalog.Put(execution.Id,"execution",execution).Revision;
             var runIds=new List<string>();
+            var collectedMeasurements=new List<Measurement>(plan.Blocks*plan.Variants.Count);
             var random=new DeterministicRandom(plan.Seed);
-            var end=DateTimeOffset.UtcNow.AddSeconds(plan.MaximumDurationSeconds);
-            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(plan.MaximumDurationSeconds));
             Task<Capture>? captureTask=null;
             var captureStop=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             string? captureId=null;
-            using var executionPermit=await activityScheduler.EnterMeasurementAsync(deadline.Token);
+            using var executionPermit=await AcquireCoordinatedMeasurementAsync(op.Id,"execution",effectiveLoad,allowConcurrent,token);
+            var end=DateTimeOffset.UtcNow.AddSeconds(plan.MaximumDurationSeconds);
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(plan.MaximumDurationSeconds));
+            var noiseCapture=BeginHostNoiseCapture(handshake.Target.ProcessId);
             try
             {
                 if(hasCapture)
@@ -333,10 +341,14 @@ public sealed partial class LabService : IAsyncDisposable
                         Upsert(artifact.Id,"artifact",artifact);
                         Catalog.Put(runId+"-measurement","measurement_artifact",new { run_id=runId,artifact_id=artifact.Id });
                         runIds.Add(runId);
+                        collectedMeasurements.Add(measurement);
                         execution=execution with { RunIds=runIds.ToArray() };
                         revision=Catalog.Put(execution.Id,"execution",execution,revision).Revision;
                     }
+                    if(block+1<plan.Blocks) RecordHostNoiseInterval(noiseCapture);
                 }
+                var qualitySummary=FinalizeBenchmarkQuality(op.Id,execution.Id,"execution",effectiveLoad,executionPermit,noiseCapture,
+                    BenchmarkQualityEvaluator.ComputeTimingMetrics(collectedMeasurements));
                 captureStop.TrySetResult();
                 AnalysisIndex? executionAnalysis=null;
                 if(captureTask is not null)
@@ -346,7 +358,7 @@ public sealed partial class LabService : IAsyncDisposable
                     executionPermit.Dispose();
                     executionAnalysis=await AnalyzeSafelyAsync(captureId,token);
                 }
-                execution=execution with { State="completed",RunIds=runIds.ToArray(),EndedAt=DateTimeOffset.UtcNow,CaptureId=captureId,AnalysisId=executionAnalysis?.Id };
+                execution=execution with { State="completed",RunIds=runIds.ToArray(),EndedAt=DateTimeOffset.UtcNow,CaptureId=captureId,AnalysisId=executionAnalysis?.Id,BenchmarkQuality=qualitySummary };
                 Catalog.Put(execution.Id,"execution",execution,revision);
                 Catalog.Transition(op.Id,OperationState.Completed,execution.Id);
                 return true;
@@ -359,9 +371,11 @@ public sealed partial class LabService : IAsyncDisposable
                     var capture=await captureTask;
                     captureId=capture.Id;
                 }
+                var qualitySummary=FinalizeBenchmarkQuality(op.Id,execution.Id,"execution",effectiveLoad,executionPermit,noiseCapture,
+                    BenchmarkQualityEvaluator.ComputeTimingMetrics(collectedMeasurements));
                 string code=e is LabException error?error.Code:e is OperationCanceledException?"target_tainted":"execution_failed";
                 Catalog.Put(execution.Id,"execution",execution with { State="failed",RunIds=runIds.ToArray(),
-                    EndedAt=DateTimeOffset.UtcNow,Failure=code,CaptureId=captureId },revision);
+                    EndedAt=DateTimeOffset.UtcNow,Failure=code,CaptureId=captureId,BenchmarkQuality=qualitySummary },revision);
                 bool quiescent=e is LabException failure && failure.Code is "scenario_failed" or "permission_denied" or "invalid_measurement";
                 Catalog.Transition(op.Id,quiescent?OperationState.Failed:OperationState.Tainted,execution.Id,code,FormatErrorDetail(e));
                 return quiescent;
@@ -526,7 +540,7 @@ public sealed partial class LabService : IAsyncDisposable
             catch(LabException e) when(e.Code=="record_not_found") { }
             // A same-process plan cannot itself establish fresh-process promotion.
             var comparison=StatisticalEngine.Paired(pairs,plan.Analysis,plan.IndependentBlocks,false,blockers)
-                with { Id=comparisonId };
+                with { Id=comparisonId,BenchmarkQuality=execution.BenchmarkQuality };
             Catalog.Put(comparisonId,"comparison",comparison);
             foreach(string runId in comparison.RunIds)
             {

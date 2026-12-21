@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json.Serialization;
 using Tedd.DotNetLab.Contracts;
 
 namespace Tedd.DotNetLab.Application;
@@ -15,7 +16,9 @@ public record MeasurementLockStatus(
     int UncertainMeasurements,
     int ActiveOperations,
     long WaitedMilliseconds=0,
-    bool TimedOut=false);
+    bool TimedOut=false,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CoordinationHolder? ActiveHolder=null,
+    int ActiveConcurrentRuns=0);
 
 public sealed partial class LabService
 {
@@ -51,6 +54,8 @@ public sealed partial class LabService
         bool heldByThis = state.ActiveMeasurements > 0 || state.ParserActive;
         bool mutexHeld = heldByThis || MachineMutex.TryProbeHeld(MachineMutex.MeasurementName);
         bool busy = mutexHeld || heldByThis;
+        var holder = busy ? activityScheduler.ActiveHolder : null;
+        int concurrentRuns = activityScheduler.ActiveConcurrentRuns;
         return new MeasurementLockStatus(
             Available: !busy,
             Busy: busy,
@@ -63,7 +68,9 @@ public sealed partial class LabService
             UncertainMeasurements: state.UncertainMeasurements,
             ActiveOperations: jobs.Count,
             WaitedMilliseconds: waitedMs,
-            TimedOut: timedOut);
+            TimedOut: timedOut,
+            ActiveHolder: holder,
+            ActiveConcurrentRuns: concurrentRuns);
     }
 
     private async Task<Measurement> ExecuteMeasuredAsync(Tedd.DotNetLab.Contracts.RunRequest request,CancellationToken cancellation,

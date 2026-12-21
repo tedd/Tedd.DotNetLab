@@ -418,6 +418,13 @@
         "null"
       ],
       "default": null
+    },
+    "expected_load": {
+      "enum": [
+        "quiet",
+        "under_load",
+        null
+      ]
     }
   },
   "required": [

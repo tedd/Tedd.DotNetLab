@@ -6,7 +6,8 @@ namespace Tedd.DotNetLab.Application;
 
 public record ExecutionRecord(string Id,string PlanId,string PlanHash,TargetIdentity Target,string State,
     IReadOnlyList<string> RunIds,DateTimeOffset StartedAt,DateTimeOffset? EndedAt=null,string? Failure=null,string? CaptureId=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? AnalysisId=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? AnalysisId=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null);
 public record RunRecord(string Id,string ExecutionId,string PlanId,string PlanHash,int BlockOrdinal,int ArmOrdinal,
     TargetIdentity Target,ScenarioDescriptor Scenario,string ProfileHash,string ObserverState,Measurement Measurement,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] RuntimeFootprint? Runtime=null,

@@ -8,7 +8,7 @@ namespace Tedd.DotNetLab.Application;
 public sealed partial class LabService
 {
     private const string PrimaryComparisonVersion="paired-primary-objective/v1";
-    private static Comparison PrimaryComparison(ObjectiveVector vector,string id)
+    private static Comparison PrimaryComparison(ObjectiveVector vector,string id,BenchmarkQualitySummary? quality=null)
     {
         var effect=vector.Effects[0]; bool ratio=effect.Policy.Scale==EffectScale.PositiveRatio;
         double? percent=ratio&&effect.Effect.HasValue?100*(effect.Effect.Value-1):null;
@@ -18,7 +18,7 @@ public sealed partial class LabService
             ratio?effect.DifferenceInterval:null,ratio?effect.EquivalenceInterval:null,effect.DifferenceP,effect.TostP,
             effect.EquivalencePassed,effect.AlphaLocal,vector.PromotionEligible,vector.ReasonCodes,[],
             vector.Id,effect with { RunIds=[] },effect.RunIds.Count,
-            effect.BaselineMean,effect.CandidateMean,effect.SpeedupRatio);
+            effect.BaselineMean,effect.CandidateMean,effect.SpeedupRatio,quality);
     }
     private static bool UsesLegacyElapsedComparison(ExperimentPlan plan)=>
         plan.PrimaryPolicy is null&&!UsesGcObjective(plan)&&plan.PrimaryMetric is "scenario.ns_per_operation" or "scenario.elapsed_ns";
@@ -38,7 +38,7 @@ public sealed partial class LabService
         {
             var vector=await ReadObjectivesAsync(index.Id).ConfigureAwait(false);
             string id="cmp-"+Wire.Hash(new { vector_id=vector.Id,vector.PlanHash,algorithm=PrimaryComparisonVersion });
-            var comparison=PrimaryComparison(vector,id);
+            var comparison=PrimaryComparison(vector,id,execution.BenchmarkQuality);
             lock(gate) { Upsert(id,"comparison",comparison); }
             comparisons.Add(comparison);
         }
@@ -62,7 +62,7 @@ public sealed partial class LabService
         return new(id,executionId,plan.Id,planHash,baselineVariant,candidateVariant,ObjectiveEngine.Version,effects,ObjectiveEngine.Pareto(effects),
             promotion.Eligible,promotion.Reasons.Concat(effects[0].ReasonCodes).Distinct().ToArray(),diagnostics?.Link);
     }
-    private async Task<ObjectiveVectorIndex> StoreObjectivesAsync(ObjectiveVector vector)
+    private async Task<ObjectiveVectorIndex> StoreObjectivesAsync(ObjectiveVector vector,BenchmarkQualitySummary? quality=null)
     {
         var artifact=await Artifacts.WriteJsonAsync(vector.Id,vector,ObjectiveEngine.Version);
         var primary=vector.Effects[0];
@@ -70,7 +70,7 @@ public sealed partial class LabService
         var index=new ObjectiveVectorIndex(vector.Id,vector.ExecutionId,vector.PlanId,vector.PlanHash,vector.BaselineVariant,vector.CandidateVariant,
             vector.Algorithm,artifact.Id,primary.RunIds.Count,vector.Effects.Select(effect=>effect with { RunIds=[] }).ToArray(),
             vector.Pareto,vector.PromotionEligible,vector.ReasonCodes,vector.DiagnosticEvidence,
-            primary.BaselineMean,primary.CandidateMean,primaryRatio?primary.Effect:null,primary.SpeedupRatio);
+            primary.BaselineMean,primary.CandidateMean,primaryRatio?primary.Effect:null,primary.SpeedupRatio,quality);
         lock(gate)
         {
             Upsert(artifact.Id,"artifact",artifact); Catalog.Pin(artifact.Id,"objective_comparison");
@@ -137,7 +137,7 @@ public sealed partial class LabService
                 pairs.Add(new(b.Measurement.BlockId,b.Measurement.BlockId,b.Measurement,c.Measurement,b.Id,c.Id));
             }
             var vector=EvaluateObjectives(executionId,plan,execution.PlanHash,plan.Variants[0],variant,pairs,false,blockers.Distinct().ToArray(),profileMismatch,diagnostics);
-            results.Add(await StoreObjectivesAsync(vector));
+            results.Add(await StoreObjectivesAsync(vector,execution.BenchmarkQuality));
         }
         return results;
     }

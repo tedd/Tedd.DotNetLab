@@ -3,13 +3,16 @@ using Tedd.DotNetLab.Contracts;
 
 namespace Tedd.DotNetLab.Application;
 
-public record ParserMeasurementState(int ActiveMeasurements,bool ParserActive,int Queued,int UncertainMeasurements,bool Closed);
-public sealed class ParserMeasurementGate(Func<TargetIdentity,bool>? targetGone=null,int maximumQueuedActivities=64)
+public record ParserMeasurementState(int ActiveMeasurements,bool ParserActive,int Queued,int UncertainMeasurements,bool Closed,int ActiveConcurrentMeasurements=0);
+public sealed class ParserMeasurementGate(Func<TargetIdentity,bool>? targetGone=null,int maximumQueuedActivities=64,CoordinationLedger? ledger=null)
 {
     public int MaximumQueuedActivities { get; }=maximumQueuedActivities is >=1 and <=1024?maximumQueuedActivities:throw new ArgumentOutOfRangeException(nameof(maximumQueuedActivities));
+    internal CoordinationLedger Ledger { get; }=ledger??CoordinationLedger.Default;
+    private readonly long processStartTicks=CoordinationLedger.TryCurrentProcessStartTicks();
     private readonly object sync=new(); private readonly LinkedList<Waiter> queue=new();
     private readonly Dictionary<Lease,TargetIdentity> uncertain=new();
-    private int readers; private bool writer,closed;
+    private int readers,concurrentMeasurements; private bool writer,closed;
+    private CoordinationHolder? activeHolder;
     private readonly CancellationTokenSource closing=new();
     private sealed class Waiter(bool parser)
     {
@@ -20,7 +23,19 @@ public sealed class ParserMeasurementGate(Func<TargetIdentity,bool>? targetGone=
     {
         private readonly ParserMeasurementGate owner; private readonly bool parser; private bool released,retained;
         internal MachineMutex? Machine;
-        internal Lease(ParserMeasurementGate owner,bool parser) { this.owner=owner; this.parser=parser; }
+        internal IDisposable? ConcurrentHandle;
+        internal CoordinationHolder? OwnHolder;
+        public bool Concurrent { get; }
+        public string Mode => Concurrent ? "concurrent" : "exclusive";
+        public string? OperationId { get; internal set; }
+        public long QueueWaitMilliseconds { get; internal set; }
+        public bool Contended { get; internal set; }
+        public CoordinationHolder? WaitedForHolder { get; internal set; }
+        public long AcquiredUtcTicks { get; internal set; }
+        internal Lease(ParserMeasurementGate owner,bool parser,bool concurrent=false,string? operationId=null)
+        {
+            this.owner=owner; this.parser=parser; Concurrent=concurrent; OperationId=operationId;
+        }
         public void RetainForUncertainTarget(TargetIdentity target)
         {
             lock(owner.sync)
@@ -47,20 +62,66 @@ public sealed class ParserMeasurementGate(Func<TargetIdentity,bool>? targetGone=
         internal void Release()
         {
             if(released) return; released=true;
+            if(OwnHolder is not null)
+            {
+                if(ReferenceEquals(owner.activeHolder,OwnHolder)) owner.activeHolder=null;
+                owner.Ledger.ClearActiveHolder(OwnHolder.ProcessId,OwnHolder.ProcessStartUtcTicks,OwnHolder.OperationId);
+            }
+            ConcurrentHandle?.Dispose();
             Machine?.Dispose();
-            if(parser) owner.writer=false; else owner.readers--;
+            if(Concurrent) owner.concurrentMeasurements--;
+            else if(parser) owner.writer=false;
+            else owner.readers--;
         }
     }
-    public ParserMeasurementState State { get { lock(sync) return new(readers,writer,queue.Count,uncertain.Count,closed); } }
-    public Task<Lease> EnterMeasurementAsync(CancellationToken cancellation=default)=>EnterAsync(false,cancellation);
-    public Task<Lease> EnterParserAsync(CancellationToken cancellation=default)=>EnterAsync(true,cancellation);
-    private async Task<Lease> EnterAsync(bool parser,CancellationToken cancellation)
+    public ParserMeasurementState State { get { lock(sync) return new(readers,writer,queue.Count,uncertain.Count,closed,concurrentMeasurements); } }
+    public CoordinationHolder? ActiveHolder
     {
-        cancellation.ThrowIfCancellationRequested(); var waiter=new Waiter(parser);
+        get
+        {
+            lock(sync)
+            {
+                if(activeHolder is not null) return activeHolder;
+            }
+            return Ledger.ReadActiveHolder();
+        }
+    }
+    public int ActiveConcurrentRuns => Math.Max(State.ActiveConcurrentMeasurements, Ledger.CountActiveConcurrent());
+    public Task<Lease> EnterMeasurementAsync(CancellationToken cancellation=default)=>EnterAsync(false,null,null,BenchmarkLoadMode.Quiet,cancellation);
+    public Task<Lease> EnterMeasurementAsync(string? operationId,string? operationKind,BenchmarkLoadMode expectedLoad,CancellationToken cancellation=default)=>
+        EnterAsync(false,operationId,operationKind,expectedLoad,cancellation);
+    public Task<Lease> EnterParserAsync(CancellationToken cancellation=default)=>EnterAsync(true,null,"parser",BenchmarkLoadMode.Quiet,cancellation);
+    public Task<Lease> EnterConcurrentMeasurementAsync(string? operationId,string? operationKind,CancellationToken cancellation=default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        lock(sync)
+        {
+            if(closed) throw new LabException("controller_stopping","Activity scheduler is closed.");
+            concurrentMeasurements++;
+        }
+        var lease=new Lease(this,parser:false,concurrent:true,operationId:operationId)
+        {
+            AcquiredUtcTicks=DateTimeOffset.UtcNow.UtcTicks,
+            ConcurrentHandle=Ledger.RegisterConcurrent(operationId,operationKind)
+        };
+        return Task.FromResult(lease);
+    }
+    private async Task<Lease> EnterAsync(bool parser,string? operationId,string? operationKind,BenchmarkLoadMode expectedLoad,CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var waitWatch=Stopwatch.StartNew();
+        var waiter=new Waiter(parser);
+        bool contended=false;
+        CoordinationHolder? waitedFor=null;
         lock(sync)
         {
             if(closed) throw new LabException("controller_stopping","Activity scheduler is closed.");
             if(queue.Count>=MaximumQueuedActivities) throw new LabException("resource_limit","Parser/measurement activity queue is full.");
+            if(writer||readers>0||queue.Count>0)
+            {
+                contended=true;
+                waitedFor=activeHolder;
+            }
             waiter.Node=queue.AddLast(waiter); Pump();
         }
         using var registration=cancellation.Register(()=>
@@ -80,8 +141,27 @@ public sealed class ParserMeasurementGate(Func<TargetIdentity,bool>? targetGone=
         if(cancellation.IsCancellationRequested) { lease.Dispose(); cancellation.ThrowIfCancellationRequested(); }
         try
         {
+            var externalBefore=Ledger.ReadActiveHolder();
+            if(externalBefore is not null && (externalBefore.ProcessId!=Environment.ProcessId || externalBefore.OperationId!=operationId))
+            {
+                contended=true;
+                waitedFor??=externalBefore;
+            }
+            long mutexWaitStart=Stopwatch.GetTimestamp();
             using var linked=CancellationTokenSource.CreateLinkedTokenSource(cancellation,closing.Token);
             lease.Machine=await MachineMutex.AcquireAsync(MachineMutex.MeasurementName,linked.Token);
+            double mutexWaitMs=Stopwatch.GetElapsedTime(mutexWaitStart).TotalMilliseconds;
+            if(mutexWaitMs>=15) contended=true;
+            waitWatch.Stop();
+            lease.OperationId=operationId;
+            lease.QueueWaitMilliseconds=contended?waitWatch.ElapsedMilliseconds:0;
+            lease.Contended=contended;
+            lease.WaitedForHolder=contended?waitedFor:null;
+            var acquiredAt=DateTimeOffset.UtcNow;
+            lease.AcquiredUtcTicks=acquiredAt.UtcTicks;
+            var holder=new CoordinationHolder(Environment.ProcessId,processStartTicks,operationId,operationKind,expectedLoad,"exclusive",acquiredAt);
+            lock(sync) { lease.OwnHolder=holder; activeHolder=holder; }
+            Ledger.WriteActiveHolder(holder);
             return lease;
         }
         catch { lease.Dispose(); throw; }

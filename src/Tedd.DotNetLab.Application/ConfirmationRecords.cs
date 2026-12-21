@@ -15,7 +15,8 @@ public record ConfirmationPlan(string Id,string SelectedCandidateId,string Sourc
         BaselineBuildId,CandidateBuildId,BaselineVariant,CandidateVariant,Experiment,ExploratoryEvidenceIds,FrozenAt,FrozenEvidence });
 }
 public record ConfirmationExecution(string Id,string PlanId,string PlanHash,string State,IReadOnlyList<string> SessionIds,
-    DateTimeOffset StartedAt,DateTimeOffset? EndedAt=null,string? Failure=null,string? OperationId=null);
+    DateTimeOffset StartedAt,DateTimeOffset? EndedAt=null,string? Failure=null,string? OperationId=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null);
 public record NormalBuildSession(string Id,string ExecutionId,string PlanId,int BlockOrdinal,int ArmOrdinal,string BuildId,string Variant,
     TargetIdentity Target,RuntimeFootprint Runtime,Measurement Measurement,string MeasurementArtifactId,DateTimeOffset StartedAt,
     DateTimeOffset ExitedAt,int ExitCode,string CompilationRegime="normal-build/fresh-process");

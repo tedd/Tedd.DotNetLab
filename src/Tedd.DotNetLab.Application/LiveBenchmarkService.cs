@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Tedd.DotNetLab.Analysis.Statistics;
 using Tedd.DotNetLab.Contracts;
 using Tedd.DotNetLab.Harness;
@@ -12,7 +13,8 @@ public record LiveBenchmarkPlan(string Id,TargetIdentity Target,ScenarioDescript
     string? CalibrationResultId,DateTimeOffset FrozenAt);
 public record LiveBenchmarkResult(string Id,string PlanId,string PlanHash,string OperationId,TargetIdentity Target,
     LiveModification Modification,string State,string? ArtifactId,LiveBenchmarkSummary? Summary,string? ComparabilityHash,
-    int OperationsPerIteration,string? Failure,bool PromotionEligible=false);
+    int OperationsPerIteration,string? Failure,bool PromotionEligible=false,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null);
 public record LiveBenchmarkObservation(string ResultId,string OperationId,TargetIdentity Target,string? MutationId);
 public record LiveBenchmarkGroup(string ModificationId,string ComparabilityHash,LiveModification Modification,
     IReadOnlyList<string> ResultIds,IReadOnlyList<LiveBenchmarkObservation> Observations,int ProcessSessions,int Runs,int Samples,double MeanNanoseconds,
@@ -28,7 +30,8 @@ public record LiveBenchmarkBatchRow(string ScenarioId,string Variant,string Stat
     double? ThreadCpuCyclesPerOperation,int Gen0Collections,int Gen1Collections,int Gen2Collections,
     string? Quality,string? Failure,string? ResultId);
 public record LiveBenchmarkBatchResult(string Id,string OperationId,TargetIdentity Target,string State,
-    IReadOnlyList<LiveBenchmarkBatchRow> Rows,DateTimeOffset CreatedAt,string? Failure=null);
+    IReadOnlyList<LiveBenchmarkBatchRow> Rows,DateTimeOffset CreatedAt,string? Failure=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null);
 public record LiveBenchmarkContrast(LiveBenchmarkGroup Baseline,LiveBenchmarkGroup Candidate,double Ratio,
     double ChangePercent,double? ThreadAllocationDelta,string Quality,IReadOnlyList<string> Warnings,
     bool PromotionEligible=false,string Meaning="Descriptive live-process contrast; time order, workload interference, and tiering/PGO carryover can confound the effect.");
@@ -127,20 +130,23 @@ public sealed partial class LabService
             throw new LabException("not_comparable","Live modification or compilation identity changed during measurement.");
     }
 
-    public async Task<Operation> StartLiveBenchmarkAsync(string planId,string key,CancellationToken cancellation=default)
+    public async Task<Operation> StartLiveBenchmarkAsync(string planId,string key,CancellationToken cancellation=default,
+        BenchmarkLoadMode expectedLoad=BenchmarkLoadMode.Quiet,bool allowConcurrent=false)
     {
+        ValidateLoadMode(expectedLoad,allowConcurrent);
         var plan=Record<LiveBenchmarkPlan>(planId,"live_benchmark_plan");
-        string hash=Wire.Hash(new { planId,plan_hash=Wire.Hash(plan) });
+        string hash=Wire.Hash(new { planId,plan_hash=Wire.Hash(plan),expected_load=expectedLoad,allow_concurrent=allowConcurrent });
         if(Catalog.FindAccepted("local",key,hash) is {} replay) return replay;
         await VerifyLivePlanAsync(plan,cancellation);
         return Start("live_benchmark",plan.Target,key,hash,async(operation,token)=>
         {
+            using var permit=await AcquireCoordinatedMeasurementAsync(operation.Id,"live_benchmark",expectedLoad,allowConcurrent,token);
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
             var endsAt=DateTimeOffset.UtcNow.AddSeconds(plan.MaximumDurationSeconds);
             deadline.CancelAfter(TimeSpan.FromSeconds(plan.MaximumDurationSeconds));
-            using var permit=await activityScheduler.EnterMeasurementAsync(deadline.Token);
             LiveBenchmarkSession? session=null; LiveBenchmarkSummary? summary=null; string? artifactId=null, failure=null, failureDetail=null;
             bool quiescent=true,submitted=false;
+            var noiseCapture=BeginHostNoiseCapture(plan.Target.ProcessId);
             try
             {
                 await VerifyLivePlanAsync(plan,deadline.Token);
@@ -166,13 +172,17 @@ public sealed partial class LabService
                 failureDetail=FormatErrorDetail(error);
                 if(submitted&&session is null) { quiescent=false; permit.RetainForUncertainTarget(plan.Target); }
             }
+            string resultId=Wire.Id("live-benchmark-result");
+            var qualitySummary=FinalizeBenchmarkQuality(operation.Id,resultId,"live_benchmark",expectedLoad,permit,noiseCapture,
+                BenchmarkQualityEvaluator.ComputeTimingMetrics(session,summary));
             if(session is not null)
             {
                 var artifact=await Artifacts.WriteJsonAsync(operation.Id,new { plan_id=plan.Id,plan_hash=Wire.Hash(plan),session },"live-benchmark/v1");
                 Upsert(artifact.Id,"artifact",artifact); Catalog.Pin(artifact.Id,"live_benchmark"); artifactId=artifact.Id;
             }
-            var result=new LiveBenchmarkResult(Wire.Id("live-benchmark-result"),plan.Id,Wire.Hash(plan),operation.Id,plan.Target,plan.Modification,
-                failure is null?"completed":"failed",artifactId,summary,session is null?null:LiveComparability(plan,session),session?.OperationsPerIteration??0,failure);
+            var result=new LiveBenchmarkResult(resultId,plan.Id,Wire.Hash(plan),operation.Id,plan.Target,plan.Modification,
+                failure is null?"completed":"failed",artifactId,summary,session is null?null:LiveComparability(plan,session),session?.OperationsPerIteration??0,failure,
+                BenchmarkQuality:qualitySummary);
             Catalog.Put(result.Id,"live_benchmark_result",result);
             Catalog.Transition(operation.Id,!quiescent?OperationState.Tainted:failure is null?OperationState.Completed:OperationState.Failed,result.Id,failure,failureDetail);
             return quiescent;
@@ -180,8 +190,10 @@ public sealed partial class LabService
     }
 
     public async Task<Operation> StartLiveBenchmarkBatchAsync(string targetId,long epoch,IReadOnlyList<LiveBenchmarkBatchItem> scenarios,
-        string key,LiveBenchmarkPolicy? policy=null,int maximumDurationSeconds=300,CancellationToken cancellation=default)
+        string key,LiveBenchmarkPolicy? policy=null,int maximumDurationSeconds=300,CancellationToken cancellation=default,
+        BenchmarkLoadMode expectedLoad=BenchmarkLoadMode.Quiet,bool allowConcurrent=false)
     {
+        ValidateLoadMode(expectedLoad,allowConcurrent);
         if(scenarios is null||scenarios.Count is <1 or >32)
             throw new LabException("invalid_plan",$"scenarios must contain between 1 and 32 entries, got {scenarios?.Count??0}.");
         policy??=new(); policy.Validate();
@@ -202,17 +214,20 @@ public sealed partial class LabService
             var modification=LiveModificationBinding(handshake,scenario,item.Variant,compilation,null);
             resolvedItems.Add((scenario,item.Variant,modification));
         }
-        string hash=Wire.Hash(new { target=handshake.Target,epoch,scenarios,policy,maximumDurationSeconds });
+        string hash=Wire.Hash(new { target=handshake.Target,epoch,scenarios,policy,maximumDurationSeconds,expectedLoad,allowConcurrent });
         return Start("live_benchmark_batch",handshake.Target,key,hash,async(operation,token)=>
         {
+            using var permit=await AcquireCoordinatedMeasurementAsync(operation.Id,"live_benchmark_batch",expectedLoad,allowConcurrent,token);
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
             var endsAt=DateTimeOffset.UtcNow.AddSeconds(maximumDurationSeconds);
             deadline.CancelAfter(TimeSpan.FromSeconds(maximumDurationSeconds));
-            using var permit=await activityScheduler.EnterMeasurementAsync(deadline.Token);
             var rows=new List<LiveBenchmarkBatchRow>(resolvedItems.Count);
+            var collected=new List<(LiveBenchmarkSession? Session,LiveBenchmarkSummary? Summary)>(resolvedItems.Count);
+            var noiseCapture=BeginHostNoiseCapture(handshake.Target.ProcessId);
             bool quiescent=true; string? batchFailure=null, batchDetail=null;
-            foreach(var (scenario,variant,modification) in resolvedItems)
+            for(int itemIndex=0;itemIndex<resolvedItems.Count;itemIndex++)
             {
+                var (scenario,variant,modification)=resolvedItems[itemIndex];
                 LiveBenchmarkSession? session=null; LiveBenchmarkSummary? summary=null; string? artifactId=null, failure=null;
                 bool submitted=false;
                 try
@@ -233,6 +248,8 @@ public sealed partial class LabService
                     batchDetail??=$"{scenario.Id}/{variant}: {FormatErrorDetail(error)}";
                     if(submitted&&session is null) { quiescent=false; permit.RetainForUncertainTarget(handshake.Target); }
                 }
+                collected.Add((session,summary));
+                if(itemIndex+1<resolvedItems.Count) RecordHostNoiseInterval(noiseCapture);
                 if(session is not null)
                 {
                     var artifact=await Artifacts.WriteJsonAsync(operation.Id,new { scenario_id=scenario.Id,variant,session },"live-benchmark/v1");
@@ -255,8 +272,11 @@ public sealed partial class LabService
                 if(failure is not null) batchFailure??=failure;
                 if(!quiescent) break;
             }
-            var batch=new LiveBenchmarkBatchResult(Wire.Id("live-benchmark-batch"),operation.Id,handshake.Target,
-                batchFailure is null?"completed":"failed",rows,DateTimeOffset.UtcNow,batchFailure);
+            string batchId=Wire.Id("live-benchmark-batch");
+            var qualitySummary=FinalizeBenchmarkQuality(operation.Id,batchId,"live_benchmark_batch",expectedLoad,permit,noiseCapture,
+                BenchmarkQualityEvaluator.ComputeTimingMetrics(collected));
+            var batch=new LiveBenchmarkBatchResult(batchId,operation.Id,handshake.Target,
+                batchFailure is null?"completed":"failed",rows,DateTimeOffset.UtcNow,batchFailure,qualitySummary);
             Catalog.Put(batch.Id,"live_benchmark_batch_result",batch);
             Catalog.Transition(operation.Id,!quiescent?OperationState.Tainted:batchFailure is null?OperationState.Completed:OperationState.Failed,
                 batch.Id,batchFailure,batchDetail);
@@ -315,6 +335,8 @@ public sealed partial class LabService
             var warnings=summaries.SelectMany(s=>s.Warnings).ToList();
             if(runCv>Record<LiveBenchmarkPlan>(values[0].PlanId,"live_benchmark_plan").Policy.MaximumCoefficientOfVariation)
                 warnings.Add("between_run_variability");
+            if(values.Any(v=>v.BenchmarkQuality?.RerunRecommended==true))
+                warnings.Add("host_noise_rerun_recommended");
             var distinctWarnings=warnings.Distinct().Order().ToArray();
             return new LiveBenchmarkGroup(group.Key.Id,group.Key.ComparabilityHash!,values[0].Modification with { MutationId=null },values.Select(r=>r.Id).ToArray(),
                 values.Select(r=>new LiveBenchmarkObservation(r.Id,r.OperationId,r.Target,r.Modification.MutationId)).ToArray(),

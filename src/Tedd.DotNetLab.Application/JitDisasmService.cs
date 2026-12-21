@@ -342,9 +342,9 @@ public sealed partial class LabService
 
         return Start("jit_disasm", leaseTarget, idempotencyKey, requestHash, async (op, cancellation) =>
         {
+            using var measurementPermit = await AcquireCoordinatedMeasurementAsync(op.Id, "jit_disasm", BenchmarkLoadMode.Quiet, allowConcurrent: false, cancellation);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(TimeSpan.FromSeconds(maximumDurationSeconds));
-            using var measurementPermit = await activityScheduler.EnterMeasurementAsync(deadline.Token);
 
             if (build is null) verifiedDll = ValidateManagedExecutable(verifiedDll!);
 

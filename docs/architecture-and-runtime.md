@@ -51,18 +51,30 @@ Connection lifecycle diagnostics are written as JSON Lines (`.jsonl`) files in `
 
 ---
 
-## Machine-Wide Measurement Exclusivity and Activity Scheduling
+## Machine-Wide Measurement Exclusivity, Coordination, and Non-Invasive Noise Scoring
 
-To prevent observer and parser cross-talk from corrupting latency or throughput measurements:
+To prevent multiple AI agents, observers, or trace parsers from corrupting latency or throughput measurements—while still surfacing host interference transparently—`Tedd.DotNetLab` coordinates runs automatically and scores each run's measurement environment:
 
-1. **Machine-Wide Named Mutex:**
-   Cooperating `Tedd.DotNetLab` controllers acquire a machine-wide named mutex to serialize harness measurements, standalone EventPipe captures, and trace parsing across all workspaces on the host.
-   - Queued operations can be cancelled without releasing the active owner's lock.
+1. **Machine-Wide Named Mutex & Coordination Ledger:**
+   Cooperating `Tedd.DotNetLab` controllers acquire a machine-wide named mutex (`Tedd.DotNetLab.Measurement.v1`) to serialize harness executions, live benchmarks, BenchmarkDotNet jobs, fresh-build confirmation blocks, JIT disassembly launches, EventPipe captures, and trace parsing across all workspaces on the host.
+   - Queued operations can be cancelled without releasing the active owner's lock. Queue waiting uses a bounded coordination budget separate from the measurement's own post-acquisition execution deadline so waiting for another agent does not prematurely abort your run.
+   - A lightweight, crash-safe coordination ledger records the active holder's PID/start-time, operation kind, and load mode (verified against OS process liveness) so `lab.discover` (`action="lock_status"`) shows who holds the lock and `benchmark_quality` reports `queue_wait_ms` and whether contention occurred.
+   - Paired confirmation blocks hold a single exclusive permit across both randomized arms of each block so another agent cannot interleave between matched baseline and candidate processes.
+   - On the MCP `lab.run` surface, measurement actions automatically wait up to 30 seconds by default on same-target `lease_conflict` (override with `queue_timeout_seconds: 0` for fail-fast or up to `300` seconds).
    - If a target fails to acknowledge quiescence (for example, a hung scenario or disconnected harness pipe), the controller retains the measurement lock until the exact `(PID, StartTimeUtcTicks)` session reports verified health or is confirmed terminated by the OS kernel.
-   - *Boundary:* The mutex coordinates `Tedd.DotNetLab` controllers and workers; it cannot silence unrelated background applications or external profilers on the host.
 
 2. **Controller-Wide Scheduler:**
-   Within a controller, raw artifact verification, trace parsing, stack aggregation, and summary publication are excluded from overlapping controller-started harness measurements (batches, individual latencies, native controls/trials, and fresh normal-build confirmations). Queued parser work prevents later measurements from starving analysis, and queue wait time counts against the operation's wall-clock deadline.
+   Within a controller, raw artifact verification, trace parsing, stack aggregation, and summary publication are excluded from overlapping controller-started harness measurements. Queued parser work prevents later measurements from starving analysis.
+
+3. **Non-Invasive Outside-Window Host Noise & Benchmark Quality Scoring (0–100):**
+   Every timed benchmark (`start`, `live_benchmark`, `live_benchmark_batch`, `benchmarkdotnet`, `start_confirmation`, `individual_latencies`) is automatically bracketed strictly **outside** the timed measurement window (zero polling threads and zero extra work during target execution):
+   - Uses direct OS kernel cumulative counters (`GetSystemTimes`, `GlobalMemoryStatusEx`, `K32GetPerformanceInfo`, `GetSystemPowerStatus`, `CallNtPowerInformation`, `GetProcessTimes`, Windows Job Object accounting for BenchmarkDotNet trees, and `NtQuerySystemInformation` on Windows; `/proc/stat`, `/proc/meminfo`, `/proc/vmstat`, `/proc/<pid>/stat`, PSI `/proc/pressure/*`, and `cpufreq` on Linux) to compute external host CPU (subtracting target and controller CPU), peak external bursts across blocks, memory pressure, hard page faults, disk I/O, CPU/power throttling, and hypervisor steal.
+   - Combines host deltas with zero-extra-cost internal timing signals (within-variant CV, wall-vs-CPU-cycle CV gap / thread preemption, MAD outliers, drift, Gen2 GC pauses, warmup convergence, and timer floor) into a transparent `0–100` score, rating (`excellent`, `good`, `fair`, `noisy`, `unreliable`), `rerun_recommended` flag, and concise `top_causes` attached directly to `Operation`, benchmark results, and `Comparison`.
+   - Per-process attribution (`top_external_processes`, image basenames only) is captured post-run only when elevated external load or memory pressure occurs, keeping clean runs to microseconds of outside-window overhead (`monitor_overhead` is self-reported in every report).
+   - Inspect full causes and recommendations via `lab.query` (`view="benchmark_quality"`, accepting `operation_id`, `result_id`, or `report_id`), or sample current host conditions via `lab.discover` (`action="host_status"`).
+
+4. **Intentional Loaded-System Testing (`expected_load: "under_load"`):**
+   Noise scoring is always informational and never modifies or blocks raw measurements. When intentionally benchmarking under external load, set `expected_load: "under_load"` on plans or benchmark runs so ambient host CPU/memory load is recorded as expected context rather than penalized as a noisy quiet run. Setting `allow_concurrent: true` (valid only with `expected_load: "under_load"`) opts out of exclusive DotNetLab serialization while flagging overlap on any concurrent quiet run.
 
 ---
 

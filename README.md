@@ -362,12 +362,12 @@ The server exposes six base tools and one optional native tool:
 
 | Tool | Purpose |
 | --- | --- |
-| `lab.discover` | Find processes (`name_filter`, `process_id`, `only_harness`), auto-register fresh targets for `scenarios`/`capabilities`, inspect profiles, and check/wait on the cross-platform OS measurement mutex (`lock_status`). |
+| `lab.discover` | Find processes (`name_filter`, `process_id`, `only_harness`), auto-register fresh targets for `scenarios`/`capabilities`, inspect profiles, check/wait on the machine-wide measurement mutex with holder info (`lock_status`), and sample current host load/throttling (`host_status`). |
 | `lab.inspect` | Inspect experiment records, stored assemblies, IL, metadata, and live native code. |
-| `lab.experiment` | Register hypotheses (with patch-style `revise_hypothesis`), candidates, baselines, and immutable experiment plans. |
-| `lab.run` | Capture traces, execute plans, run `live_benchmark` / `live_benchmark_batch` / `capture_jit_disasm`, analyze evidence, and run fresh-build confirmation—with optional `wait_ms` / `wait_seconds`, `queue_timeout_seconds`, and `error_detail` diagnostics. |
-| `lab.query` | Retrieve evidence, filtered hotspots, caller/callee attribution, per-type allocation breakdowns, JIT disasm metrics, measurement windows, notebook records, and bounded artifact slices. |
-| `lab.compare` | Evaluate statistical comparisons (with top-level mean and speedup summaries), objectives, factorial effects, and confirmation gates. |
+| `lab.experiment` | Register hypotheses (with patch-style `revise_hypothesis`), candidates, baselines, and immutable experiment plans (including optional `expected_load`). |
+| `lab.run` | Capture traces, execute plans, run `live_benchmark` / `live_benchmark_batch` / `benchmarkdotnet` / `capture_jit_disasm`, analyze evidence, and run fresh-build confirmation—with natural cross-agent coordination, automatic default lease queueing, optional `expected_load` (`"quiet"` or `"under_load"`), `wait_ms` / `wait_seconds`, and `error_detail` diagnostics. |
+| `lab.query` | Retrieve evidence, `benchmark_quality` noise/cause breakdown reports, filtered hotspots, caller/callee attribution, per-type allocation breakdowns, JIT disasm metrics, measurement windows, notebook records, and bounded artifact slices. |
+| `lab.compare` | Evaluate statistical comparisons (with top-level mean, speedup, and `benchmark_quality` summaries), objectives, factorial effects, and confirmation gates. |
 | `lab.patch` | Preflight and apply supported CIL replacements or probes, then restore the original; enabled with `--enable-native-extension`. |
 
 A local managed SQLite (`Tedd.SQLite3.PCLRaw`) catalog links hypotheses, baselines, immutable plans, and decisions to SHA-256 content-addressed artifacts. CLI evidence administration supports pinning, export, import, and catalog backup; retained results remain available after agent or controller restarts.
@@ -504,7 +504,7 @@ flowchart LR
 ```
 
 - **Shared controller:** `dotnetlab connect` lets concurrent agent sessions share one workspace catalog and scheduler. Disconnecting a client leaves other sessions and accepted operations running.
-- **Measurement coordination:** A machine-wide mutex serializes measurements, captures, and trace parsing across cooperating DotNetLab controllers. Unrelated host activity remains part of the measurement environment.
+- **Natural multi-agent coordination & noise scoring:** A machine-wide mutex, paired-block confirmation isolation, and default `lab.run` target-lease queuing automatically serialize runs across cooperating agents so parallel optimization sessions do not perturb each other. Outside-window kernel counter deltas and timing diagnostics produce a 0–100 `benchmark_quality` score (`rerun_recommended`, `top_causes`, and drill-down `benchmark_quality` reports with external culprit attribution) with zero polling overhead during timed work, plus explicit `expected_load: "under_load"` support for intentional loaded-system testing.
 - **Bounded trace analysis:** EventPipe parsing runs in an isolated `TraceWorker`, constrained by Windows Job Objects or Linux cgroup v2 memory and process limits.
 - **Separate exploration and confirmation:** Harness runs and native trials test candidates. Fresh normal-build confirmation verifies the selected source change with diagnostics disabled and retains the evidence for review.
 

@@ -28,6 +28,8 @@ public static class RecoveryHints
             "Rediscover the target and verify PID/start identity, runtime, and epoch. Revalidate plans; do not redirect the original request to a reused PID.",
         "target_busy" or "lease_conflict" =>
             "Inspect the owning operation and wait for verified terminal cleanup. Recheck target identity and epoch before any new operation.",
+        "measurement_queue_timeout" =>
+            "Another DotNetLab measurement or trace parser held the machine-wide lock beyond the queue wait window. Inspect lab.discover action='lock_status' and retry once the lock is free.",
         "target_tainted" or "recovery_unverified" or "restore_unknown" =>
             "Inspect the durable operation and mutation journal. Keep the target isolated; use explicit qualified recovery only with matching evidence, otherwise dispose of the target. Do not resume measurements automatically.",
         "profiler_timeout" or "profiler_disconnected" or "invalid_profiler_response" =>

@@ -21,7 +21,8 @@ public record IndividualLatencyPlan(string Id,string ScenarioId,string ScenarioV
 public record IndividualLatencyRun(string Id,string PlanId,string PlanHash,TargetIdentity Target,RuntimeFootprint Runtime,
     Measurement Measurement,string ArtifactId,string ObserverIdentity,string CompilationRegime="registered_harness_individual_timing",
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CompilationRegimeEvidence? Compilation=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] LatencyQuantileSummary? Summary=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] LatencyQuantileSummary? Summary=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null);
 
 public sealed partial class LabService
 {
@@ -53,8 +54,10 @@ public sealed partial class LabService
     private static ExperimentPlan IndividualCompilationPlan(IndividualLatencyPlan plan)=>new(plan.Id,plan.ScenarioId,plan.ScenarioVersion,plan.InputHash,
         [plan.Variant],1,plan.Operations,plan.WarmupBatches,0,"quiet-validation",false,"Individual-operation collection.",false,plan.MaximumDurationSeconds,new(),
         CompilationControl:plan.CompilationControl,TargetRuntimeVersion:plan.TargetRuntimeVersion);
-    public async Task<Operation> StartIndividualLatenciesAsync(string targetId,long epoch,string planId,string key,CancellationToken cancellation)
+    public async Task<Operation> StartIndividualLatenciesAsync(string targetId,long epoch,string planId,string key,CancellationToken cancellation,
+        BenchmarkLoadMode expectedLoad=BenchmarkLoadMode.Quiet,bool allowConcurrent=false)
     {
+        ValidateLoadMode(expectedLoad,allowConcurrent);
         var plan=Record<IndividualLatencyPlan>(planId,"individual_latency_plan"); var handshake=await ScenariosAsync(targetId,cancellation);
         var target=Target(targetId).Identity; if(target.Epoch!=epoch||handshake.Tainted) throw new LabException("stale_epoch","Target epoch or health differs.");
         if(handshake.Runtime is null) throw new LabException("not_collected","Individual timing requires a retained runtime/observer footprint.");
@@ -71,8 +74,9 @@ public sealed partial class LabService
         var compilationPlan=IndividualCompilationPlan(plan);
         var control=plan.CompilationControl is null?null:await VerifyCompilationControlAsync(plan.CompilationControl,cancellation);
         var compilation=await CompilationRegimeAsync(target,handshake.Runtime,compilationPlan,scenario,control,cancellation);
-        return Start("individual_latencies",target,key,Wire.Hash(new { planId,plan_hash=Wire.Hash(plan),target }),async(operation,token)=>
+        return Start("individual_latencies",target,key,Wire.Hash(new { planId,plan_hash=Wire.Hash(plan),target,expectedLoad,allowConcurrent }),async(operation,token)=>
         {
+            using var permit=await AcquireCoordinatedMeasurementAsync(operation.Id,"individual_latencies",expectedLoad,allowConcurrent,token);
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token); deadline.CancelAfter(TimeSpan.FromSeconds(plan.MaximumDurationSeconds));
             if(Wire.Hash(await CompilationRegimeAsync(target,handshake.Runtime,compilationPlan,scenario,control,deadline.Token))!=Wire.Hash(compilation))
                 throw new LabException("not_comparable","Compilation state changed before individual timing.");
@@ -80,7 +84,10 @@ public sealed partial class LabService
             string runId=Wire.Id("individual-run");
             var request=new RunRequest(operation.Id,runId,runId,plan.ScenarioId,plan.Variant,plan.Operations,plan.WarmupBatches,true,false,epoch,target,
                 DateTimeOffset.UtcNow.AddSeconds(plan.MaximumDurationSeconds),RetainIndividualLatencies:true);
-            var measured=await ExecuteMeasuredAsync(request,deadline.Token);
+            var noiseCapture=BeginHostNoiseCapture(target.ProcessId);
+            var measured=await ExecuteMeasuredAsync(request,deadline.Token,permit);
+            var qualitySummary=FinalizeBenchmarkQuality(operation.Id,runId,"individual_latencies",expectedLoad,permit,noiseCapture,
+                BenchmarkQualityEvaluator.ComputeTimingMetrics([measured],isIndividualLatency:true),isIndividualLatency:true);
             string observer=scenario.IsAsync?"harness_async_individual_stopwatch/v1":"harness_sync_individual_stopwatch/v1";
             var vector=measured.IndividualLatencies;
             if(vector is null||vector.ObserverIdentity!=observer||vector.ObservationType!="individual_operation_latency"||vector.Frequency!=measured.Frequency||
@@ -103,7 +110,7 @@ public sealed partial class LabService
                 StatisticalEngine.Quantile(ns,1.0),
                 StatisticalEngine.Mean(ns));
             var run=new IndividualLatencyRun(runId,plan.Id,Wire.Hash(plan),target,after.Runtime!,measured with { IndividualLatencies=null },artifact.Id,observer,
-                CompilationRegime:compilation?.Regime??"registered_harness_individual_timing",Compilation:compilation,Summary:summary);
+                CompilationRegime:compilation?.Regime??"registered_harness_individual_timing",Compilation:compilation,Summary:summary,BenchmarkQuality:qualitySummary);
             Catalog.Put(run.Id,"individual_latency_run",run); Catalog.Transition(operation.Id,OperationState.Completed,run.Id); return true;
         });
     }
