@@ -62,7 +62,8 @@ public sealed partial class LabService
         HostNoiseCapture? hostCapture,
         TimingNoiseMetrics timing,
         ExternalProcessTreeAccounting? processTreeOverride = null,
-        bool isIndividualLatency = false)
+        bool isIndividualLatency = false,
+        QuietGateEvidence? quietGate = null)
     {
         try
         {
@@ -108,7 +109,8 @@ public sealed partial class LabService
                 coordination,
                 noiseResult.TopExternalProcesses,
                 noiseResult.Overhead,
-                isIndividualLatency: isIndividualLatency);
+                isIndividualLatency: isIndividualLatency,
+                quietGate: quietGate);
 
             var summary = report.ToSummary();
             Catalog.Put(report.Id, "benchmark_quality", report);
@@ -187,6 +189,6 @@ public sealed partial class LabService
         await Task.Delay(sampleMilliseconds, cancellation);
         var result = hostNoiseMonitor.End(capture, BenchmarkLoadMode.Quiet, forceProcessAttribution: true);
         var lockStatus = ProbeMeasurementLock(0, false);
-        return BenchmarkQualityEvaluator.BuildHostStatus(result, sampleMilliseconds, lockStatus);
+        return BenchmarkQualityEvaluator.BuildHostStatus(result, sampleMilliseconds, lockStatus, CpuTopology.Current.Summary);
     }
 }

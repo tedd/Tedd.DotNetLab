@@ -15,9 +15,27 @@ public record LabResponse(string SchemaVersion,string Status,JsonElement? Data,s
 
 public sealed class LabTools(LabService service)
 {
-    private static long Integer(string input) => long.TryParse(input,NumberStyles.None,CultureInfo.InvariantCulture,out long result)
-        ?result:throw new LabException("invalid_request","Expected a nonnegative decimal Int64 string.");
-    private static long? Revision(string? input)=>input is null?null:Integer(input);
+    private static long Integer(string? input,string fieldName="value") => !string.IsNullOrWhiteSpace(input)&&long.TryParse(input,NumberStyles.None,CultureInfo.InvariantCulture,out long result)
+        ?result:throw new LabException("invalid_request",$"Field '{fieldName}' must be a nonnegative decimal Int64 string (e.g. \"0\").");
+    private static ulong UnsignedInteger(string? input,string fieldName="seed") => !string.IsNullOrWhiteSpace(input)&&ulong.TryParse(input,NumberStyles.None,CultureInfo.InvariantCulture,out ulong result)
+        ?result:throw new LabException("invalid_request",$"Field '{fieldName}' must be a nonnegative decimal UInt64 string (e.g. \"42\").");
+    private static long? Revision(string? input,string fieldName="expected_revision")=>input is null?null:Integer(input,fieldName);
+    private static string ResolveAnalysisOrResultId(string? primary,string? alias,string primaryName,string aliasName)
+    {
+        bool hasPrimary=!string.IsNullOrWhiteSpace(primary);
+        bool hasAlias=!string.IsNullOrWhiteSpace(alias);
+        if(!hasPrimary&&!hasAlias)
+            throw new LabException("invalid_request",$"Provide '{primaryName}' (or alias '{aliasName}').");
+        if(hasPrimary&&hasAlias&&!string.Equals(primary,alias,StringComparison.Ordinal))
+            throw new LabException("invalid_request",$"Conflicting '{primaryName}' ('{primary}') and '{aliasName}' ('{alias}'); provide only one.");
+        return hasPrimary?primary!:alias!;
+    }
+    private static string? ResolveFilterAlias(string? primary,string? alias,string primaryName,string aliasName)
+    {
+        if(!string.IsNullOrWhiteSpace(primary)&&!string.IsNullOrWhiteSpace(alias)&&!string.Equals(primary,alias,StringComparison.Ordinal))
+            throw new LabException("invalid_request",$"Conflicting '{primaryName}' and '{aliasName}'; provide only one.");
+        return !string.IsNullOrWhiteSpace(primary)?primary:alias;
+    }
     private async Task<LabResponse> Respond(Func<Task<object>> action)
     {
         try
@@ -72,7 +90,7 @@ public sealed class LabTools(LabService service)
         DiscoverScenarios scenarios=>await ScenarioDiscoveryAsync(scenarios),
         DiscoverCapabilities capabilities=>service.ResolveTarget(capabilities.TargetId,capabilities.ProcessId),
         DiscoverProfiler profiler=>await service.ProfilerAsync(service.ResolveTarget(profiler.TargetId).Identity.Id,CancellationToken.None),
-        DiscoverWorkspace=>service.Workspace,
+        DiscoverWorkspace=>service.DiscoverWorkspaceInfo(),
         DiscoverCompatibility compatibility=>service.Compatibility(compatibility.TargetId is null?null:service.ResolveTarget(compatibility.TargetId).Identity.Id),
         DiscoverLockStatus lockStatus=>await service.MeasurementLockStatusAsync(lockStatus.Wait,lockStatus.TimeoutSeconds),
         DiscoverHostStatus hostStatus=>await service.HostStatusAsync(hostStatus.SampleMilliseconds),
@@ -82,13 +100,15 @@ public sealed class LabTools(LabService service)
         [Description("Inspect retained records or artifact manifests. Live native inspection requires independent runtime certification.")]
     public Task<LabResponse> Inspect(InspectRequest request)=>Respond(async()=>request switch
     {
-        InspectRecord record=>service.Catalog.Get(record.Id,Revision(record.Revision)),
-        InspectArtifact artifact=>service.Catalog.Get<Artifact>(artifact.ArtifactId),
+        InspectRecord record=>ReadRecordView(record.Id,Revision(record.Revision,"revision"),record.IncludeAssemblyHashes&&!record.Compact),
+        InspectArtifact artifact=>ReadArtifactRecord(artifact.ArtifactId),
         InspectMethods methods=>await service.MethodsAsync(methods.ArtifactId,methods.Filter,methods.Limit,methods.Cursor),
         InspectIl il=>await service.StoredIlAsync(il.ArtifactId,il.MethodToken),
         InspectOfflineNative native=>await service.DecodeAsync(native.ArtifactId),
         InspectNativeDiff diff=>await service.DiffAsync(diff.OriginalArtifactId,diff.CandidateArtifactId,diff.Limit),
-        InspectNative native=>await service.InspectLiveAsync(native.TargetId,native.MethodId,Integer(native.ExpectedTargetEpoch),
+        InspectJitDisasmDiff diff=>service.DiffJitDisasm(diff.BaselineResultId,diff.CandidateResultId,diff.MethodSubstring,diff.HighestTierOnly),
+        InspectDisasmFile file=>await service.ScoreDisasmFileAsync(file.FilePath,file.MethodSubstring,file.HighestTierOnly),
+        InspectNative native=>await service.InspectLiveAsync(native.TargetId,native.MethodId,Integer(native.ExpectedTargetEpoch,"expected_target_epoch"),
             native.ModuleLoadId,CancellationToken.None),
         _=>throw new LabException("invalid_request","Invalid inspection action.")
     });
@@ -96,15 +116,12 @@ public sealed class LabTools(LabService service)
         [Description("Create or revise hypotheses and work items; register immutable candidate metadata and plans, including calibrated live benchmarks bound to a target epoch and modification; record manual decisions separately from engine evidence.")]
     public Task<LabResponse> Experiment(ExperimentRequest request)=>Respond(async()=>request switch
     {
-        PrepareProfilerAttachment attach=>service.PrepareProfilerAttachment(attach.TargetId,Integer(attach.ExpectedTargetEpoch)),
+        PrepareProfilerAttachment attach=>service.PrepareProfilerAttachment(attach.TargetId,Integer(attach.ExpectedTargetEpoch,"expected_target_epoch")),
         CreateHypothesis hypothesis=>service.Hypothesis(hypothesis.Mechanism,hypothesis.Prediction,hypothesis.EvidenceIds),
         ReviseHypothesis hypothesis=>service.ReviseHypothesis(hypothesis.Id,Revision(hypothesis.ExpectedRevision),
             hypothesis.Mechanism,hypothesis.Prediction,hypothesis.State,hypothesis.EvidenceIds,hypothesis.AppendEvidenceIds),
         CreateCandidate candidate=>service.Candidate(candidate.Name,candidate.BuildIdentity,candidate.Components),
-        CreatePlan plan=>service.Plan(new("",plan.ScenarioId,plan.ScenarioVersion,plan.InputHash,plan.Variants,
-            plan.Blocks,plan.OperationsPerRun,plan.WarmupBatches,ulong.Parse(plan.Seed,CultureInfo.InvariantCulture),plan.Profile,
-            plan.IndependentBlocks,plan.IndependenceJustification,plan.Confirmatory,plan.MaximumDurationSeconds,
-            plan.Analysis??new(),plan.PrimaryMetric,GuardrailMetrics:plan.GuardrailMetrics,GuardrailPolicies:plan.GuardrailPolicies,Factorial:plan.Factorial,PrimaryPolicy:plan.PrimaryPolicy,DiagnosticWindows:plan.DiagnosticWindows,TargetRuntimeVersion:plan.TargetRuntimeVersion,ExpectedLoad:plan.ExpectedLoad),plan.BaselineId,plan.BaselineAliasId,plan.CompilationControlId),
+        CreatePlan plan=>CreatePlanWithDefaults(plan),
         CreateBaseline baseline=>await service.CreateBaselineAsync(baseline.RunIds,baseline.Role),
         SetBaselineAlias alias=>service.SetBaselineAlias(alias.Name,alias.BaselineId,Revision(alias.ExpectedRevision)),
         PrepareExport export=>await service.PrepareExportAsync(export.RecordIds,export.ArtifactIds,export.PrivacyFiltered,Integer(export.MaximumBundleBytes),export.MaximumDurationSeconds),
@@ -122,11 +139,11 @@ public sealed class LabTools(LabService service)
         CreateNativeSeries series=>await service.CreateNativeSeriesAsync(series.TrialPlanIds,series.Analysis,series.IndependentSessions,series.IndependenceJustification,series.CarryoverJustification,series.MaximumDurationSeconds),
         CreateIndividualLatencyPlan latency=>service.CreateIndividualLatencyPlan(latency.ScenarioId,latency.ScenarioVersion,latency.InputHash,latency.Variant,latency.Operations,latency.WarmupBatches,latency.MaximumDurationSeconds,latency.CompilationControlId,latency.TargetRuntimeVersion),
         RecordInvestigation investigation=>service.RecordInvestigation(new(investigation.Area,investigation.Approach,
-            investigation.Status,investigation.Notes,investigation.EvidenceIds??[],investigation.PullRequestUrl,investigation.TargetKeys),
+            investigation.Status,investigation.Notes,investigation.EvidenceIds??[],investigation.PullRequestUrl,investigation.TargetKeys,investigation.Repository),
             Revision(investigation.ExpectedRevision)),
-        CreateWorkItem work=>service.WorkItem(work.Question,work.Priority,work.Dependencies,work.EvidenceIds),
-        ReviseWorkItem work=>service.WorkItem(work.Question,work.Priority,work.Dependencies,work.EvidenceIds,
-            work.Id,Integer(work.ExpectedRevision),work.State),
+        CreateWorkItem work=>service.WorkItem(work.Question,work.Priority,work.Dependencies,work.EvidenceIds,repository:work.Repository),
+        ReviseWorkItem work=>service.ReviseWorkItem(work.Id,Revision(work.ExpectedRevision),work.Question,work.Priority,work.State,
+            work.Dependencies,work.AppendDependencies,work.EvidenceIds,work.AppendEvidenceIds,work.Repository),
         RecordDecision decision=>service.Decision(decision.ComparisonId,decision.Decision,decision.Rationale),
         RegisterCilCandidate candidate=>await service.RegisterCilAsync(candidate.BodyArtifactId,candidate.InspectionId,candidate.BaseIlHash,candidate.Components),
         RegisterCompiledCilCandidate candidate=>await service.RegisterCompiledCilAsync(candidate.CompiledArtifactId,candidate.MethodToken,candidate.InspectionId,candidate.BaseIlHash,candidate.Components),
@@ -164,10 +181,13 @@ public sealed class LabTools(LabService service)
         {
             StartProfilerAttachment attach=>service.StartProfilerAttachment(attach.PlanId,attach.IdempotencyKey),
             ReconcileProfilerAttachment attach=>await service.ReconcileProfilerAttachmentAsync(attach.OperationId),
-            StartCapture capture=>service.StartCapture(capture.TargetId,Integer(capture.ExpectedTargetEpoch),capture.Profile,
-                capture.DurationSeconds,capture.IdempotencyKey),
-            StartExecution execution=>await service.StartExecutionAsync(execution.TargetId,Integer(execution.ExpectedTargetEpoch),
-                execution.PlanId,execution.IdempotencyKey,CancellationToken.None,execution.ExpectedLoad,execution.AllowConcurrent),
+            StartCapture capture=>service.StartCapture(capture.TargetId,Integer(capture.ExpectedTargetEpoch,"expected_target_epoch"),capture.Profile,
+                capture.DurationSeconds,capture.IdempotencyKey,capture.AllowEarlyExit,capture.ExtraProviders,capture.Trigger),
+            StartLaunchCapture launch=>service.StartLaunchCapture(launch.ExecutablePath,launch.Profile,launch.DurationSeconds,launch.IdempotencyKey,
+                launch.CommandArgs,launch.WorkingDirectory,launch.Environment,launch.Trigger,launch.AllowEarlyExit,launch.ExtraProviders,
+                launch.KillProcessOnCaptureEnd,launch.MaximumProcessLifetimeSeconds),
+            StartExecution execution=>await service.StartExecutionAsync(execution.TargetId,Integer(execution.ExpectedTargetEpoch,"expected_target_epoch"),
+                execution.PlanId,execution.IdempotencyKey,CancellationToken.None,execution.ExpectedLoad,execution.AllowConcurrent,execution.QuietGate),
             OperationStatus status=>service.Status(status.OperationId),
             CancelOperation cancel=>service.Cancel(cancel.OperationId),
             StopCapture stop=>service.StopCapture(stop.OperationId),
@@ -186,13 +206,16 @@ public sealed class LabTools(LabService service)
             StartIndividualLatencies latency=>await service.StartIndividualLatenciesAsync(latency.TargetId,Integer(latency.ExpectedTargetEpoch),latency.PlanId,latency.IdempotencyKey,CancellationToken.None,latency.ExpectedLoad,latency.AllowConcurrent),
             StartNativeSeriesComparison series=>service.StartNativeSeriesComparison(series.DatasetId,series.IdempotencyKey),
             RegisterNativeSeriesResults series=>service.StartNativeSeriesRegistration(series.PlanId,series.ResultIds,series.IdempotencyKey),
-            StartJitDisasm disasm=>service.StartJitDisasm(disasm.MethodFilter,disasm.ScenarioId,disasm.Variant,disasm.IdempotencyKey,disasm.BuildId,disasm.ExecutablePath,disasm.Operations,disasm.WarmupBatches,disasm.TieredPgo,disasm.MaximumDurationSeconds),
+            StartJitDisasm disasm=>service.StartJitDisasm(disasm.MethodFilter,disasm.ScenarioId,disasm.Variant,disasm.IdempotencyKey,disasm.BuildId,disasm.ExecutablePath,disasm.Operations,disasm.WarmupBatches,disasm.TieredPgo,disasm.MaximumDurationSeconds,disasm.RequireTier1,disasm.CommandArgs,disasm.WorkingDirectory),
+            StartCompareJitDisasm cmp=>service.StartCompareJitDisasm(cmp.MethodFilter,cmp.IdempotencyKey,cmp.BaselineBuildId,cmp.BaselineExecutablePath,cmp.BaselineScenarioId,cmp.BaselineVariant,cmp.BaselineCommandArgs,cmp.CandidateBuildId,cmp.CandidateExecutablePath,cmp.CandidateScenarioId,cmp.CandidateVariant,cmp.CandidateCommandArgs,cmp.Operations,cmp.WarmupBatches,cmp.TieredPgo,cmp.RequireTier1,cmp.MaximumDurationSeconds,cmp.WorkingDirectory),
             StartBenchmarkDotNet benchmark=>service.StartBenchmarkDotNet(benchmark.ExecutablePath,benchmark.IdempotencyKey,benchmark.Filter,benchmark.Job,benchmark.LaunchCount,benchmark.MaximumDurationSeconds,benchmark.ExpectedLoad,benchmark.AllowConcurrent),
             StartLiveBenchmark live=>await service.StartLiveBenchmarkAsync(live.PlanId,live.IdempotencyKey,expectedLoad:live.ExpectedLoad,allowConcurrent:live.AllowConcurrent),
-            StartLiveBenchmarkBatch batch=>await service.StartLiveBenchmarkBatchAsync(batch.TargetId,Integer(batch.ExpectedTargetEpoch),batch.Scenarios,batch.IdempotencyKey,batch.Policy,batch.MaximumDurationSeconds,expectedLoad:batch.ExpectedLoad,allowConcurrent:batch.AllowConcurrent),
+            StartLiveBenchmarkBatch batch=>await service.StartLiveBenchmarkBatchAsync(batch.TargetId,Integer(batch.ExpectedTargetEpoch,"expected_target_epoch"),batch.Scenarios,batch.IdempotencyKey,batch.Policy,batch.MaximumDurationSeconds,expectedLoad:batch.ExpectedLoad,allowConcurrent:batch.AllowConcurrent),
+            StartCompareBuilds cmp=>service.StartCompareBuilds(cmp.Baseline,cmp.Candidate,cmp.IdempotencyKey,cmp.Reference,cmp.Mode,cmp.ScenarioFilter,cmp.ScenarioIds,cmp.Blocks,cmp.OperationsPerRun,cmp.WarmupBatches,UnsignedInteger(cmp.Seed,"seed"),cmp.MaximumDurationSeconds,cmp.ExpectedLoad,cmp.AllowConcurrent,cmp.QuietGate,cmp.WarmupPolicy,cmp.Repository),
+            StartScreen scr=>await service.StartScreenAsync(scr.IdempotencyKey,scr.TargetId,scr.ProcessId,scr.ScenarioId,scr.BaselineVariant,scr.CandidateVariant,scr.Baseline,scr.Candidate,scr.Reference,scr.ScenarioFilter,scr.ScenarioIds,scr.Blocks,scr.OperationsPerRun,scr.WarmupBatches,UnsignedInteger(scr.Seed,"seed"),scr.MaximumDurationSeconds,scr.ExpectedLoad,scr.AllowConcurrent,scr.QuietGate,scr.WarmupPolicy,scr.Repository),
             _=>throw new LabException("invalid_request","Invalid run action.")
         };
-        int effectiveQueueTimeoutSeconds=request.QueueTimeoutSeconds??(request is StartExecution or StartLiveBenchmark or StartLiveBenchmarkBatch or StartBenchmarkDotNet or StartConfirmation or StartIndividualLatencies or StartCapture or StartJitDisasm?30:0);
+        int effectiveQueueTimeoutSeconds=request.QueueTimeoutSeconds??(request is StartExecution or StartLiveBenchmark or StartLiveBenchmarkBatch or StartBenchmarkDotNet or StartConfirmation or StartIndividualLatencies or StartCapture or StartLaunchCapture or StartJitDisasm or StartCompareJitDisasm or StartCompareBuilds or StartScreen?30:0);
         object result;
         if(effectiveQueueTimeoutSeconds>0)
         {
@@ -232,13 +255,21 @@ public sealed class LabTools(LabService service)
         [Description("Read bounded retained evidence, metrics, notebook history, GC timelines, counters, or artifact slices. Aggregate live benchmark results per modification or compare compatible selections descriptively. Missing metrics return typed availability.")]
     public Task<LabResponse> Query(QueryRequest request)=>Respond(async()=>request switch
     {
-        QueryRecord record=>service.Catalog.Get(record.Id,Revision(record.Revision)),
+        QueryRecord record=>ReadRecordView(record.Id,Revision(record.Revision,"revision"),record.IncludeAssemblyHashes&&!record.Compact),
         QueryHistory history=>History(history),
         QueryInvestigations investigations=>InvestigationQuery(investigations),
-        QueryMetric metric=>await service.MetricAsync(metric.AnalysisId,metric.Metric),
-        QueryGc gc=>Slice((await service.AnalysisAsync(gc.AnalysisId)).GcCycles,gc.AnalysisId,"gc",gc.Limit,gc.Cursor),
-        QueryRunWindow window=>await service.RunWindowAsync(window.AnalysisId,window.RunId,window.ResidualToleranceMilliseconds),
-        QuerySuspensions suspensions=>Slice((await service.AnalysisAsync(suspensions.AnalysisId)).SuspensionEvidence??[],suspensions.AnalysisId,"suspensions",suspensions.Limit,suspensions.Cursor),
+        QueryWorkItems workItems=>WorkItemsQuery(workItems),
+        QueryHypotheses hypotheses=>HypothesesQuery(hypotheses),
+        QueryIndividualLatencySummary summary=>service.IndividualLatencySummary(summary.RunId,summary.IncludeAssemblyHashes),
+        QueryBuildComparison buildCmp=>service.QueryBuildComparison(buildCmp.ResultId,buildCmp.ScenarioFilter,buildCmp.OnlyChanged,buildCmp.Limit,buildCmp.Cursor),
+        QueryThreads threads=>await service.QueryThreadsAsync(ResolveAnalysisOrResultId(threads.ResultId,threads.AnalysisId,"result_id","analysis_id"),threads.Limit,threads.Cursor),
+        QueryTimeline timeline=>await service.QueryTimelineAsync(ResolveAnalysisOrResultId(timeline.AnalysisId,timeline.ResultId,"analysis_id","result_id"),timeline.BucketMilliseconds,timeline.StartMilliseconds,timeline.EndMilliseconds,timeline.ThreadId,timeline.Limit),
+        QueryMarkerCorrelation corr=>await service.QueryMarkerCorrelationAsync(ResolveAnalysisOrResultId(corr.AnalysisId,corr.ResultId,"analysis_id","result_id"),corr.ProviderFilter,corr.EventFilter,corr.MinimumDurationMilliseconds,corr.PaddingMilliseconds,corr.Limit),
+        QueryCompareAnalyses diff=>await service.CompareAnalysesAsync(diff.BaselineId,diff.CandidateId,diff.Kind,diff.NormalizeByDuration,diff.ExcludeIdle,diff.ExcludeFramework,diff.ThreadId,diff.ThreadName,diff.Top),
+        QueryMetric metric=>await service.MetricAsync(ResolveAnalysisOrResultId(metric.AnalysisId,metric.ResultId,"analysis_id","result_id"),metric.Metric),
+        QueryGc gc=>await GcQueryAsync(gc),
+        QueryRunWindow window=>await service.RunWindowAsync(ResolveAnalysisOrResultId(window.AnalysisId,window.ResultId,"analysis_id","result_id"),window.RunId,window.ResidualToleranceMilliseconds),
+        QuerySuspensions suspensions=>await SuspensionsQueryAsync(suspensions),
         QueryExport export=>await service.VerifyExportAsync(export.ResultId),
         QueryBundleImport import=>await service.VerifyBundleImportAsync(import.ResultId),
         QueryImportedMembers import=>service.ImportedMembers(import.ImportId,import.Limit,import.Cursor),
@@ -249,7 +280,7 @@ public sealed class LabTools(LabService service)
         QueryCatalogBackup backup=>service.VerifyCatalogBackup(backup.BackupId),
         QueryArtifactReferences references=>service.Catalog.References(service.Catalog.Get<Artifact>(references.ArtifactId).Id,references.Limit,references.Cursor),
         QueryHotspots hotspots=>await Hotspots(hotspots),
-        QuerySampledMethod method=>await service.SampledMethodAsync(method.ResultId,method.Selector,method.MatchMode,method.TopCallers,method.TopCallees),
+        QuerySampledMethod method=>await SampledMethodQueryAsync(method),
         QueryAllocations allocations=>await Allocations(allocations),
         QueryAllocationStacks allocationStacks=>await AllocationStacks(allocationStacks),
         QueryIndividualLatencies latency=>await service.IndividualLatencySliceAsync(latency.RunId,latency.Offset,latency.Count),
@@ -260,9 +291,9 @@ public sealed class LabTools(LabService service)
         QueryJitInlining inlining=>await JitInlining(inlining),
         QueryJitMethods methods=>await JitMethods(methods),
         QueryContentions contentions=>await Contentions(contentions),
-        QueryJitDisasm disasm=>await service.QueryJitDisasmAsync(disasm.ResultId,disasm.MethodSubstring,disasm.TierFilter,disasm.IncludeAsm,disasm.MaxAsmChars),
-        QueryCounters counters=>Slice((await service.AnalysisAsync(counters.AnalysisId)).Counters,counters.AnalysisId,"counters",counters.Limit,counters.Cursor),
-        QueryCounterWindow counter=>await service.CounterWindowAsync(counter.AnalysisId,counter.Name,counter.StartMilliseconds,counter.EndMilliseconds,counter.Kind,counter.Source,counter.Series),
+        QueryJitDisasm disasm=>await service.QueryJitDisasmAsync(disasm.ResultId,disasm.MethodSubstring,disasm.TierFilter,disasm.IncludeAsm,disasm.MaxAsmChars,disasm.HighestTierOnly),
+        QueryCounters counters=>await CountersQueryAsync(counters),
+        QueryCounterWindow counter=>await service.CounterWindowAsync(ResolveAnalysisOrResultId(counter.AnalysisId,counter.ResultId,"analysis_id","result_id"),counter.Name,counter.StartMilliseconds,counter.EndMilliseconds,counter.Kind,counter.Source,counter.Series),
         QueryAvailability availability=>Available(availability.CaptureId),
         QueryArtifact artifact=>Wire.Deserialize<JsonElement>(await service.ArtifactSliceAsync(artifact.ArtifactId,Integer(artifact.Offset),artifact.Count)),
         QueryOperation operation=>service.Status(operation.OperationId),
@@ -341,18 +372,111 @@ public sealed class LabTools(LabService service)
         }
         return Slice(rows,snapshotId,"targets",request.Limit,request.Cursor);
     }
+    private ExperimentPlan CreatePlanWithDefaults(CreatePlan plan)
+    {
+        AnalysisPolicy analysis = plan.Analysis ?? new();
+        if (plan.Analysis is null)
+        {
+            int requiredComparisons = (plan.Factorial is null ? Math.Max(0, plan.Variants.Count - 1) : 6) *
+                (1 + (plan.GuardrailPolicies?.Count(p => !p.DescriptiveOnly) ?? 0));
+            if (requiredComparisons > analysis.FamilySize)
+                analysis = analysis with { FamilySize = requiredComparisons };
+        }
+        if (!ulong.TryParse(plan.Seed, NumberStyles.None, CultureInfo.InvariantCulture, out ulong seed))
+            throw new LabException("invalid_request", "Field 'seed' must be a nonnegative decimal UInt64 string (e.g. \"42\").");
+        return service.Plan(new("", plan.ScenarioId, plan.ScenarioVersion, plan.InputHash, plan.Variants,
+            plan.Blocks, plan.OperationsPerRun, plan.WarmupBatches, seed, plan.Profile,
+            plan.IndependentBlocks, plan.IndependenceJustification, plan.Confirmatory, plan.MaximumDurationSeconds,
+            analysis, plan.PrimaryMetric, GuardrailMetrics: plan.GuardrailMetrics, GuardrailPolicies: plan.GuardrailPolicies,
+            Factorial: plan.Factorial, PrimaryPolicy: plan.PrimaryPolicy, DiagnosticWindows: plan.DiagnosticWindows,
+            TargetRuntimeVersion: plan.TargetRuntimeVersion, ExpectedLoad: plan.ExpectedLoad,
+            QuietGate: plan.QuietGate, WarmupPolicy: plan.WarmupPolicy),
+            plan.BaselineId, plan.BaselineAliasId, plan.CompilationControlId);
+    }
+
+    private object ReadRecordView(string id, long? revision, bool includeAssemblyHashes)
+    {
+        var rec = service.Catalog.Get(id, revision);
+        if (includeAssemblyHashes) return rec;
+        try
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(rec.Json);
+            if (node is System.Text.Json.Nodes.JsonObject root &&
+                root["runtime"] is System.Text.Json.Nodes.JsonObject runtime &&
+                runtime["assembly_hashes"] is System.Text.Json.Nodes.JsonObject hashes &&
+                hashes.Count > 8)
+            {
+                runtime["assembly_hashes"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["_omitted_count"] = hashes.Count.ToString(CultureInfo.InvariantCulture)
+                };
+                return rec with { Json = root.ToJsonString() };
+            }
+        }
+        catch (JsonException) { }
+        return rec;
+    }
+
+    private Artifact ReadArtifactRecord(string artifactId)
+    {
+        var rec = service.Catalog.Get(artifactId);
+        if (rec.Kind == "artifact")
+            return Wire.Deserialize<Artifact>(rec.Json);
+        string? linkedArtifactId = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(rec.Json);
+            if (doc.RootElement.TryGetProperty("artifact_id", out var prop) && prop.ValueKind == JsonValueKind.String)
+                linkedArtifactId = prop.GetString();
+        }
+        catch (JsonException) { }
+        string hint = linkedArtifactId is not null
+            ? $"Expected an 'artifact' record ID, but '{artifactId}' is a '{rec.Kind}' record. Use action='record' to inspect '{artifactId}', or pass its artifact_id '{linkedArtifactId}'."
+            : $"Expected an 'artifact' record ID, but '{artifactId}' is a '{rec.Kind}' record. Use action='record' to inspect it.";
+        throw new LabException("invalid_request", hint);
+    }
+
+    private async Task<object> GcQueryAsync(QueryGc gc)
+    {
+        string id = ResolveAnalysisOrResultId(gc.AnalysisId, gc.ResultId, "analysis_id", "result_id");
+        return Slice((await service.AnalysisAsync(id)).GcCycles, id, "gc", gc.Limit, gc.Cursor);
+    }
+
+    private async Task<object> SuspensionsQueryAsync(QuerySuspensions suspensions)
+    {
+        string id = ResolveAnalysisOrResultId(suspensions.AnalysisId, suspensions.ResultId, "analysis_id", "result_id");
+        return Slice((await service.AnalysisAsync(id)).SuspensionEvidence ?? [], id, "suspensions", suspensions.Limit, suspensions.Cursor);
+    }
+
+    private async Task<object> CountersQueryAsync(QueryCounters counters)
+    {
+        string id = ResolveAnalysisOrResultId(counters.AnalysisId, counters.ResultId, "analysis_id", "result_id");
+        return Slice((await service.AnalysisAsync(id)).Counters, id, "counters", counters.Limit, counters.Cursor);
+    }
+
+    private async Task<object> SampledMethodQueryAsync(QuerySampledMethod method)
+    {
+        string id = ResolveAnalysisOrResultId(method.ResultId, method.AnalysisId, "result_id", "analysis_id");
+        string? selector = ResolveFilterAlias(method.Selector, method.Filter, "selector", "filter");
+        if (string.IsNullOrWhiteSpace(selector))
+            throw new LabException("invalid_request", "Provide 'selector' (or alias 'filter') for view='sampled_method'.");
+        return await service.SampledMethodAsync(id, selector, method.MatchMode, method.TopCallers, method.TopCallees,
+            method.ThreadId, method.ThreadName, method.StartMilliseconds, method.EndMilliseconds);
+    }
+
     private async Task<object> Hotspots(QueryHotspots request)
     {
+        string id = ResolveAnalysisOrResultId(request.ResultId, request.AnalysisId, "result_id", "analysis_id");
         if(request.Ranking is not ("self" or "inclusive")) throw new LabException("invalid_request","Hotspot ranking must be self or inclusive.");
         if(request.ExcludePatterns is { Count:>32 }||request.ExcludePatterns?.Any(p=>p is not null&&p.Length>256)==true)
             throw new LabException("resource_limit","exclude_patterns supports at most 32 entries of up to 256 characters each.");
-        var report=await service.StackAnalysisAsync(request.ResultId);
+        var report=await service.ResolveSlicedStackReportAsync(id,request.ThreadId,request.ThreadName,request.StartMilliseconds,request.EndMilliseconds);
         bool hasFilters=request.ExcludeIdle||request.ExcludeFramework||request.ExcludePatterns is { Count:>0 };
         if(!hasFilters)
         {
             var rows=report.Evidence.Methods.OrderByDescending(m=>request.Ranking=="self"?m.SelfCount:m.InclusiveCount)
                 .ThenBy(m=>m.Frame.Id,StringComparer.Ordinal).ToArray();
-            return Slice(rows,request.ResultId,"hotspots-"+request.Ranking,request.Limit,request.Cursor);
+            return Slice(rows,id,"hotspots-"+request.Ranking,request.Limit,request.Cursor);
         }
         int excludedIdleFrames=0,excludedFrameworkFrames=0,excludedPatternFrames=0;
         long excludedIdleSelfSamples=0;
@@ -383,7 +507,7 @@ public sealed class LabTools(LabService service)
         var ordered=filtered.OrderByDescending(m=>request.Ranking=="self"?m.SelfCount:m.InclusiveCount)
             .ThenBy(m=>m.Frame.Id,StringComparer.Ordinal).ToArray();
         string filterKey=Wire.Hash(new { request.ExcludeIdle,request.ExcludeFramework,request.ExcludePatterns })[..8];
-        var page=Slice(ordered,request.ResultId,"hotspots-"+request.Ranking+"-"+filterKey,request.Limit,request.Cursor);
+        var page=Slice(ordered,id,"hotspots-"+request.Ranking+"-"+filterKey,request.Limit,request.Cursor);
         return new
         {
             rows=page.Rows,
@@ -399,13 +523,14 @@ public sealed class LabTools(LabService service)
     }
     private async Task<object> Allocations(QueryAllocations request)
     {
+        string id = ResolveAnalysisOrResultId(request.AnalysisId, request.ResultId, "analysis_id", "result_id");
         if(request.StartMilliseconds is double s&&(!double.IsFinite(s)||s<0))
             throw new LabException("invalid_request","start_milliseconds must be a finite nonnegative number.");
         if(request.EndMilliseconds is double e&&(!double.IsFinite(e)||e<0))
             throw new LabException("invalid_request","end_milliseconds must be a finite nonnegative number.");
         if(request.StartMilliseconds.HasValue&&request.EndMilliseconds.HasValue&&request.EndMilliseconds<=request.StartMilliseconds)
             throw new LabException("invalid_request","end_milliseconds must be greater than start_milliseconds.");
-        var summary=await service.AnalysisAsync(request.AnalysisId);
+        var summary=await service.AnalysisAsync(id);
         var windowed=summary.Allocations.Where(a=>
             (!request.StartMilliseconds.HasValue||a.TimeMilliseconds>=request.StartMilliseconds.Value)&&
             (!request.EndMilliseconds.HasValue||a.TimeMilliseconds<request.EndMilliseconds.Value)).ToArray();
@@ -432,24 +557,26 @@ public sealed class LabTools(LabService service)
         string viewKey="allocations-"+Wire.Hash(new { request.Filter,request.StartMilliseconds,request.EndMilliseconds })[..8];
         return new
         {
-            analysis_id=request.AnalysisId,
+            analysis_id=id,
             capture_id=summary.CaptureId,
             total_sampled_bytes=windowBytes,
             total_ticks=windowTicks,
             distinct_types=grouped.Length,
             semantics="sampled_trigger_type_not_exact_ledger",
-            page=Slice(grouped,request.AnalysisId,viewKey,request.Limit,request.Cursor)
+            page=Slice(grouped,id,viewKey,request.Limit,request.Cursor)
         };
     }
     private async Task<object> AllocationStacks(QueryAllocationStacks request)
     {
-        var report=await service.StackAnalysisAsync(request.ResultId);
+        string id = ResolveAnalysisOrResultId(request.ResultId, request.AnalysisId, "result_id", "analysis_id");
+        string? typeFilter = ResolveFilterAlias(request.TypeFilter, request.Filter, "type_filter", "filter");
+        var report=await service.ResolveSlicedStackReportAsync(id,request.ThreadId,request.ThreadName,request.StartMilliseconds,request.EndMilliseconds);
         if(report.AllocationEvidence is null)
             throw new LabException("not_collected","Stack analysis report does not contain allocation stack evidence; run analyze_stacks on an allocation-diagnostic capture.");
         var filtered=report.AllocationEvidence.Types
-            .Where(t=>string.IsNullOrEmpty(request.TypeFilter)||t.TypeName.Contains(request.TypeFilter,StringComparison.OrdinalIgnoreCase))
+            .Where(t=>string.IsNullOrEmpty(typeFilter)||t.TypeName.Contains(typeFilter,StringComparison.OrdinalIgnoreCase))
             .ToArray();
-        string viewKey="allocation-stacks"+(string.IsNullOrEmpty(request.TypeFilter)?"":"-"+Wire.Hash(request.TypeFilter)[..8]);
+        string viewKey="allocation-stacks"+(string.IsNullOrEmpty(typeFilter)?"":"-"+Wire.Hash(typeFilter)[..8]);
         return new
         {
             result_id=report.Id,
@@ -459,12 +586,13 @@ public sealed class LabTools(LabService service)
             distinct_types=filtered.Length,
             semantics=report.AllocationEvidence.Semantics,
             warnings=report.AllocationEvidence.Warnings,
-            page=Slice(filtered,request.ResultId,viewKey,request.Limit,request.Cursor)
+            page=Slice(filtered,id,viewKey,request.Limit,request.Cursor)
         };
     }
     private async Task<object> JitInlining(QueryJitInlining request)
     {
-        var summary=await service.AnalysisAsync(request.AnalysisId);
+        string id = ResolveAnalysisOrResultId(request.AnalysisId, request.ResultId, "analysis_id", "result_id");
+        var summary=await service.AnalysisAsync(id);
         var source=(summary.JitInlinings??[]).Where(e=>
             (!request.FailuresOnly||!e.Succeeded)&&
             (string.IsNullOrEmpty(request.Filter)||
@@ -472,39 +600,131 @@ public sealed class LabTools(LabService service)
              e.Inlinee.Contains(request.Filter,StringComparison.OrdinalIgnoreCase)||
              (e.FailReason?.Contains(request.Filter,StringComparison.OrdinalIgnoreCase)==true))).ToArray();
         string viewKey="jit-inlining-"+(request.FailuresOnly?"failed":"all")+(string.IsNullOrEmpty(request.Filter)?"":"-"+Wire.Hash(request.Filter)[..8]);
-        return new { summary=summary.JitSummary,page=Slice(source,request.AnalysisId,viewKey,request.Limit,request.Cursor) };
+        return new { summary=summary.JitSummary,page=Slice(source,id,viewKey,request.Limit,request.Cursor) };
     }
     private async Task<object> JitMethods(QueryJitMethods request)
     {
-        var summary=await service.AnalysisAsync(request.AnalysisId);
+        string id = ResolveAnalysisOrResultId(request.AnalysisId, request.ResultId, "analysis_id", "result_id");
+        var summary=await service.AnalysisAsync(id);
         var source=(summary.JitMethods??[]).Where(m=>
             string.IsNullOrEmpty(request.Filter)||
             m.MethodName.Contains(request.Filter,StringComparison.OrdinalIgnoreCase)||
             m.MethodNamespace.Contains(request.Filter,StringComparison.OrdinalIgnoreCase)||
             m.OptimizationTier.Contains(request.Filter,StringComparison.OrdinalIgnoreCase)).ToArray();
         string viewKey="jit-methods"+(string.IsNullOrEmpty(request.Filter)?"":"-"+Wire.Hash(request.Filter)[..8]);
-        return new { summary=summary.JitSummary,page=Slice(source,request.AnalysisId,viewKey,request.Limit,request.Cursor) };
+        return new { summary=summary.JitSummary,page=Slice(source,id,viewKey,request.Limit,request.Cursor) };
     }
     private async Task<object> Contentions(QueryContentions request)
     {
-        var summary=await service.AnalysisAsync(request.AnalysisId);
+        string id = ResolveAnalysisOrResultId(request.AnalysisId, request.ResultId, "analysis_id", "result_id");
+        var summary=await service.AnalysisAsync(id);
         var ordered=(summary.Contentions??[]).OrderByDescending(c=>c.DurationMilliseconds).ThenBy(c=>c.StartMilliseconds).ToArray();
-        return new { summary=summary.ContentionSummary,page=Slice(ordered,request.AnalysisId,"contentions",request.Limit,request.Cursor) };
+        return new { summary=summary.ContentionSummary,page=Slice(ordered,id,"contentions",request.Limit,request.Cursor) };
     }
     private object InvestigationQuery(QueryInvestigations request)
     {
         if(request.Approach is null)
-            return service.Investigations(request.Area,request.Limit,request.Cursor,request.TargetKeys);
+        {
+            if(request.Compact)
+                return service.CompactInvestigations(request.Area,request.Limit,request.Cursor,request.TargetKeys,
+                    request.Repository,request.AllRepositories,request.Status,request.Prefix,request.Sort);
+            return service.Investigations(request.Area,request.Limit,request.Cursor,request.TargetKeys,
+                request.Repository,request.AllRepositories,request.Status,request.Prefix,request.Sort);
+        }
         if(request.Area is null || request.Cursor is not null || request.TargetKeys is not null)
             throw new LabException("invalid_request","An exact investigation lookup requires area and approach without a cursor.");
         return service.GetInvestigation(request.Area,request.Approach);
     }
+    private object WorkItemsQuery(QueryWorkItems request)
+    {
+        string? repo = service.ResolveRepositoryScope(request.Repository, request.AllRepositories);
+        string[]? statuses = LabService.ParseStatusFilter(request.Status, ["todo", "active", "done", "blocked", "abandoned"]);
+        var page = service.Catalog.List("work_item", request.Limit, request.Cursor, includeOversizedFirst: true,
+            prefix: request.Prefix, repository: repo, statuses: statuses, sort: request.Sort, maxPageBytes: request.Compact ? 0 : 60000);
+        if (!request.Compact) return page;
+        return ProjectCompactHistory("work_item", page);
+    }
+    private object HypothesesQuery(QueryHypotheses request)
+    {
+        string[]? statuses = LabService.ParseStatusFilter(request.Status, ["proposed", "planned", "testing", "supported", "not_supported", "inconclusive", "superseded", "abandoned"]);
+        var page = service.Catalog.List("hypothesis", request.Limit, request.Cursor, includeOversizedFirst: true,
+            prefix: request.Prefix, statuses: statuses, sort: request.Sort, maxPageBytes: request.Compact ? 0 : 60000);
+        if (!request.Compact) return page;
+        return ProjectCompactHistory("hypothesis", page);
+    }
     private object History(QueryHistory request)
     {
         if(!new[]{"hypothesis","candidate","plan","execution","run","comparison","work_item","decision","capture","analysis","baseline","baseline_alias","analysis_failure",
-            "normal_build","confirmation_plan","confirmation_execution","normal_build_session","confirmation_decision","objective_vector","factorial_comparison","execution_window","export_plan","export_result","bundle_import_plan","bundle_import_result","imported_evidence_member","controller_resource_snapshot","controller_resource_unavailable","deletion_plan","deletion_result","artifact_recovery","catalog_backup","reference_release_plan","reference_release_result","stack_analysis","stack_analysis_failure","quantile_plan","quantile_dataset","quantile_comparison","individual_latency_plan","individual_latency_run","compilation_control_plan","compilation_control_measurement","compilation_control_result","native_trial_plan","native_trial_run","native_trial_result","native_series_plan","native_series_dataset","native_series_comparison","jit_disasm_result","benchmarkdotnet_result","live_benchmark_plan","live_benchmark_result","live_benchmark_batch_result","benchmark_quality"}.Contains(request.Kind))
-            throw new LabException("invalid_request","Unknown notebook/evidence view.");
-        return service.Catalog.List(request.Kind,request.Limit,request.Cursor,includeOversizedFirst:true);
+            "normal_build","confirmation_plan","confirmation_execution","normal_build_session","confirmation_decision","objective_vector","factorial_comparison","execution_window","export_plan","export_result","bundle_import_plan","bundle_import_result","imported_evidence_member","controller_resource_snapshot","controller_resource_unavailable","deletion_plan","deletion_result","artifact_recovery","catalog_backup","reference_release_plan","reference_release_result","stack_analysis","stack_analysis_failure","quantile_plan","quantile_dataset","quantile_comparison","individual_latency_plan","individual_latency_run","compilation_control_plan","compilation_control_measurement","compilation_control_result","native_trial_plan","native_trial_run","native_trial_result","native_series_plan","native_series_dataset","native_series_comparison","jit_disasm_result","jit_disasm_diff","benchmarkdotnet_result","live_benchmark_plan","live_benchmark_result","live_benchmark_batch_result","benchmark_quality","build_comparison_result","screen_result","analysis_diff"}.Contains(request.Kind))
+            throw new LabException("invalid_request",$"Unknown notebook/evidence kind '{request.Kind}'.");
+        string? repo = request.Kind is "work_item" or "investigation"
+            ? service.ResolveRepositoryScope(request.Repository, request.AllRepositories)
+            : (request.AllRepositories ? null : LabService.NormalizeRepository(request.Repository));
+        string[]? statuses = LabService.ParseStatusFilter(request.Status);
+        var page = service.Catalog.List(request.Kind, request.Limit, request.Cursor, includeOversizedFirst: true,
+            prefix: request.Prefix, repository: repo, statuses: statuses, sort: request.Sort, maxPageBytes: request.Compact ? 0 : 60000);
+        return request.Compact ? ProjectCompactHistory(request.Kind, page) : page;
+    }
+
+    private static Page<object> ProjectCompactHistory(string kind, Page<NotebookRecord> page)
+    {
+        static string Preview(string? text, int max = 160)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "";
+            string flat = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            return flat.Length <= max ? flat : flat[..(max - 3)] + "...";
+        }
+
+        var rows = new List<object>(page.Rows.Count);
+        int bytes = 0;
+        bool truncated = page.Truncated;
+        string? nextCursor = page.NextCursor;
+        foreach (var rec in page.Rows)
+        {
+            object item;
+            if (kind == "work_item")
+            {
+                var w = Wire.Deserialize<WorkItem>(rec.Json);
+                item = new
+                {
+                    id = rec.Id, revision = rec.Revision, repository = w.Repository, priority = w.Priority,
+                    state = w.State, question_preview = Preview(w.Question),
+                    dependencies_count = w.Dependencies.Count, evidence_count = w.EvidenceIds.Count, updated_at = rec.CreatedAt
+                };
+            }
+            else if (kind == "hypothesis")
+            {
+                var h = Wire.Deserialize<Hypothesis>(rec.Json);
+                item = new
+                {
+                    id = rec.Id, revision = rec.Revision, state = h.State,
+                    mechanism_preview = Preview(h.Mechanism), prediction_preview = Preview(h.Prediction, 120),
+                    evidence_count = h.EvidenceIds.Count, updated_at = rec.CreatedAt
+                };
+            }
+            else
+            {
+                string? stateOrStatus = null;
+                try
+                {
+                    using var doc = JsonDocument.Parse(rec.Json);
+                    if (doc.RootElement.TryGetProperty("state", out var st) && st.ValueKind == JsonValueKind.String) stateOrStatus = st.GetString();
+                    else if (doc.RootElement.TryGetProperty("status", out var statusProp) && statusProp.ValueKind == JsonValueKind.String) stateOrStatus = statusProp.GetString();
+                }
+                catch (JsonException) { }
+                item = new { id = rec.Id, kind = rec.Kind, revision = rec.Revision, state = stateOrStatus, created_at = rec.CreatedAt };
+            }
+            int size = Encoding.UTF8.GetByteCount(Wire.Serialize(item));
+            if (rows.Count > 0 && bytes + size > 56000)
+            {
+                truncated = true;
+                nextCursor = page.Rows[rows.Count - 1].Id;
+                break;
+            }
+            rows.Add(item);
+            bytes += size;
+        }
+        return new Page<object>(rows, truncated, nextCursor);
     }
     private object Available(string captureId)
     {

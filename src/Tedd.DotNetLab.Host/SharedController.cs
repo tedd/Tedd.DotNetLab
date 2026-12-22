@@ -79,18 +79,24 @@ public static class SharedController
             {
                 if(IsControllerLockHeld(fullWorkspace))
                 {
-                    pipe.Dispose(); pipe=Client(name);
-                    try
+                    // Another process holds controller.lock: either a shared controller is starting up,
+                    // or a short-lived admin CLI command (init/backup/checkpoint) is finishing.
+                    var lockWait=Stopwatch.StartNew();
+                    while(lockWait.Elapsed<TimeSpan.FromSeconds(5)&&IsControllerLockHeld(fullWorkspace))
                     {
-                        await pipe.ConnectAsync(5000,startup.Token);
-                        return pipe;
+                        pipe.Dispose(); pipe=Client(name);
+                        try
+                        {
+                            await pipe.ConnectAsync(500,startup.Token);
+                            return pipe;
+                        }
+                        catch(TimeoutException) { }
                     }
-                    catch(TimeoutException) when(IsControllerLockHeld(fullWorkspace))
+                    if(IsControllerLockHeld(fullWorkspace))
                     {
                         pipe.Dispose();
                         throw new LabException("controller_unavailable","Workspace catalog lock is held by an active controller that is not accepting shared pipe connections.");
                     }
-                    catch { pipe.Dispose(); throw; }
                 }
                 ConnectionLog.Event("controller_start_required");
                 pipe.Dispose(); pipe=Client(name);

@@ -425,6 +425,124 @@
         "under_load",
         null
       ]
+    },
+    "quiet_gate": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_external_cpu_percent": {
+          "type": "number",
+          "default": 15
+        },
+        "max_block_external_cpu_percent": {
+          "type": "number",
+          "default": 20
+        },
+        "sample_milliseconds": {
+          "type": "integer",
+          "default": 200
+        },
+        "max_wait_seconds": {
+          "type": "integer",
+          "default": 30
+        },
+        "max_retries_per_block": {
+          "type": "integer",
+          "default": 2
+        },
+        "max_total_retries": {
+          "type": "integer",
+          "default": 10
+        },
+        "affinity_mode": {
+          "enum": [
+            "none",
+            "physical_cores",
+            "single_ccd_physical",
+            "single_core",
+            "explicit_mask"
+          ]
+        },
+        "affinity_mask": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "default": null,
+      "required": [
+        "enabled",
+        "max_external_cpu_percent",
+        "max_block_external_cpu_percent",
+        "sample_milliseconds",
+        "max_wait_seconds",
+        "max_retries_per_block",
+        "max_total_retries",
+        "affinity_mode"
+      ]
+    },
+    "warmup_policy": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "fixed",
+            "auto_settle"
+          ]
+        },
+        "minimum_warmup_milliseconds": {
+          "type": "integer",
+          "default": 350
+        },
+        "maximum_warmup_milliseconds": {
+          "type": "integer",
+          "default": 5000
+        },
+        "minimum_warmup_batches": {
+          "type": "integer",
+          "default": 4
+        },
+        "maximum_warmup_batches": {
+          "type": "integer",
+          "default": 100
+        },
+        "settle_quiet_batches": {
+          "type": "integer",
+          "default": 3
+        },
+        "convergence_tolerance": {
+          "type": "number",
+          "default": 0.03
+        },
+        "require_jit_quiescence": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false,
+      "default": null,
+      "required": [
+        "mode",
+        "minimum_warmup_milliseconds",
+        "maximum_warmup_milliseconds",
+        "minimum_warmup_batches",
+        "maximum_warmup_batches",
+        "settle_quiet_batches",
+        "convergence_tolerance",
+        "require_jit_quiescence"
+      ]
     }
   },
   "required": [

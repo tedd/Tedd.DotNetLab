@@ -17,6 +17,16 @@ public interface IHostNoiseMonitor
         BenchmarkLoadMode expectedLoad = BenchmarkLoadMode.Quiet,
         bool forceProcessAttribution = false,
         ExternalProcessTreeAccounting? processTreeOverride = null);
+    Task<HostQuietSample> SampleQuietnessAsync(
+        int? targetProcessId,
+        ulong? affinityMask,
+        int sampleMilliseconds,
+        CancellationToken cancellation) =>
+        Task.FromResult(new HostQuietSample(null, null, null, Available: false));
+    BlockNoiseProbe BeginBlockProbe(int? targetProcessId, ulong? affinityMask) =>
+        new BlockNoiseProbe { TargetProcessId = targetProcessId, AffinityMask = affinityMask };
+    BlockNoiseDelta EndBlockProbe(BlockNoiseProbe probe) =>
+        new BlockNoiseDelta(null, null, null, Available: false);
 }
 
 public readonly record struct ExternalProcessTreeAccounting(
@@ -77,7 +87,9 @@ internal sealed record RawHostSnapshot(
     bool? OnBattery,
     bool? PowerSaverActive,
     int? ProcessCount,
-    int? ThreadCount);
+    int? ThreadCount,
+    double? GpuBusyPercent = null,
+    double? DiskQueueLength = null);
 
 /// <summary>
 /// Ultra-low-overhead, non-invasive host resource &amp; noise monitor.
@@ -262,6 +274,111 @@ public sealed class HostNoiseMonitor : IHostNoiseMonitor
             var unavailable = CreateUnavailableDelta(wallMs, cores, "host_delta_failed:" + e.GetType().Name);
             return new(unavailable, [], new(capture.BeforeMicroseconds, Stopwatch.GetElapsedTime(endMeasureStart).TotalMicroseconds, capture.IntervalSamples, capture.IntervalTotalMicroseconds));
         }
+    }
+
+    public async Task<HostQuietSample> SampleQuietnessAsync(
+        int? targetProcessId,
+        ulong? affinityMask,
+        int sampleMilliseconds,
+        CancellationToken cancellation)
+    {
+        try
+        {
+            bool needPerCore = affinityMask is > 0;
+            RawHostSnapshot? before = CaptureLightweightSnapshot(targetProcessId, needPerCore);
+            if (before is null) return new HostQuietSample(null, null, null, Available: false);
+            await Task.Delay(Math.Clamp(sampleMilliseconds, 50, 2000), cancellation);
+            RawHostSnapshot? after = CaptureLightweightSnapshot(targetProcessId, needPerCore);
+            if (after is null) return new HostQuietSample(null, null, null, Available: false);
+            return ComputeQuietSample(before, after, affinityMask);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return new HostQuietSample(null, null, null, Available: false);
+        }
+    }
+
+    public BlockNoiseProbe BeginBlockProbe(int? targetProcessId, ulong? affinityMask)
+    {
+        try
+        {
+            bool needPerCore = affinityMask is > 0;
+            return new BlockNoiseProbe
+            {
+                TargetProcessId = targetProcessId,
+                AffinityMask = affinityMask,
+                Before = CaptureLightweightSnapshot(targetProcessId, needPerCore)
+            };
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return new BlockNoiseProbe { TargetProcessId = targetProcessId, AffinityMask = affinityMask };
+        }
+    }
+
+    public BlockNoiseDelta EndBlockProbe(BlockNoiseProbe probe)
+    {
+        if (probe.Before is null) return new BlockNoiseDelta(null, null, null, Available: false);
+        try
+        {
+            bool needPerCore = probe.AffinityMask is > 0;
+            RawHostSnapshot? after = CaptureLightweightSnapshot(probe.TargetProcessId, needPerCore);
+            if (after is null) return new BlockNoiseDelta(null, null, null, Available: false);
+            var sample = ComputeQuietSample(probe.Before, after, probe.AffinityMask);
+            return new BlockNoiseDelta(sample.ExternalCpuPercent, sample.AffinityDomainCpuPercent, sample.SystemCpuPercent, sample.Available);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return new BlockNoiseDelta(null, null, null, Available: false);
+        }
+    }
+
+    private static RawHostSnapshot? CaptureLightweightSnapshot(int? targetProcessId, bool includePerCore)
+    {
+        if (OperatingSystem.IsWindows())
+            return WindowsNative.CaptureSnapshot(targetProcessId, includeDetailed: includePerCore);
+        if (OperatingSystem.IsLinux())
+            return LinuxNative.CaptureSnapshot(targetProcessId, includeDetailed: includePerCore);
+        return null;
+    }
+
+    private static HostQuietSample ComputeQuietSample(RawHostSnapshot before, RawHostSnapshot after, ulong? affinityMask)
+    {
+        long dIdle = Math.Max(0L, after.SystemIdleTicks - before.SystemIdleTicks);
+        long dKernel = Math.Max(0L, after.SystemKernelBusyTicks - before.SystemKernelBusyTicks);
+        long dUser = Math.Max(0L, after.SystemUserTicks - before.SystemUserTicks);
+        long dIoWait = Math.Max(0L, (after.SystemIoWaitTicks ?? 0) - (before.SystemIoWaitTicks ?? 0));
+        long dSteal = Math.Max(0L, (after.SystemStealTicks ?? 0) - (before.SystemStealTicks ?? 0));
+        long total = dIdle + dKernel + dUser + dIoWait + dSteal;
+        if (total <= 0) return new HostQuietSample(null, null, null, Available: false);
+
+        double sysCpu = Math.Clamp((dKernel + dUser) * 100.0 / total, 0.0, 100.0);
+        double? extCpu = ComputeExternalCpuPercent(before, after, null);
+        double? domainCpu = affinityMask is > 0 ? ComputeDomainCpuPercent(before, after, affinityMask.Value) : null;
+        return new HostQuietSample(Round2(extCpu), Round2(domainCpu), Round2(sysCpu), Available: true);
+    }
+
+    private static double? ComputeDomainCpuPercent(RawHostSnapshot before, RawHostSnapshot after, ulong affinityMask)
+    {
+        if (before.PerCoreIdleTicks is null || after.PerCoreIdleTicks is null ||
+            before.PerCoreKernelBusyTicks is null || after.PerCoreKernelBusyTicks is null ||
+            before.PerCoreUserTicks is null || after.PerCoreUserTicks is null)
+            return null;
+        int len = Math.Min(64, Math.Min(before.PerCoreIdleTicks.Length, after.PerCoreIdleTicks.Length));
+        long totalTicks = 0, busyTicks = 0;
+        for (int cpu = 0; cpu < len; cpu++)
+        {
+            if ((affinityMask & (1UL << cpu)) == 0) continue;
+            long ci = Math.Max(0L, after.PerCoreIdleTicks[cpu] - before.PerCoreIdleTicks[cpu]);
+            long ck = Math.Max(0L, after.PerCoreKernelBusyTicks[cpu] - before.PerCoreKernelBusyTicks[cpu]);
+            long cu = Math.Max(0L, after.PerCoreUserTicks[cpu] - before.PerCoreUserTicks[cpu]);
+            long ct = ci + ck + cu;
+            if (ct <= 0) continue;
+            totalTicks += ct;
+            busyTicks += ck + cu;
+        }
+        return totalTicks > 0 ? Math.Clamp(busyTicks * 100.0 / totalTicks, 0.0, 100.0) : null;
     }
 
     private static double? ComputeExternalCpuPercent(RawHostSnapshot before, RawHostSnapshot after, ExternalProcessTreeAccounting? treeOverride)
@@ -465,7 +582,9 @@ public sealed class HostNoiseMonitor : IHostNoiseMonitor
             PowerSaverActive: powerSaver,
             ProcessCountDelta: procDelta,
             ThreadCountDelta: threadDelta,
-            TargetCpuAttributed: targetAttributed);
+            TargetCpuAttributed: targetAttributed,
+            GpuBusyPercent: Round1(MaxNullable(before.GpuBusyPercent, after.GpuBusyPercent)),
+            DiskQueueLength: Round2(MaxNullable(before.DiskQueueLength, after.DiskQueueLength)));
     }
 
     private static double? ComputePsiPercent(long? beforeUs, long? afterUs, double wallUs)
@@ -1022,7 +1141,8 @@ public sealed class HostNoiseMonitor : IHostNoiseMonitor
         public static RawHostSnapshot CaptureSnapshot(int? targetPid, bool includeDetailed)
         {
             long ts = Stopwatch.GetTimestamp();
-            ReadProcStat(out long idle, out long kernelBusy, out long user, out long ioWait, out long steal, out ulong? ctxt, out ulong? intr);
+            ReadProcStat(includeDetailed, out long idle, out long kernelBusy, out long user, out long ioWait, out long steal, out ulong? ctxt, out ulong? intr,
+                out long[]? coreIdle, out long[]? coreKernelBusy, out long[]? coreUser);
 
             long? controllerCpu = ReadProcPidStat(Environment.ProcessId, out _);
             long? targetCpu = null;
@@ -1036,7 +1156,7 @@ public sealed class HostNoiseMonitor : IHostNoiseMonitor
             {
                 return new RawHostSnapshot(
                     ts, idle, kernelBusy, user, ioWait, steal, targetCpu, controllerCpu,
-                    null, null, null, null, intr, ctxt,
+                    coreIdle, coreKernelBusy, coreUser, null, intr, ctxt,
                     memLoad, availMb, commitLoad, null, targetFaults, null, null,
                     null, null, null, null, null, null, null, null, null, null);
             }
@@ -1047,21 +1167,30 @@ public sealed class HostNoiseMonitor : IHostNoiseMonitor
             long? psiIo = ReadPsiTotalUs("/proc/pressure/io");
             ReadCpuFreq(out int? maxMhz, out int? curMhz);
             int? threadCount = ReadLoadAvgThreadCount();
+            double? gpuBusy = ReadLinuxGpuBusyPercent();
+            double? diskQueue = ReadLinuxDiskQueueLength();
 
             return new RawHostSnapshot(
                 ts, idle, kernelBusy, user, ioWait, steal, targetCpu, controllerCpu,
-                null, null, null, null, intr, ctxt,
+                coreIdle, coreKernelBusy, coreUser, null, intr, ctxt,
                 memLoad, availMb, commitLoad, hardFaults, targetFaults, null, null,
-                psiCpu, psiMem, psiIo, maxMhz, curMhz, null, null, null, null, threadCount);
+                psiCpu, psiMem, psiIo, maxMhz, curMhz, null, null, null, null, threadCount,
+                gpuBusy, diskQueue);
         }
 
         private static void ReadProcStat(
+            bool includePerCore,
             out long idle, out long kernelBusy, out long user, out long ioWait, out long steal,
-            out ulong? contextSwitches, out ulong? interrupts)
+            out ulong? contextSwitches, out ulong? interrupts,
+            out long[]? coreIdle, out long[]? coreKernelBusy, out long[]? coreUser)
         {
             idle = 0; kernelBusy = 0; user = 0; ioWait = 0; steal = 0;
             contextSwitches = null; interrupts = null;
+            coreIdle = null; coreKernelBusy = null; coreUser = null;
             if (!File.Exists("/proc/stat")) return;
+            List<long>? cIdle = includePerCore ? new List<long>(Environment.ProcessorCount) : null;
+            List<long>? cKernel = includePerCore ? new List<long>(Environment.ProcessorCount) : null;
+            List<long>? cUser = includePerCore ? new List<long>(Environment.ProcessorCount) : null;
             foreach (string line in File.ReadLines("/proc/stat"))
             {
                 if (line.StartsWith("cpu ", StringComparison.Ordinal))
@@ -1084,6 +1213,20 @@ public sealed class HostNoiseMonitor : IHostNoiseMonitor
                         steal = st;
                     }
                 }
+                else if (includePerCore && line.Length > 3 && line.StartsWith("cpu", StringComparison.Ordinal) && char.IsAsciiDigit(line[3]))
+                {
+                    var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 5 && int.TryParse(parts[0].AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out int cpuIdx) && cpuIdx is >= 0 and < 512)
+                    {
+                        while (cIdle!.Count <= cpuIdx) { cIdle.Add(0); cKernel!.Add(0); cUser!.Add(0); }
+                        long u = ParseLong(parts, 1) + ParseLong(parts, 2);
+                        long k = ParseLong(parts, 3) + ParseLong(parts, 6) + ParseLong(parts, 7);
+                        long idl = ParseLong(parts, 4);
+                        cIdle[cpuIdx] = idl;
+                        cKernel![cpuIdx] = k;
+                        cUser![cpuIdx] = u;
+                    }
+                }
                 else if (line.StartsWith("ctxt ", StringComparison.Ordinal))
                 {
                     if (ulong.TryParse(line.AsSpan(5).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out ulong v))
@@ -1097,6 +1240,59 @@ public sealed class HostNoiseMonitor : IHostNoiseMonitor
                         interrupts = v;
                 }
             }
+            if (cIdle is { Count: > 0 })
+            {
+                coreIdle = cIdle.ToArray();
+                coreKernelBusy = cKernel!.ToArray();
+                coreUser = cUser!.ToArray();
+            }
+        }
+
+        private static double? ReadLinuxGpuBusyPercent()
+        {
+            try
+            {
+                const string drm = "/sys/class/drm";
+                if (!Directory.Exists(drm)) return null;
+                double? maxBusy = null;
+                foreach (string card in Directory.EnumerateDirectories(drm, "card*"))
+                {
+                    string busyPath = Path.Combine(card, "device", "gpu_busy_percent");
+                    if (!File.Exists(busyPath)) continue;
+                    if (double.TryParse(File.ReadAllText(busyPath).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double pct) && double.IsFinite(pct))
+                    {
+                        double clamped = Math.Clamp(pct, 0.0, 100.0);
+                        maxBusy = maxBusy.HasValue ? Math.Max(maxBusy.Value, clamped) : clamped;
+                    }
+                }
+                return maxBusy;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { return null; }
+        }
+
+        private static double? ReadLinuxDiskQueueLength()
+        {
+            try
+            {
+                if (!File.Exists("/proc/diskstats")) return null;
+                long totalInFlight = 0;
+                bool any = false;
+                foreach (string line in File.ReadLines("/proc/diskstats"))
+                {
+                    var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    // Field 2 is device name; field 11 (0-based) is I/Os currently in progress.
+                    if (parts.Length < 12) continue;
+                    string dev = parts[2];
+                    if (dev.StartsWith("loop", StringComparison.Ordinal) || dev.StartsWith("ram", StringComparison.Ordinal)) continue;
+                    if (long.TryParse(parts[11], NumberStyles.None, CultureInfo.InvariantCulture, out long inFlight))
+                    {
+                        totalInFlight += inFlight;
+                        any = true;
+                    }
+                }
+                return any ? totalInFlight : null;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { return null; }
         }
 
         private static long? ReadProcPidStat(int pid, out long? majorFaults)

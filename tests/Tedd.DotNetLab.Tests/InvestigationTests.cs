@@ -179,7 +179,7 @@ public sealed class InvestigationTests
         var claim=Claim();
         foreach(var invalid in new[]
         {
-            claim with { Area=new string('a',97) },claim with { Notes=" " },
+            claim with { Area=new string('a',161) },claim with { Approach=new string('b',161) },claim with { Notes=" " },
             claim with { Notes=new string('x',8193) },claim with { EvidenceIds=["a","a"] },
             claim with { EvidenceIds=[""] },claim with { EvidenceIds=Enumerable.Repeat("x",33).ToArray() }
         })

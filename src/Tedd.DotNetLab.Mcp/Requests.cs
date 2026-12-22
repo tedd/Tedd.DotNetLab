@@ -34,8 +34,10 @@ public record DiscoverHostStatus(int SampleMilliseconds=150) : DiscoverRequest;
 [JsonDerivedType(typeof(InspectIl),"il")]
 [JsonDerivedType(typeof(InspectOfflineNative),"offline_native")]
 [JsonDerivedType(typeof(InspectNativeDiff),"native_diff")]
+[JsonDerivedType(typeof(InspectJitDisasmDiff),"jit_disasm_diff")]
+[JsonDerivedType(typeof(InspectDisasmFile),"score_disasm_file")]
 public abstract record InspectRequest;
-public record InspectRecord(string Id,string? Revision=null) : InspectRequest;
+public record InspectRecord(string Id,string? Revision=null,bool IncludeAssemblyHashes=true,bool Compact=false) : InspectRequest;
 public record InspectArtifact(string ArtifactId) : InspectRequest;
 public record InspectNative(string TargetId,string MethodId,string ExpectedTargetEpoch,string? ModuleLoadId=null) : InspectRequest;
 
@@ -83,7 +85,9 @@ public record CreatePlan(string ScenarioId,string ScenarioVersion,string InputHa
     [property:Description("Exact target runtime, including preview suffix; must match the harness handshake. Other .NET 10+ Windows x64 versions require quiet managed execution and leased runtime-image identities. Does not select the controller runtime or qualify native profiling.")]
     string? TargetRuntimeVersion=null,
     [property:Description("Host load expectation for benchmark quality scoring: 'quiet' (default, penalizes external CPU/memory noise) or 'under_load' (intentional loaded-system test; reports observed load without falsely recommending re-run).")]
-    BenchmarkLoadMode? ExpectedLoad=null) : ExperimentRequest;
+    BenchmarkLoadMode? ExpectedLoad=null,
+    QuietGatePolicy? QuietGate=null,
+    WarmupPolicy? WarmupPolicy=null) : ExperimentRequest;
 public record CreateBaseline(IReadOnlyList<string> RunIds,string Role) : ExperimentRequest;
 public record SetBaselineAlias(string Name,string BaselineId,string? ExpectedRevision=null) : ExperimentRequest;
 public record PrepareExport(IReadOnlyList<string> RecordIds,IReadOnlyList<string> ArtifactIds,bool PrivacyFiltered=true,
@@ -106,12 +110,16 @@ public record CreateIndividualLatencyPlan(string ScenarioId,string ScenarioVersi
     [property:Description("Exact target runtime, including preview suffix; must match the harness handshake. Other .NET 10+ Windows x64 versions require quiet managed execution and leased runtime-image identities. Does not select the controller runtime or qualify native profiling.")]
     string? TargetRuntimeVersion=null,
     [property:Description("Host load expectation for benchmark quality scoring: 'quiet' (default, penalizes external CPU/memory noise) or 'under_load' (intentional loaded-system test; reports observed load without falsely recommending re-run).")]
-    BenchmarkLoadMode? ExpectedLoad=null) : ExperimentRequest;
+    BenchmarkLoadMode? ExpectedLoad=null,
+    QuietGatePolicy? QuietGate=null,
+    WarmupPolicy? WarmupPolicy=null) : ExperimentRequest;
 public record RecordInvestigation(string Area,string Approach,string Status,string Notes,
     IReadOnlyList<string>? EvidenceIds=null,string? PullRequestUrl=null,string? ExpectedRevision=null,
-    IReadOnlyList<string>? TargetKeys=null) : ExperimentRequest;
-public record CreateWorkItem(string Question,int Priority,IReadOnlyList<string> Dependencies,IReadOnlyList<string> EvidenceIds) : ExperimentRequest;
-public record ReviseWorkItem(string Id,string ExpectedRevision,string Question,int Priority,string State,IReadOnlyList<string> Dependencies,IReadOnlyList<string> EvidenceIds) : ExperimentRequest;
+    IReadOnlyList<string>? TargetKeys=null,string? Repository=null) : ExperimentRequest;
+public record CreateWorkItem(string Question,int Priority,IReadOnlyList<string> Dependencies,IReadOnlyList<string> EvidenceIds,string? Repository=null) : ExperimentRequest;
+public record ReviseWorkItem(string Id,string? ExpectedRevision=null,string? Question=null,int? Priority=null,string? State=null,
+    IReadOnlyList<string>? Dependencies=null,IReadOnlyList<string>? EvidenceIds=null,
+    IReadOnlyList<string>? AppendDependencies=null,IReadOnlyList<string>? AppendEvidenceIds=null,string? Repository=null) : ExperimentRequest;
 public record RecordDecision(string ComparisonId,string Decision,string Rationale) : ExperimentRequest;
 public record RegisterCilCandidate(string BodyArtifactId,string InspectionId,string BaseIlHash,IReadOnlyList<string> Components) : ExperimentRequest;
 public record RegisterCompiledCilCandidate(string CompiledArtifactId,string MethodToken,string InspectionId,string BaseIlHash,IReadOnlyList<string> Components) : ExperimentRequest;
@@ -144,9 +152,13 @@ public record CreateConfirmationPlan(string SelectedCandidateId,string SourcePat
 [JsonDerivedType(typeof(StartProfilerAttachment),"attach_profiler")]
 [JsonDerivedType(typeof(ReconcileProfilerAttachment),"reconcile_profiler_attachment")]
 [JsonDerivedType(typeof(StartJitDisasm),"capture_jit_disasm")]
+[JsonDerivedType(typeof(StartCompareJitDisasm),"compare_jit_disasm")]
 [JsonDerivedType(typeof(StartBenchmarkDotNet),"benchmarkdotnet")]
 [JsonDerivedType(typeof(StartLiveBenchmark),"live_benchmark")]
 [JsonDerivedType(typeof(StartLiveBenchmarkBatch),"live_benchmark_batch")]
+[JsonDerivedType(typeof(StartCompareBuilds),"compare_builds")]
+[JsonDerivedType(typeof(StartScreen),"screen")]
+[JsonDerivedType(typeof(StartLaunchCapture),"launch_capture")]
 public abstract record RunRequest
 {
     public int? WaitMs { get; init; }
@@ -156,12 +168,31 @@ public abstract record RunRequest
 public record StartLiveBenchmark(string PlanId,string IdempotencyKey,BenchmarkLoadMode ExpectedLoad=BenchmarkLoadMode.Quiet,bool AllowConcurrent=false) : RunRequest;
 public record StartLiveBenchmarkBatch(string TargetId,string ExpectedTargetEpoch,IReadOnlyList<LiveBenchmarkBatchItem> Scenarios,
     string IdempotencyKey,LiveBenchmarkPolicy? Policy=null,int MaximumDurationSeconds=300,BenchmarkLoadMode ExpectedLoad=BenchmarkLoadMode.Quiet,bool AllowConcurrent=false) : RunRequest;
+public record StartCompareBuilds(BuildTargetSpec Baseline,BuildTargetSpec Candidate,string IdempotencyKey,
+    BuildTargetSpec? Reference=null,BuildComparisonMode Mode=BuildComparisonMode.Screen,string? ScenarioFilter=null,
+    IReadOnlyList<string>? ScenarioIds=null,int? Blocks=null,int? OperationsPerRun=null,int WarmupBatches=3,
+    string Seed="42",int MaximumDurationSeconds=300,BenchmarkLoadMode ExpectedLoad=BenchmarkLoadMode.Quiet,
+    bool AllowConcurrent=false,QuietGatePolicy? QuietGate=null,WarmupPolicy? WarmupPolicy=null,string? Repository=null) : RunRequest;
+public record StartScreen(string IdempotencyKey,string? TargetId=null,int? ProcessId=null,string? ScenarioId=null,
+    string BaselineVariant="baseline",string CandidateVariant="candidate",
+    BuildTargetSpec? Baseline=null,BuildTargetSpec? Candidate=null,BuildTargetSpec? Reference=null,
+    string? ScenarioFilter=null,IReadOnlyList<string>? ScenarioIds=null,int Blocks=5,int? OperationsPerRun=null,
+    int WarmupBatches=3,string Seed="42",int MaximumDurationSeconds=120,BenchmarkLoadMode ExpectedLoad=BenchmarkLoadMode.Quiet,
+    bool AllowConcurrent=false,QuietGatePolicy? QuietGate=null,WarmupPolicy? WarmupPolicy=null,string? Repository=null) : RunRequest;
 public record StartBenchmarkDotNet(string ExecutablePath,string IdempotencyKey,string Filter="*",string Job="default",int LaunchCount=2,int MaximumDurationSeconds=600,BenchmarkLoadMode ExpectedLoad=BenchmarkLoadMode.Quiet,bool AllowConcurrent=false) : RunRequest;
 public record StartProfilerAttachment(string PlanId,string IdempotencyKey) : RunRequest;
 public record ReconcileProfilerAttachment(string OperationId) : RunRequest;
-public record StartJitDisasm(string MethodFilter,string ScenarioId,string Variant,string IdempotencyKey,string? BuildId=null,string? ExecutablePath=null,int Operations=1000,int WarmupBatches=5,bool TieredPgo=true,int MaximumDurationSeconds=60) : RunRequest;
-public record StartCapture(string TargetId,string ExpectedTargetEpoch,string Profile,int DurationSeconds,string IdempotencyKey) : RunRequest;
-public record StartExecution(string TargetId,string ExpectedTargetEpoch,string PlanId,string IdempotencyKey,BenchmarkLoadMode? ExpectedLoad=null,bool AllowConcurrent=false) : RunRequest;
+public record StartJitDisasm(string MethodFilter,string? ScenarioId=null,string? Variant=null,string IdempotencyKey="",string? BuildId=null,string? ExecutablePath=null,int Operations=1000,int WarmupBatches=5,bool TieredPgo=true,int MaximumDurationSeconds=60,bool RequireTier1=true,IReadOnlyList<string>? CommandArgs=null,string? WorkingDirectory=null) : RunRequest;
+public record StartCompareJitDisasm(string MethodFilter,string IdempotencyKey,
+    string? BaselineBuildId=null,string? BaselineExecutablePath=null,string? BaselineScenarioId=null,string? BaselineVariant=null,IReadOnlyList<string>? BaselineCommandArgs=null,
+    string? CandidateBuildId=null,string? CandidateExecutablePath=null,string? CandidateScenarioId=null,string? CandidateVariant=null,IReadOnlyList<string>? CandidateCommandArgs=null,
+    int Operations=1000,int WarmupBatches=5,bool TieredPgo=true,bool RequireTier1=true,int MaximumDurationSeconds=120,string? WorkingDirectory=null) : RunRequest;
+public record StartCapture(string TargetId,string ExpectedTargetEpoch,string Profile,int DurationSeconds,string IdempotencyKey,bool AllowEarlyExit=false,IReadOnlyList<ProviderSpec>? ExtraProviders=null,CaptureTriggerPolicy? Trigger=null) : RunRequest;
+public record StartLaunchCapture(string ExecutablePath,string Profile,int DurationSeconds,string IdempotencyKey,
+    IReadOnlyList<string>? CommandArgs=null,string? WorkingDirectory=null,IReadOnlyDictionary<string,string>? Environment=null,
+    CaptureTriggerPolicy? Trigger=null,bool AllowEarlyExit=true,IReadOnlyList<ProviderSpec>? ExtraProviders=null,
+    bool KillProcessOnCaptureEnd=true,int MaximumProcessLifetimeSeconds=300) : RunRequest;
+public record StartExecution(string TargetId,string ExpectedTargetEpoch,string PlanId,string IdempotencyKey,BenchmarkLoadMode? ExpectedLoad=null,bool AllowConcurrent=false,QuietGatePolicy? QuietGate=null) : RunRequest;
 public record OperationStatus(string OperationId) : RunRequest;
 public record CancelOperation(string OperationId) : RunRequest;
 public record StopCapture(string OperationId) : RunRequest;
@@ -217,21 +248,37 @@ public record RegisterNativeSeriesResults(string PlanId,IReadOnlyList<string> Re
 [JsonDerivedType(typeof(QueryLiveBenchmarkComparison),"live_benchmark_comparison")]
 [JsonDerivedType(typeof(QueryOperation),"operation")]
 [JsonDerivedType(typeof(QueryBenchmarkQuality),"benchmark_quality")]
+[JsonDerivedType(typeof(QueryWorkItems),"work_items")]
+[JsonDerivedType(typeof(QueryHypotheses),"hypotheses")]
+[JsonDerivedType(typeof(QueryIndividualLatencySummary),"individual_latency_summary")]
+[JsonDerivedType(typeof(QueryBuildComparison),"build_comparison")]
+[JsonDerivedType(typeof(QueryThreads),"threads")]
+[JsonDerivedType(typeof(QueryTimeline),"timeline")]
+[JsonDerivedType(typeof(QueryMarkerCorrelation),"marker_correlation")]
+[JsonDerivedType(typeof(QueryCompareAnalyses),"compare_analyses")]
 public abstract record QueryRequest;
 public record QueryOperation(string OperationId) : QueryRequest;
 public record QueryBenchmarkQuality(string? OperationId=null,string? ResultId=null,string? ReportId=null) : QueryRequest;
-public record QueryRecord(string Id,string? Revision=null) : QueryRequest;
-public record QueryHistory(string Kind,int Limit=100,string? Cursor=null) : QueryRequest;
+public record QueryWorkItems(string? Repository=null,bool AllRepositories=false,string? Status=null,string? Prefix=null,string Sort="priority",bool Compact=true,int Limit=50,string? Cursor=null) : QueryRequest;
+public record QueryHypotheses(string? Status=null,string? Prefix=null,string Sort="recent",bool Compact=true,int Limit=50,string? Cursor=null) : QueryRequest;
+public record QueryIndividualLatencySummary(string RunId,bool IncludeAssemblyHashes=false) : QueryRequest;
+public record QueryBuildComparison(string ResultId,string? ScenarioFilter=null,bool OnlyChanged=false,int Limit=50,string? Cursor=null) : QueryRequest;
+public record QueryThreads(string? ResultId=null,int Limit=50,string? Cursor=null,string? AnalysisId=null) : QueryRequest;
+public record QueryTimeline(string? AnalysisId=null,double BucketMilliseconds=100.0,double? StartMilliseconds=null,double? EndMilliseconds=null,int? ThreadId=null,int Limit=200,string? ResultId=null) : QueryRequest;
+public record QueryMarkerCorrelation(string? AnalysisId=null,string? ProviderFilter=null,string? EventFilter=null,double? MinimumDurationMilliseconds=null,double PaddingMilliseconds=2.0,int Limit=50,string? ResultId=null) : QueryRequest;
+public record QueryCompareAnalyses(string BaselineId,string CandidateId,string? Kind=null,bool NormalizeByDuration=true,bool ExcludeIdle=true,bool ExcludeFramework=false,int? ThreadId=null,string? ThreadName=null,int Top=25) : QueryRequest;
+public record QueryRecord(string Id,string? Revision=null,bool IncludeAssemblyHashes=true,bool Compact=false) : QueryRequest;
+public record QueryHistory(string Kind,int Limit=100,string? Cursor=null,string? Repository=null,bool AllRepositories=false,string? Status=null,string? Prefix=null,string Sort="id",bool Compact=false) : QueryRequest;
 public record QueryInvestigations(string? Area=null,string? Approach=null,int Limit=20,string? Cursor=null,
-    IReadOnlyList<string>? TargetKeys=null) : QueryRequest;
-public record QueryMetric(string AnalysisId,string Metric) : QueryRequest;
-public record QueryGc(string AnalysisId,int Limit=100,string? Cursor=null) : QueryRequest;
-public record QueryCounters(string AnalysisId,int Limit=100,string? Cursor=null) : QueryRequest;
-public record QueryCounterWindow(string AnalysisId,string Name,double StartMilliseconds,double EndMilliseconds,string? Kind=null,string? Source=null,string? Series=null) : QueryRequest;
+    IReadOnlyList<string>? TargetKeys=null,string? Repository=null,bool AllRepositories=false,string? Status=null,string? Prefix=null,string Sort="id",bool Compact=false) : QueryRequest;
+public record QueryMetric(string? AnalysisId=null,string Metric="",string? ResultId=null) : QueryRequest;
+public record QueryGc(string? AnalysisId=null,int Limit=100,string? Cursor=null,string? ResultId=null) : QueryRequest;
+public record QueryCounters(string? AnalysisId=null,int Limit=100,string? Cursor=null,string? ResultId=null) : QueryRequest;
+public record QueryCounterWindow(string? AnalysisId=null,string Name="",double StartMilliseconds=0,double EndMilliseconds=0,string? Kind=null,string? Source=null,string? Series=null,string? ResultId=null) : QueryRequest;
 public record QueryAvailability(string CaptureId) : QueryRequest;
 public record QueryArtifact(string ArtifactId,string Offset="0",int Count=48128) : QueryRequest;
-public record QueryRunWindow(string AnalysisId,string RunId,double ResidualToleranceMilliseconds=1) : QueryRequest;
-public record QuerySuspensions(string AnalysisId,int Limit=100,string? Cursor=null) : QueryRequest;
+public record QueryRunWindow(string? AnalysisId=null,string RunId="",double ResidualToleranceMilliseconds=1,string? ResultId=null) : QueryRequest;
+public record QuerySuspensions(string? AnalysisId=null,int Limit=100,string? Cursor=null,string? ResultId=null) : QueryRequest;
 public record QueryExport(string ResultId) : QueryRequest;
 public record QueryBundleImport(string ResultId) : QueryRequest;
 public record QueryImportedMembers(string ImportId,int Limit=100,string? Cursor=null) : QueryRequest;
@@ -241,18 +288,20 @@ public record QueryRetention(string ArtifactId) : QueryRequest;
 public record QueryArtifactRecovery(string ResultId,int Limit=100,string? Cursor=null) : QueryRequest;
 public record QueryCatalogBackup(string BackupId) : QueryRequest;
 public record QueryArtifactReferences(string ArtifactId,int Limit=100,string? Cursor=null) : QueryRequest;
-public record QueryHotspots(string ResultId,int Limit=100,string? Cursor=null,string Ranking="inclusive",
-    bool ExcludeIdle=false,bool ExcludeFramework=false,IReadOnlyList<string>? ExcludePatterns=null) : QueryRequest;
-public record QuerySampledMethod(string ResultId,string Selector,string MatchMode="auto",int TopCallers=15,int TopCallees=15) : QueryRequest;
-public record QueryAllocations(string AnalysisId,string? Filter=null,double? StartMilliseconds=null,double? EndMilliseconds=null,int Limit=100,string? Cursor=null) : QueryRequest;
-public record QueryAllocationStacks(string ResultId,string? TypeFilter=null,int Limit=50,string? Cursor=null) : QueryRequest;
+public record QueryHotspots(string? ResultId=null,int Limit=100,string? Cursor=null,string Ranking="inclusive",
+    bool ExcludeIdle=false,bool ExcludeFramework=false,IReadOnlyList<string>? ExcludePatterns=null,string? AnalysisId=null,
+    int? ThreadId=null,string? ThreadName=null,double? StartMilliseconds=null,double? EndMilliseconds=null) : QueryRequest;
+public record QuerySampledMethod(string? ResultId=null,string? Selector=null,string MatchMode="auto",int TopCallers=15,int TopCallees=15,
+    string? AnalysisId=null,string? Filter=null,int? ThreadId=null,string? ThreadName=null,double? StartMilliseconds=null,double? EndMilliseconds=null) : QueryRequest;
+public record QueryAllocations(string? AnalysisId=null,string? Filter=null,double? StartMilliseconds=null,double? EndMilliseconds=null,int Limit=100,string? Cursor=null,string? ResultId=null) : QueryRequest;
+public record QueryAllocationStacks(string? ResultId=null,string? TypeFilter=null,int Limit=50,string? Cursor=null,string? AnalysisId=null,string? Filter=null,int? ThreadId=null,string? ThreadName=null,double? StartMilliseconds=null,double? EndMilliseconds=null) : QueryRequest;
 public record QueryIndividualLatencies(string RunId,int Offset=0,int Count=100) : QueryRequest;
 public record QueryNativeTrial(string ResultId) : QueryRequest;
 public record QueryNativeSeries(string ResultId) : QueryRequest;
-public record QueryJitInlining(string AnalysisId,string? Filter=null,bool FailuresOnly=true,int Limit=100,string? Cursor=null) : QueryRequest;
-public record QueryJitMethods(string AnalysisId,string? Filter=null,int Limit=100,string? Cursor=null) : QueryRequest;
-public record QueryContentions(string AnalysisId,int Limit=100,string? Cursor=null) : QueryRequest;
-public record QueryJitDisasm(string ResultId,string? MethodSubstring=null,string? TierFilter=null,bool IncludeAsm=true,int MaxAsmChars=32768) : QueryRequest;
+public record QueryJitInlining(string? AnalysisId=null,string? Filter=null,bool FailuresOnly=true,int Limit=100,string? Cursor=null,string? ResultId=null) : QueryRequest;
+public record QueryJitMethods(string? AnalysisId=null,string? Filter=null,int Limit=100,string? Cursor=null,string? ResultId=null) : QueryRequest;
+public record QueryContentions(string? AnalysisId=null,int Limit=100,string? Cursor=null,string? ResultId=null) : QueryRequest;
+public record QueryJitDisasm(string ResultId,string? MethodSubstring=null,string? TierFilter=null,bool IncludeAsm=true,int MaxAsmChars=32768,bool HighestTierOnly=true) : QueryRequest;
 public record QueryLiveBenchmarkSummary(IReadOnlyList<string> ResultIds) : QueryRequest;
 public record QueryLiveBenchmarkComparison(IReadOnlyList<string> BaselineResultIds,IReadOnlyList<string> CandidateResultIds) : QueryRequest;
 public record CompareRequest(string ExecutionId,bool NormalBuildConfirmation=false,bool IncludeObjectives=false,bool IncludeFactorial=false);
@@ -261,6 +310,8 @@ public record InspectMethods(string ArtifactId,string Filter="",int Limit=100,st
 public record InspectIl(string ArtifactId,string MethodToken) : InspectRequest;
 public record InspectOfflineNative(string ArtifactId) : InspectRequest;
 public record InspectNativeDiff(string OriginalArtifactId,string CandidateArtifactId,int Limit=100) : InspectRequest;
+public record InspectJitDisasmDiff(string BaselineResultId,string CandidateResultId,string? MethodSubstring=null,bool HighestTierOnly=true) : InspectRequest;
+public record InspectDisasmFile(string FilePath,string? MethodSubstring=null,bool HighestTierOnly=true) : InspectRequest;
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName="action")]
 [JsonDerivedType(typeof(PreflightCil),"preflight")]

@@ -123,7 +123,24 @@ public static class ObjectiveEngine
             if(policy.DescriptiveOnly) return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["predeclared_descriptive_objective"],estimate,se);
             if(!independent||n<policy.MinimumBlocks)
                 return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["insufficient_independent_evidence"],estimate,se);
-            if(se==0) return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["degenerate_variance"],estimate,se);
+            if(se==0)
+            {
+                // Exact zero-difference across all independent blocks on deterministic allocation / GC-count
+                // guardrails establishes exact equivalence within the declared margin without a synthetic epsilon.
+                if(!ratio && mean==0 && IsExactDeterministicCountMetric(policy.Metric) &&
+                    policy.EquivalenceLower < 0 && policy.EquivalenceUpper > 0)
+                {
+                    double exactDf=n-1;
+                    var zeroDiff=new Interval(0,0,1-alpha);
+                    var zeroEquiv=new Interval(0,0,1-2*alpha);
+                    bool exactNonInferior=policy.Direction==MetricDirection.LowerIsBetter
+                        ?0<policy.MeaningfulRegression
+                        :0>policy.MeaningfulRegression;
+                    return Result(Availability.Available,EffectClass.EquivalentWithinMargin,"usable",
+                        ["exact_zero_difference_all_blocks"],0,0,exactDf,zeroDiff,zeroEquiv,1.0,0.0,true,exactNonInferior);
+                }
+                return Result(Availability.Available,EffectClass.Inconclusive,"descriptive_only",["degenerate_variance"],estimate,se);
+            }
             double df=n-1;
             double differenceCritical=StudentT.Quantile(1-alpha/2,df),equivalenceCritical=StudentT.Quantile(1-alpha,df);
             double Transform(double value)=>ratio?Math.Exp(value):value;
@@ -185,4 +202,13 @@ public static class ObjectiveEngine
         }
         return candidate&&candidateStrict?ParetoRelation.CandidateDominates:baseline&&baselineStrict?ParetoRelation.BaselineDominates:ParetoRelation.Unresolved;
     }
+
+    private static bool IsExactDeterministicCountMetric(string metric) => metric is
+        "allocation.process_bytes" or
+        "allocation.thread_bytes" or
+        "scenario.process_allocation_bytes_per_operation" or
+        "scenario.thread_allocation_bytes_per_operation" or
+        "gc.gen0_collections" or
+        "gc.gen1_collections" or
+        "gc.gen2_collections";
 }

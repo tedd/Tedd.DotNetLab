@@ -28,20 +28,20 @@ public sealed class McpTools(LabTools tools)
     public Task<CallToolResult> Discover(JsonElement? request=null)=>InvokeOrMissing("lab.discover",request,"{\"request\":{\"action\":\"targets|scenarios|capabilities|lock_status|host_status|...\"}}");
 
     [McpServerTool(Name="lab.inspect",ReadOnly=true,Destructive=false,UseStructuredContent=false)]
-    [Description("Read retained records and artifact manifests. Unqualified native inspection is explicitly unsupported.")]
-    public Task<CallToolResult> Inspect(JsonElement? request=null)=>InvokeOrMissing("lab.inspect",request,"{\"request\":{\"action\":\"record|artifact|methods|il|...\"}}");
+    [Description("Read retained records, artifact manifests, JIT disassembly diffs, or offline disassembly scorecards. Unqualified native inspection is explicitly unsupported.")]
+    public Task<CallToolResult> Inspect(JsonElement? request=null)=>InvokeOrMissing("lab.inspect",request,"{\"request\":{\"action\":\"record|artifact|methods|il|jit_disasm_diff|score_disasm_file|...\"}}");
 
     [McpServerTool(Name="lab.experiment",Destructive=false,UseStructuredContent=false)]
     [Description("Maintain investigation coverage and pull request links, hypotheses, baselines/aliases, frozen plans, verified observation datasets, registered builds, candidate metadata, work items, and decisions.")]
     public Task<CallToolResult> Experiment(JsonElement? request=null)=>InvokeOrMissing("lab.experiment",request,"{\"request\":{\"action\":\"create_plan|create_live_benchmark_plan|create_hypothesis|...\"}}");
 
     [McpServerTool(Name="lab.run",Destructive=true,UseStructuredContent=false)]
-    [Description("Start capture, scenario, BenchmarkDotNet, individual-operation timing, or confirmation jobs; compare retained quantiles or analyze sampled stacks; poll, cancel, or stop by operation ID.")]
-    public Task<CallToolResult> Run(JsonElement? request=null)=>InvokeOrMissing("lab.run",request,"{\"request\":{\"action\":\"start|live_benchmark|live_benchmark_batch|capture_jit_disasm|status|...\"}}");
+    [Description("Start capture, launch_capture (with delay/stdout/marker/spike triggers), compare_builds (multi-scenario A/B with optional native reference), screen, scenario, live_benchmark, capture_jit_disasm, compare_jit_disasm, BenchmarkDotNet, individual-operation timing, or confirmation jobs; poll, cancel, or stop by operation ID.")]
+    public Task<CallToolResult> Run(JsonElement? request=null)=>InvokeOrMissing("lab.run",request,"{\"request\":{\"action\":\"start|screen|compare_builds|launch_capture|live_benchmark|capture_jit_disasm|compare_jit_disasm|status|...\"}}");
 
     [McpServerTool(Name="lab.query",ReadOnly=true,Destructive=false,UseStructuredContent=false)]
-    [Description("Query investigation coverage by exact target keys (filename, path, or qualified type), area, or approach. Also query operation status, benchmark quality/noise cause reports, retained metrics, sampled hotspots, run windows, runtime observations, history, verified exports, availability, and bounded artifact slices.")]
-    public Task<CallToolResult> Query(JsonElement? request=null)=>InvokeOrMissing("lab.query",request,"{\"request\":{\"view\":\"operation|benchmark_quality|record|hotspots|allocations|jit_disasm|...\"}}");
+    [Description("Query repository-scoped investigations, work_items, hypotheses, build_comparison, compare_analyses (EventPipe diff), timeline, marker_correlation, threads, sliced hotspots/allocations/allocation_stacks, jit_disasm, individual_latency_summary, operation status, benchmark_quality, metrics, history, and bounded artifact slices.")]
+    public Task<CallToolResult> Query(JsonElement? request=null)=>InvokeOrMissing("lab.query",request,"{\"request\":{\"view\":\"operation|benchmark_quality|record|investigations|work_items|hypotheses|build_comparison|compare_analyses|hotspots|threads|timeline|marker_correlation|allocations|jit_disasm|...\"}}");
 
     [McpServerTool(Name="lab.compare",Destructive=false,Idempotent=true,UseStructuredContent=false)]
     [Description("Compute frozen comparisons, bounded objective vectors, complete four-arm factorial effects/interactions, or normal-build promotion decisions.")]

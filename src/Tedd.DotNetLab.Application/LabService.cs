@@ -17,6 +17,7 @@ public sealed partial class LabService : IAsyncDisposable
     public ArtifactStore Artifacts { get; }
     public ResourceLimits Limits { get; }
     public WorkspaceContext Workspace { get; }
+    public string? DefaultRepository { get; }
     private readonly ITargetRegistry targets;
     private readonly HarnessClient harness=new();
     private readonly object gate=new();
@@ -51,6 +52,7 @@ public sealed partial class LabService : IAsyncDisposable
         try
         {
             Workspace=Catalog.ConfigureWorkspace(limits); Limits=Workspace.Policy.Limits;
+            DefaultRepository=InferDefaultRepository(Catalog.Root);
             this.activityScheduler=activityScheduler??new ParserMeasurementGate(maximumQueuedActivities:Limits.MaximumQueuedActivities);
             if(this.activityScheduler.MaximumQueuedActivities!=Limits.MaximumQueuedActivities) throw new LabException("invalid_plan","Injected activity scheduler differs from the persisted workspace queue policy.");
             Artifacts=new(workspace,id=>Catalog.Retention(id).DeletionState is not null);
@@ -130,9 +132,13 @@ public sealed partial class LabService : IAsyncDisposable
     public Hypothesis Hypothesis(string mechanism,string prediction,IReadOnlyList<string> evidence,
         string? id=null,long? expectedRevision=null,string state="proposed")
     {
-        if(string.IsNullOrWhiteSpace(mechanism)||string.IsNullOrWhiteSpace(prediction)||
-            mechanism.Length>8192||prediction.Length>8192||!new[]{"proposed","planned","testing","supported","not_supported","inconclusive","superseded","abandoned"}.Contains(state))
-            throw new LabException("invalid_request","Invalid hypothesis.");
+        string[] validStates = ["proposed", "planned", "testing", "supported", "not_supported", "inconclusive", "superseded", "abandoned"];
+        if(string.IsNullOrWhiteSpace(mechanism)||mechanism.Length>8192)
+            throw new LabException("invalid_request","Field 'mechanism' must be a non-empty string of at most 8192 characters.");
+        if(string.IsNullOrWhiteSpace(prediction)||prediction.Length>8192)
+            throw new LabException("invalid_request","Field 'prediction' must be a non-empty string of at most 8192 characters.");
+        if(!validStates.Contains(state))
+            throw new LabException("invalid_request",$"Invalid hypothesis state '{state}'. Allowed values: {string.Join(", ", validStates)}.");
         foreach(string item in evidence) Catalog.Get(item);
         var result=new Hypothesis(id??Wire.Id("hyp"),mechanism,prediction,state,evidence);
         Catalog.Put(result.Id,"hypothesis",result,expectedRevision);
@@ -188,12 +194,70 @@ public sealed partial class LabService : IAsyncDisposable
         Catalog.Put(plan.Id,"plan",plan);
         return plan;
     }
-    public WorkItem WorkItem(string question,int priority,IReadOnlyList<string> dependencies,IReadOnlyList<string> evidence,
-        string? id=null,long? expectedRevision=null,string state="todo")
+    public WorkspaceContext DiscoverWorkspaceInfo() =>
+        Workspace with { DefaultRepository = DefaultRepository, KnownRepositories = Catalog.ListKnownRepositories() };
+
+    private static string? InferDefaultRepository(string workspaceRoot)
     {
-        if(string.IsNullOrWhiteSpace(question)||question.Length>8192||priority is <0 or >100||
-            dependencies.Count>100||!new[]{"todo","active","done","blocked","abandoned"}.Contains(state))
-            throw new LabException("invalid_request","Invalid work item.");
+        string? envRepo = Environment.GetEnvironmentVariable("DOTNETLAB_REPOSITORY");
+        if (!string.IsNullOrWhiteSpace(envRepo))
+            return NormalizeRepository(envRepo);
+        string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
+        if (string.Equals(Path.GetFileName(trimmed), ".DotNetLab", StringComparison.OrdinalIgnoreCase))
+        {
+            string? parent = Directory.GetParent(trimmed)?.Name;
+            if (!string.IsNullOrWhiteSpace(parent))
+                return NormalizeRepository(parent);
+        }
+        return null;
+    }
+
+    public static string? NormalizeRepository(string? value)
+    {
+        if (value is null) return null;
+        string trimmed = value.Trim().Replace('\\', '/').Trim('/');
+        if (trimmed.Length is < 1 or > 128 || trimmed.Any(char.IsControl))
+            throw new LabException("invalid_request", "Field 'repository' must be 1–128 printable characters.");
+        return trimmed.ToLowerInvariant();
+    }
+
+    public string? ResolveRepositoryScope(string? explicitRepository, bool allRepositories)
+    {
+        if (allRepositories) return null;
+        if (explicitRepository is not null) return NormalizeRepository(explicitRepository);
+        return DefaultRepository;
+    }
+
+    public static string[]? ParseStatusFilter(string? status, IReadOnlyList<string>? allowedValues = null)
+    {
+        if (string.IsNullOrWhiteSpace(status)) return null;
+        var parsed = status.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (parsed.Length == 0 || parsed.Length > 16)
+            throw new LabException("invalid_request", "Field 'status' must contain 1–16 comma-separated values.");
+        if (allowedValues is not null)
+        {
+            foreach (string s in parsed)
+            {
+                if (!allowedValues.Contains(s, StringComparer.Ordinal))
+                    throw new LabException("invalid_request", $"Invalid status filter '{s}'. Allowed values: {string.Join(", ", allowedValues)}.");
+            }
+        }
+        return parsed;
+    }
+
+    public WorkItem WorkItem(string question,int priority,IReadOnlyList<string> dependencies,IReadOnlyList<string> evidence,
+        string? id=null,long? expectedRevision=null,string state="todo",string? repository=null)
+    {
+        string[] validStates = ["todo", "active", "done", "blocked", "abandoned"];
+        if (string.IsNullOrWhiteSpace(question) || question.Length > 8192)
+            throw new LabException("invalid_request", "Field 'question' must be a non-empty string of at most 8192 characters.");
+        if (priority is < 0 or > 100)
+            throw new LabException("invalid_request", $"Field 'priority' must be in [0, 100], got {priority}.");
+        if (dependencies.Count > 100)
+            throw new LabException("invalid_request", "Field 'dependencies' supports at most 100 items.");
+        if (!validStates.Contains(state, StringComparer.Ordinal))
+            throw new LabException("invalid_request", $"Invalid work item state '{state}'. Allowed values: {string.Join(", ", validStates)}.");
         string identity=id??Wire.Id("work");
         var visited=new HashSet<string>();
         void Visit(string node,int depth)
@@ -201,14 +265,40 @@ public sealed partial class LabService : IAsyncDisposable
             if(node==identity) throw new LabException("dependency_cycle","Work-item dependencies form a cycle.");
             if(depth>64||visited.Count>1000) throw new LabException("resource_limit","Dependency graph exceeds policy.");
             if(!visited.Add(node)) return;
-            if(Catalog.Get(node).Kind!="work_item") throw new LabException("invalid_request","Dependency is not a work item.");
+            if(Catalog.Get(node).Kind!="work_item") throw new LabException("invalid_request",$"Dependency '{node}' is not a work_item record.");
             foreach(string child in Catalog.Get<WorkItem>(node).Dependencies) Visit(child,depth+1);
         }
         foreach(string dependency in dependencies) Visit(dependency,0);
         foreach(string item in evidence) Catalog.Get(item);
-        var result=new WorkItem(identity,question,priority,state,dependencies,evidence);
+        string? effectiveRepo = NormalizeRepository(repository) ?? DefaultRepository;
+        var result=new WorkItem(identity,question,priority,state,dependencies,evidence,effectiveRepo);
         Catalog.Put(result.Id,"work_item",result,expectedRevision);
         return result;
+    }
+
+    public WorkItem ReviseWorkItem(string id,long? expectedRevision=null,string? question=null,int? priority=null,string? state=null,
+        IReadOnlyList<string>? dependencies=null,IReadOnlyList<string>? appendDependencies=null,
+        IReadOnlyList<string>? evidence=null,IReadOnlyList<string>? appendEvidence=null,string? repository=null)
+    {
+        var record=Catalog.Get(id);
+        if (record.Kind != "work_item") throw new LabException("invalid_request", $"Expected a work_item ID, got '{record.Kind}'.");
+        var current=Catalog.Get<WorkItem>(id);
+        IReadOnlyList<string> nextDeps = dependencies ?? current.Dependencies;
+        if (appendDependencies is { Count: > 0 })
+            nextDeps = nextDeps.Concat(appendDependencies).Distinct(StringComparer.Ordinal).ToArray();
+        IReadOnlyList<string> nextEvidence = evidence ?? current.EvidenceIds;
+        if (appendEvidence is { Count: > 0 })
+            nextEvidence = nextEvidence.Concat(appendEvidence).Distinct(StringComparer.Ordinal).ToArray();
+        string? nextRepo = NormalizeRepository(repository) ?? current.Repository ?? DefaultRepository;
+        return WorkItem(
+            question ?? current.Question,
+            priority ?? current.Priority,
+            nextDeps,
+            nextEvidence,
+            id,
+            expectedRevision ?? record.Revision,
+            state ?? current.State,
+            nextRepo);
     }
     public ManualDecision Decision(string comparisonId,string action,string rationale)
     {
@@ -218,37 +308,82 @@ public sealed partial class LabService : IAsyncDisposable
         Catalog.Put(decision.Id,"decision",decision);
         return decision;
     }
-    public Operation StartCapture(string targetId,long epoch,string profile,int seconds,string key)
+    public Operation StartCapture(string targetId,long epoch,string profile,int seconds,string key,
+        bool allowEarlyExit=false,IReadOnlyList<ProviderSpec>? extraProviders=null,CaptureTriggerPolicy? trigger=null)
     {
-        var target=Target(targetId).Identity;
+        var target=ResolveTarget(targetId).Identity;
         targets.Verify(target,epoch);
         var resolved=Profiles.Resolve(profile);
         if(resolved.Providers.Count==0||seconds<1||seconds>Limits.MaximumDurationSeconds)
             throw new LabException("invalid_plan","Invalid capture profile or duration.");
-        string hash=Wire.Hash(new { targetId,epoch,profile_hash=resolved.Hash,seconds });
+        ValidateExtraProviders(extraProviders);
+        trigger?.Validate();
+        if(trigger is { Mode: CaptureTriggerMode.StdoutRegex })
+            throw new LabException("invalid_request","trigger.mode='stdout_regex' is only supported by launch_capture.");
+        string hash=Wire.Hash(new { targetId=target.Id,epoch,profile_hash=resolved.Hash,seconds,allowEarlyExit,extraProviders,trigger });
         return Start("capture",target,key,hash,async(op,token)=>
         {
             Capture capture;
             using(var permit=await activityScheduler.EnterMeasurementAsync(op.Id,"capture",BenchmarkLoadMode.Quiet,token))
             {
                 targets.Verify(target,epoch);
-                capture=await new EventPipeCollector(Catalog,Artifacts,targets,new EventPipeSessionFactory(),Limits)
-                    .CaptureAsync(op.Id,target,profile,seconds,token,stopRequested:jobs[op.Id].Stop.Task);
+                if(trigger is { Mode: CaptureTriggerMode.Delay, DelayMilliseconds: > 0 })
+                    await Task.Delay(trigger.DelayMilliseconds,token);
+                var mergedExtra=MergeTriggerProvider(extraProviders,trigger);
+                var noiseCapture=BeginHostNoiseCapture(target.ProcessId);
+                Func<string,BenchmarkQualitySummary?> finalizeQuality=capId=>FinalizeBenchmarkQuality(op.Id,capId,"capture",BenchmarkLoadMode.Quiet,permit,noiseCapture,
+                    new TimingNoiseMetrics(0,null,null,null,null,0,null,null,0,0,0,0,null,null));
+                if(trigger is { Mode: CaptureTriggerMode.EventSourceMarker or CaptureTriggerMode.Spike })
+                {
+                    var triggerStop=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    using var watcherCts=CancellationTokenSource.CreateLinkedTokenSource(token);
+                    var combinedStop=Task.WhenAny(triggerStop.Task,jobs[op.Id].Stop.Task);
+                    int capSec=Math.Min(Limits.MaximumDurationSeconds,Math.Max(seconds,trigger.MaximumWaitSeconds+trigger.PostTriggerSeconds));
+                    var sw=System.Diagnostics.Stopwatch.StartNew();
+                    var watcherTask=WatchEventPipeTriggerAsync(target.ProcessId,trigger,sw,triggerStop,watcherCts.Token);
+                    try
+                    {
+                        capture=await new EventPipeCollector(Catalog,Artifacts,targets,new EventPipeSessionFactory(),Limits)
+                            .CaptureAsync(op.Id,target,profile,capSec,token,stopRequested:combinedStop,
+                                allowEarlyExit:allowEarlyExit,extraProviders:mergedExtra,finalizeQuality:finalizeQuality);
+                    }
+                    finally
+                    {
+                        watcherCts.Cancel();
+                        try { await watcherTask.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
+                    }
+                }
+                else
+                {
+                    capture=await new EventPipeCollector(Catalog,Artifacts,targets,new EventPipeSessionFactory(),Limits)
+                        .CaptureAsync(op.Id,target,profile,seconds,token,stopRequested:jobs[op.Id].Stop.Task,
+                            allowEarlyExit:allowEarlyExit,extraProviders:mergedExtra,finalizeQuality:finalizeQuality);
+                }
             }
             if(capture.ArtifactId is not null) await AnalyzeSafelyAsync(capture.Id,token);
-            Catalog.Transition(op.Id,capture.State==CaptureState.Sealed?OperationState.Completed:OperationState.Failed,capture.Id,capture.Reason);
+            bool completedOk=capture.State==CaptureState.Sealed ||
+                (allowEarlyExit && capture.State==CaptureState.Incomplete && capture.ArtifactId is not null &&
+                 capture.Reason=="stream_ended_before_requested_duration");
+            Catalog.Transition(op.Id,completedOk?OperationState.Completed:OperationState.Failed,capture.Id,completedOk?null:capture.Reason);
             return true;
         });
     }
     public async Task<Operation> StartExecutionAsync(string targetId,long epoch,string planId,
-        string key,CancellationToken cancellation,BenchmarkLoadMode? expectedLoad=null,bool allowConcurrent=false)
+        string key,CancellationToken cancellation,BenchmarkLoadMode? expectedLoad=null,bool allowConcurrent=false,
+        QuietGatePolicy? quietGate=null)
     {
-        var initial=Target(targetId).Identity;
+        var initial=ResolveTarget(targetId).Identity;
+        targetId=initial.Id;
         targets.Verify(initial,epoch);
         if(Catalog.Get(planId).Kind!="plan") throw new LabException("invalid_request","Expected frozen plan ID.");
         var plan=Catalog.Get<ExperimentPlan>(planId); Policies.Validate(plan);
         BenchmarkLoadMode effectiveLoad=expectedLoad??plan.ExpectedLoad??BenchmarkLoadMode.Quiet;
         ValidateLoadMode(effectiveLoad,allowConcurrent);
+        QuietGatePolicy? effectiveGate=quietGate??plan.QuietGate;
+        effectiveGate?.Validate();
+        ulong? affinityMask=effectiveGate is not null && effectiveGate.AffinityMode!=CpuAffinityMode.None
+            ? CpuTopology.Current.ResolveMask(effectiveGate.AffinityMode,effectiveGate.AffinityMask)
+            : null;
         if(plan.Baseline is not null) await VerifyBaselineAsync(plan.Baseline,cancellation);
         bool hasCapture=Profiles.Resolve(plan.Profile).Providers.Count>0;
         var handshake=await ScenariosAsync(targetId,cancellation);
@@ -276,7 +411,7 @@ public sealed partial class LabService : IAsyncDisposable
         VerifyBaselineTarget(plan,handshake,descriptor,observer,compilation);
         if(plan.Profile=="targeted-probes"&&!(descriptor.MutationScopes?.Contains(handshake.ProbeHelper!.MethodScope!)??false))
             throw new LabException("scenario_scope_mismatch","Targeted-probes scenario does not declare the selected method scope.");
-        string hash=Wire.Hash(new { targetId,epoch,plan_id=planId,plan_hash=Wire.Hash(plan),expected_load=effectiveLoad,allow_concurrent=allowConcurrent });
+        string hash=Wire.Hash(new { targetId,epoch,plan_id=planId,plan_hash=Wire.Hash(plan),expected_load=effectiveLoad,allow_concurrent=allowConcurrent,quiet_gate=effectiveGate });
         return Start("execution",handshake.Target,key,hash,async(op,token)=>
         {
             var execution=new ExecutionRecord(Wire.Id("exec"),plan.Id,Wire.Hash(plan),handshake.Target,"running",[],DateTimeOffset.UtcNow);
@@ -292,6 +427,8 @@ public sealed partial class LabService : IAsyncDisposable
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(plan.MaximumDurationSeconds));
             var noiseCapture=BeginHostNoiseCapture(handshake.Target.ProcessId);
+            bool gateActive=effectiveGate?.Enabled==true && effectiveLoad==BenchmarkLoadMode.Quiet;
+            var gateTracker=new QuietGateTracker(gateActive?effectiveGate:null,affinityMask);
             try
             {
                 if(hasCapture)
@@ -307,48 +444,72 @@ public sealed partial class LabService : IAsyncDisposable
                 {
                     string blockId=execution.Id+"-block-"+block;
                     var order=random.Shuffle(plan.Variants);
-                    for(int arm=0;arm<order.Length;arm++)
+                    int attempt=0;
+                    while(true)
                     {
-                        deadline.Token.ThrowIfCancellationRequested();
-                        targets.Verify(handshake.Target,epoch);
-                        var currentHandshake=await harness.HandshakeAsync(handshake.Target,deadline.Token);
-                        if(currentHandshake.Target!=handshake.Target||currentHandshake.Tainted||
-                            Wire.Hash(currentHandshake.ProbeHelper)!=Wire.Hash(handshake.ProbeHelper)||Wire.Hash(currentHandshake.Runtime)!=Wire.Hash(handshake.Runtime))
-                            throw new LabException("run_identity_changed","Build, runtime, observer, or target identity changed during the frozen execution.");
-                        var beforeCompilation=await CompilationRegimeAsync(handshake.Target,currentHandshake.Runtime,plan,descriptor,control,deadline.Token);
-                        if(Wire.Hash(beforeCompilation)!=Wire.Hash(compilation)) throw new LabException("run_identity_changed","Compilation regime changed before measurement.");
-                        VerifyBaselineTarget(plan,currentHandshake,descriptor,observer,compilation);
-                        string runId=Wire.Id("run");
-                        var request=new RunRequest(execution.Id,runId,blockId,plan.ScenarioId,order[arm],
-                            plan.OperationsPerRun,plan.WarmupBatches,true,!descriptor.IsAsync,epoch,handshake.Target,end);
-                        var measurement=await ExecuteMeasuredAsync(request,deadline.Token,executionPermit);
-                        Policies.Validate(measurement);
-                        if(!measurement.Correct||!measurement.Quiescent||measurement.ExecutionId!=execution.Id||
-                            measurement.RunId!=runId||measurement.BlockId!=blockId||measurement.Variant!=order[arm]||
-                            measurement.CompletedOperations!=plan.OperationsPerRun||measurement.InputHash!=plan.InputHash||
-                            measurement.ScenarioVersion!=plan.ScenarioVersion)
-                            throw new LabException("scenario_failed","Measurement identity, correctness, or completed work differs from the frozen request.");
-                        var after=await harness.HandshakeAsync(handshake.Target,deadline.Token);
-                        if(after.Target!=handshake.Target||after.Tainted||Wire.Hash(after.Runtime)!=Wire.Hash(currentHandshake.Runtime)||
-                            Wire.Hash(after.ProbeHelper)!=Wire.Hash(currentHandshake.ProbeHelper))
-                            throw new LabException("run_identity_changed","Execution changed its retained runtime or observer identity.");
-                        var afterCompilation=await CompilationRegimeAsync(handshake.Target,after.Runtime,plan,descriptor,control,deadline.Token);
-                        if(Wire.Hash(afterCompilation)!=Wire.Hash(compilation)) throw new LabException("run_identity_changed","Compilation regime changed during measurement.");
-                        var run=new RunRecord(runId,execution.Id,plan.Id,Wire.Hash(plan),block,arm,handshake.Target,
-                            descriptor,Profiles.Resolve(plan.Profile).Hash,observer,measurement,handshake.Runtime,compilation);
-                        Catalog.Put(runId,"run",run);
-                        var artifact=await Artifacts.WriteJsonAsync(op.Id,measurement,"harness/1");
-                        Upsert(artifact.Id,"artifact",artifact);
-                        Catalog.Put(runId+"-measurement","measurement_artifact",new { run_id=runId,artifact_id=artifact.Id });
-                        runIds.Add(runId);
-                        collectedMeasurements.Add(measurement);
-                        execution=execution with { RunIds=runIds.ToArray() };
-                        revision=Catalog.Put(execution.Id,"execution",execution,revision).Revision;
+                        if(gateActive)
+                            await gateTracker.WaitUntilQuietAsync(hostNoiseMonitor,handshake.Target.ProcessId,deadline.Token);
+                        var blockProbe=gateActive?hostNoiseMonitor.BeginBlockProbe(handshake.Target.ProcessId,affinityMask):null;
+                        var pendingRuns=new List<(RunRecord Run,Measurement Measurement)>(order.Length);
+                        for(int arm=0;arm<order.Length;arm++)
+                        {
+                            deadline.Token.ThrowIfCancellationRequested();
+                            targets.Verify(handshake.Target,epoch);
+                            var currentHandshake=await harness.HandshakeAsync(handshake.Target,deadline.Token);
+                            if(currentHandshake.Target!=handshake.Target||currentHandshake.Tainted||
+                                Wire.Hash(currentHandshake.ProbeHelper)!=Wire.Hash(handshake.ProbeHelper)||Wire.Hash(currentHandshake.Runtime)!=Wire.Hash(handshake.Runtime))
+                                throw new LabException("run_identity_changed","Build, runtime, observer, or target identity changed during the frozen execution.");
+                            var beforeCompilation=await CompilationRegimeAsync(handshake.Target,currentHandshake.Runtime,plan,descriptor,control,deadline.Token);
+                            if(Wire.Hash(beforeCompilation)!=Wire.Hash(compilation)) throw new LabException("run_identity_changed","Compilation regime changed before measurement.");
+                            VerifyBaselineTarget(plan,currentHandshake,descriptor,observer,compilation);
+                            string runId=Wire.Id("run");
+                            var request=new RunRequest(execution.Id,runId,blockId,plan.ScenarioId,order[arm],
+                                plan.OperationsPerRun,plan.WarmupBatches,true,!descriptor.IsAsync,epoch,handshake.Target,end,
+                                ProcessorAffinityMask:affinityMask,WarmupPolicy:plan.WarmupPolicy);
+                            var measurement=await ExecuteMeasuredAsync(request,deadline.Token,executionPermit);
+                            Policies.Validate(measurement);
+                            if(!measurement.Correct||!measurement.Quiescent||measurement.ExecutionId!=execution.Id||
+                                measurement.RunId!=runId||measurement.BlockId!=blockId||measurement.Variant!=order[arm]||
+                                measurement.CompletedOperations!=plan.OperationsPerRun||measurement.InputHash!=plan.InputHash||
+                                measurement.ScenarioVersion!=plan.ScenarioVersion)
+                                throw new LabException("scenario_failed","Measurement identity, correctness, or completed work differs from the frozen request.");
+                            var after=await harness.HandshakeAsync(handshake.Target,deadline.Token);
+                            if(after.Target!=handshake.Target||after.Tainted||Wire.Hash(after.Runtime)!=Wire.Hash(currentHandshake.Runtime)||
+                                Wire.Hash(after.ProbeHelper)!=Wire.Hash(currentHandshake.ProbeHelper))
+                                throw new LabException("run_identity_changed","Execution changed its retained runtime or observer identity.");
+                            var afterCompilation=await CompilationRegimeAsync(handshake.Target,after.Runtime,plan,descriptor,control,deadline.Token);
+                            if(Wire.Hash(afterCompilation)!=Wire.Hash(compilation)) throw new LabException("run_identity_changed","Compilation regime changed during measurement.");
+                            var run=new RunRecord(runId,execution.Id,plan.Id,Wire.Hash(plan),block,arm,handshake.Target,
+                                descriptor,Profiles.Resolve(plan.Profile).Hash,observer,measurement,handshake.Runtime,compilation);
+                            pendingRuns.Add((run,measurement));
+                        }
+                        if(gateActive && blockProbe is not null)
+                        {
+                            var blockDelta=hostNoiseMonitor.EndBlockProbe(blockProbe);
+                            if(gateTracker.EvaluateBlockContention(block,attempt,blockDelta,out bool shouldRetry) && shouldRetry)
+                            {
+                                attempt++;
+                                continue;
+                            }
+                        }
+                        foreach(var (run,measurement) in pendingRuns)
+                        {
+                            Catalog.Put(run.Id,"run",run);
+                            var artifact=await Artifacts.WriteJsonAsync(op.Id,measurement,"harness/1");
+                            Upsert(artifact.Id,"artifact",artifact);
+                            Catalog.Put(run.Id+"-measurement","measurement_artifact",new { run_id=run.Id,artifact_id=artifact.Id });
+                            runIds.Add(run.Id);
+                            collectedMeasurements.Add(measurement);
+                            execution=execution with { RunIds=runIds.ToArray() };
+                            revision=Catalog.Put(execution.Id,"execution",execution,revision).Revision;
+                        }
+                        break;
                     }
                     if(block+1<plan.Blocks) RecordHostNoiseInterval(noiseCapture);
                 }
+                var gateEvidence=(gateActive||affinityMask is >0)?gateTracker.BuildEvidence():null;
                 var qualitySummary=FinalizeBenchmarkQuality(op.Id,execution.Id,"execution",effectiveLoad,executionPermit,noiseCapture,
-                    BenchmarkQualityEvaluator.ComputeTimingMetrics(collectedMeasurements));
+                    BenchmarkQualityEvaluator.ComputeTimingMetrics(collectedMeasurements),quietGate:gateEvidence);
                 captureStop.TrySetResult();
                 AnalysisIndex? executionAnalysis=null;
                 if(captureTask is not null)
@@ -371,8 +532,9 @@ public sealed partial class LabService : IAsyncDisposable
                     var capture=await captureTask;
                     captureId=capture.Id;
                 }
+                var gateEvidence=(gateActive||affinityMask is >0)?gateTracker.BuildEvidence():null;
                 var qualitySummary=FinalizeBenchmarkQuality(op.Id,execution.Id,"execution",effectiveLoad,executionPermit,noiseCapture,
-                    BenchmarkQualityEvaluator.ComputeTimingMetrics(collectedMeasurements));
+                    BenchmarkQualityEvaluator.ComputeTimingMetrics(collectedMeasurements),quietGate:gateEvidence);
                 string code=e is LabException error?error.Code:e is OperationCanceledException?"target_tainted":"execution_failed";
                 Catalog.Put(execution.Id,"execution",execution with { State="failed",RunIds=runIds.ToArray(),
                     EndedAt=DateTimeOffset.UtcNow,Failure=code,CaptureId=captureId,BenchmarkQuality=qualitySummary },revision);
@@ -539,8 +701,17 @@ public sealed partial class LabService : IAsyncDisposable
             try { result.Add(Catalog.Get<Comparison>(comparisonId)); continue; }
             catch(LabException e) when(e.Code=="record_not_found") { }
             // A same-process plan cannot itself establish fresh-process promotion.
-            var comparison=StatisticalEngine.Paired(pairs,plan.Analysis,plan.IndependentBlocks,false,blockers)
-                with { Id=comparisonId,BenchmarkQuality=execution.BenchmarkQuality };
+            var measurementPairs=new List<(Measurement Baseline,Measurement Candidate)>(plan.Blocks);
+            for(int block=0;block<plan.Blocks;block++)
+            {
+                var b=runs.Single(r=>r.BlockOrdinal==block&&r.Measurement.Variant==plan.Variants[0]);
+                var c=runs.Single(r=>r.BlockOrdinal==block&&r.Measurement.Variant==candidate);
+                measurementPairs.Add((b.Measurement,c.Measurement));
+            }
+            var (threadCycles,zeroOverlap)=SummarizeCyclesAndOverlap(pairs,measurementPairs);
+            var rawComparison=StatisticalEngine.Paired(pairs,plan.Analysis,plan.IndependentBlocks,false,blockers)
+                with { Id=comparisonId,ThreadCycles=threadCycles,ZeroOverlap=zeroOverlap };
+            var comparison=rawComparison with { BenchmarkQuality=BenchmarkQualityEvaluator.AnnotateEffectResolution(execution.BenchmarkQuality,rawComparison) };
             Catalog.Put(comparisonId,"comparison",comparison);
             foreach(string runId in comparison.RunIds)
             {

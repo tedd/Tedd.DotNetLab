@@ -34,15 +34,92 @@ public sealed partial class LabService
         Policies.Validate(plan);
         if(UsesLegacyElapsedComparison(plan)) return CompareElapsed(executionId);
         var indexes=await CompareObjectivesAsync(executionId).ConfigureAwait(false); var comparisons=new List<Comparison>();
+        var runs=execution.RunIds.Select(id=>Record<RunRecord>(id,"run")).ToArray();
         foreach(var index in indexes)
         {
             var vector=await ReadObjectivesAsync(index.Id).ConfigureAwait(false);
             string id="cmp-"+Wire.Hash(new { vector_id=vector.Id,vector.PlanHash,algorithm=PrimaryComparisonVersion });
-            var comparison=PrimaryComparison(vector,id,execution.BenchmarkQuality);
+            var pairCosts=new List<CostPair>(plan.Blocks);
+            var pairMeasurements=new List<(Measurement Baseline,Measurement Candidate)>(plan.Blocks);
+            for(int block=0;block<plan.Blocks;block++)
+            {
+                var b=runs.SingleOrDefault(r=>r.BlockOrdinal==block&&r.Measurement.Variant==vector.BaselineVariant);
+                var c=runs.SingleOrDefault(r=>r.BlockOrdinal==block&&r.Measurement.Variant==vector.CandidateVariant);
+                if(b is not null && c is not null)
+                {
+                    pairMeasurements.Add((b.Measurement,c.Measurement));
+                    var bv=Metrics.Read(plan.PrimaryMetric,b.Measurement);
+                    var cv=Metrics.Read(plan.PrimaryMetric,c.Measurement);
+                    if(bv.Value.HasValue && cv.Value.HasValue)
+                        pairCosts.Add(new(b.Measurement.BlockId,b.Measurement.BlockId,bv.Value.Value,cv.Value.Value,b.Id,c.Id));
+                }
+            }
+            var (threadCycles,zeroOverlap)=SummarizeCyclesAndOverlap(pairCosts,pairMeasurements);
+            var rawComparison=PrimaryComparison(vector,id,execution.BenchmarkQuality) with { ThreadCycles=threadCycles,ZeroOverlap=zeroOverlap };
+            var comparison=rawComparison with { BenchmarkQuality=BenchmarkQualityEvaluator.AnnotateEffectResolution(execution.BenchmarkQuality,rawComparison) };
             lock(gate) { Upsert(id,"comparison",comparison); }
             comparisons.Add(comparison);
         }
         return comparisons;
+    }
+
+    internal static (CycleComparisonSummary? ThreadCycles, bool? ZeroOverlap) SummarizeCyclesAndOverlap(
+        IReadOnlyList<CostPair> pairs,
+        IReadOnlyList<(Measurement Baseline, Measurement Candidate)> measurements)
+    {
+        bool? zeroOverlap = null;
+        if (pairs.Count >= 2)
+        {
+            double bMin = double.PositiveInfinity, bMax = double.NegativeInfinity;
+            double cMin = double.PositiveInfinity, cMax = double.NegativeInfinity;
+            bool valid = true;
+            foreach (var p in pairs)
+            {
+                if (!double.IsFinite(p.Baseline) || !double.IsFinite(p.Candidate)) { valid = false; break; }
+                if (p.Baseline < bMin) bMin = p.Baseline;
+                if (p.Baseline > bMax) bMax = p.Baseline;
+                if (p.Candidate < cMin) cMin = p.Candidate;
+                if (p.Candidate > cMax) cMax = p.Candidate;
+            }
+            if (valid) zeroOverlap = cMax < bMin || cMin > bMax;
+        }
+
+        CycleComparisonSummary? cycles = null;
+        if (measurements.Count > 0 && measurements.All(m =>
+            m.Baseline.Telemetry?.ThreadCpuCycles is > 0 && m.Baseline.CompletedOperations > 0 &&
+            m.Candidate.Telemetry?.ThreadCpuCycles is > 0 && m.Candidate.CompletedOperations > 0))
+        {
+            int n = measurements.Count;
+            double[] bCycles = new double[n];
+            double[] cCycles = new double[n];
+            double logSum = 0;
+            double bMin = double.PositiveInfinity, bMax = double.NegativeInfinity;
+            double cMin = double.PositiveInfinity, cMax = double.NegativeInfinity;
+            for (int i = 0; i < n; i++)
+            {
+                bCycles[i] = (double)measurements[i].Baseline.Telemetry!.ThreadCpuCycles!.Value / measurements[i].Baseline.CompletedOperations;
+                cCycles[i] = (double)measurements[i].Candidate.Telemetry!.ThreadCpuCycles!.Value / measurements[i].Candidate.CompletedOperations;
+                logSum += Math.Log(cCycles[i]) - Math.Log(bCycles[i]);
+                if (bCycles[i] < bMin) bMin = bCycles[i];
+                if (bCycles[i] > bMax) bMax = bCycles[i];
+                if (cCycles[i] < cMin) cMin = cCycles[i];
+                if (cCycles[i] > cMax) cMax = cCycles[i];
+            }
+            double bMean = StatisticalEngine.Mean(bCycles);
+            double cMean = StatisticalEngine.Mean(cCycles);
+            double ratio = Math.Exp(logSum / n);
+            if (double.IsFinite(ratio) && ratio > 0)
+            {
+                cycles = new CycleComparisonSummary(
+                    Math.Round(bMean, 3),
+                    Math.Round(cMean, 3),
+                    Math.Round(ratio, 6),
+                    Math.Round(100.0 * (ratio - 1.0), 3),
+                    n >= 2 && (cMax < bMin || cMin > bMax),
+                    n);
+            }
+        }
+        return (cycles, zeroOverlap);
     }
     private record MeasurementPair(string BlockId,string ClusterId,Measurement Baseline,Measurement Candidate,string BaselineRunId,string CandidateRunId);
     private static ObjectiveVector EvaluateObjectives(string executionId,ExperimentPlan plan,string planHash,string baselineVariant,

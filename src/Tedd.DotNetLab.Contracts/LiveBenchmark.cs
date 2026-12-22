@@ -5,7 +5,7 @@ public record LiveBenchmarkPolicy(int InitialOperations = 1, int? OperationsPerI
     int TargetIterationMilliseconds = 20, int MeasurementIterations = 15,
     int MinimumWarmupIterations = 6, int MaximumWarmupIterations = 40,
     double WarmupTolerance = .05, double MaximumCoefficientOfVariation = .10, double MaximumDrift = .05,
-    int OverheadIterations = 9)
+    int OverheadIterations = 9, int MinimumWarmupMilliseconds = 0, bool RequireJitQuiescence = false)
 {
     public void Validate()
     {
@@ -37,6 +37,8 @@ public record LiveBenchmarkPolicy(int InitialOperations = 1, int? OperationsPerI
             throw new LabException("invalid_plan", $"policy.maximum_coefficient_of_variation must be in (0, 1], got {MaximumCoefficientOfVariation}.");
         if (!Fraction(MaximumDrift))
             throw new LabException("invalid_plan", $"policy.maximum_drift must be in (0, 1], got {MaximumDrift}.");
+        if (MinimumWarmupMilliseconds is < 0 or > 30000)
+            throw new LabException("invalid_plan", $"policy.minimum_warmup_milliseconds must be in [0, 30000], got {MinimumWarmupMilliseconds}.");
     }
     private static bool Fraction(double value) => double.IsFinite(value) && value > 0 && value <= 1;
 }
@@ -44,4 +46,5 @@ public record LiveBenchmarkPolicy(int InitialOperations = 1, int? OperationsPerI
 public record LiveBenchmarkIteration(string Phase, int Ordinal, Measurement Measurement);
 public record LiveBenchmarkSession(string Protocol, string PolicyHash, int OperationsPerIteration,
     bool WarmupConverged, bool Correct, bool Quiescent, string? Failure, IReadOnlyList<LiveBenchmarkIteration> Iterations,
-    string OverheadScope = "Empty batch delegate and timer floor; excludes workload-owned loops; raw measurements are not overhead-subtracted.");
+    string OverheadScope = "Empty batch delegate and timer floor; excludes workload-owned loops; raw measurements are not overhead-subtracted.",
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] WarmupSettlementEvidence? WarmupSettlement = null);

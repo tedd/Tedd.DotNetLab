@@ -18,7 +18,8 @@ public record CompilationRegimeEvidence(string Regime,long Epoch,string MethodSc
 public record AnalysisIndex(string Id,string CaptureId,string ArtifactId,string ParserVersion,EvidenceQuality Quality);
 public record Hypothesis(string Id,string Mechanism,string Prediction,string State,IReadOnlyList<string> EvidenceIds);
 public record Candidate(string Id,string Name,string BuildIdentity,IReadOnlyList<string> Components);
-public record WorkItem(string Id,string Question,int Priority,string State,IReadOnlyList<string> Dependencies,IReadOnlyList<string> EvidenceIds);
+public record WorkItem(string Id,string Question,int Priority,string State,IReadOnlyList<string> Dependencies,IReadOnlyList<string> EvidenceIds,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? Repository=null);
 public record ManualDecision(string Id,string ComparisonId,string Action,string Rationale);
 public record Baseline(string Id,IReadOnlyList<string> RunIds,string Role,string ManifestArtifactId,BaselineFingerprint Fingerprint,
     IReadOnlyList<string> UnknownFields);

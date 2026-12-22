@@ -152,7 +152,9 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
             if (!descriptor.Variants.Contains(request.Variant)) throw new LabException("invalid_plan","Variant is not registered.");
             if (descriptor.ResetLevel == ResetLevel.FreshProcess&&!ownedProcess)
                 throw new LabException("capability_unsupported","Fresh-process lifecycle requires an external process manager.");
-            if(ownedProcess&&Interlocked.Exchange(ref ownedExecutionCount,1)!=0)
+            bool allowMultiScenario = ownedProcess && descriptor.ResetLevel != ResetLevel.FreshProcess &&
+                Environment.GetEnvironmentVariable("DOTNETLAB_OWNED_MULTI_SCENARIO") == "1";
+            if(ownedProcess&&!allowMultiScenario&&Interlocked.Exchange(ref ownedExecutionCount,1)!=0)
                 throw new LabException("process_budget_exhausted","An owned fresh process supports exactly one measurement execution.");
             if (descriptor.Affinity == ThreadAffinity.ApplicationThread && applicationDispatcher is null)
                 throw new LabException("capability_unsupported","Application-owned dispatcher is required.");
@@ -227,16 +229,25 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
         var descriptor = scenario.Describe();
         string? failure = null;
         Measurement? result = null;
+        using var affinity = AffinityScope.Enter(request.ProcessorAffinityMask);
         try
         {
             scenario.Prepare(new(request.Variant,token));
             scenario.Reset(new(descriptor.ResetLevel));
-            bool jitSettle = Environment.GetEnvironmentVariable("DOTNETLAB_JIT_SETTLE_MS") == "1";
-            for (int i=0;i<request.WarmupBatches;i++)
+            WarmupSettlementEvidence? warmupSettlement = null;
+            if (request.WarmupPolicy is { Mode: WarmupMode.AutoSettle } autoWarmup)
             {
-                token.ThrowIfCancellationRequested();
-                scenario.ExecuteBatch(request.OperationCount);
-                if (jitSettle && i is 0 or 1 && i + 1 < request.WarmupBatches) Thread.Sleep(50);
+                warmupSettlement = WarmupSettler.SettleSync(scenario, request.OperationCount, autoWarmup, token);
+            }
+            else
+            {
+                bool jitSettle = Environment.GetEnvironmentVariable("DOTNETLAB_JIT_SETTLE_MS") == "1";
+                for (int i=0;i<request.WarmupBatches;i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    scenario.ExecuteBatch(request.OperationCount);
+                    if (jitSettle && i is 0 or 1 && i + 1 < request.WarmupBatches) Thread.Sleep(50);
+                }
             }
             if (request.ResetAfterWarmup) scenario.Reset(new(descriptor.ResetLevel));
             token.ThrowIfCancellationRequested();
@@ -277,7 +288,7 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
                 correct ? null : validation.Reason ?? "Completed-work or quiescence contract failed.",
                 descriptor.InputHash,descriptor.Version,validation.Quiescent,
                 individual is null?null:new("harness_sync_individual_stopwatch/v1","individual_operation_latency",Stopwatch.Frequency,individual),
-                telemetry);
+                telemetry,warmupSettlement);
         }
         catch (Exception e) when (e is not OutOfMemoryException) { failure = FormatScenarioException(e); }
         finally
@@ -298,7 +309,15 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
         {
             await scenario.PrepareAsync(new(request.Variant,token));
             await scenario.ResetAsync(new(descriptor.ResetLevel));
-            for (int i=0;i<request.WarmupBatches;i++) { token.ThrowIfCancellationRequested(); await scenario.ExecuteBatchAsync(request.OperationCount,token); }
+            WarmupSettlementEvidence? warmupSettlement = null;
+            if (request.WarmupPolicy is { Mode: WarmupMode.AutoSettle } autoWarmup)
+            {
+                warmupSettlement = await WarmupSettler.SettleAsync(scenario, request.OperationCount, autoWarmup, token);
+            }
+            else
+            {
+                for (int i=0;i<request.WarmupBatches;i++) { token.ThrowIfCancellationRequested(); await scenario.ExecuteBatchAsync(request.OperationCount,token); }
+            }
             if (request.ResetAfterWarmup) await scenario.ResetAsync(new(descriptor.ResetLevel));
             token.ThrowIfCancellationRequested();
             long[]? individual=request.RetainIndividualLatencies?new long[request.OperationCount]:null;
@@ -334,7 +353,7 @@ public sealed class ScenarioRunner(ScenarioRegistry registry, TargetIdentity tar
                 correct ? null : validation.Reason ?? "Completed-work or quiescence contract failed.",
                 descriptor.InputHash,descriptor.Version,validation.Quiescent,
                 individual is null?null:new("harness_async_individual_stopwatch/v1","individual_operation_latency",Stopwatch.Frequency,individual),
-                telemetry);
+                telemetry,warmupSettlement);
         }
         catch (Exception e) when (e is not OutOfMemoryException) { failure = FormatScenarioException(e); }
         finally

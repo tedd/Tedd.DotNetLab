@@ -22,7 +22,8 @@ public record CompatibilityRuntimeSelection(string PlanField,string VersionForma
 public record CompatibilityReport(string SchemaVersion,string QualificationRevision,CompatibilityBuildPins BuildPins,CompatibilityController Controller,
     IReadOnlyList<CompatibilityPlatform> Platforms,IReadOnlyList<string> MethodRestrictions,IReadOnlyList<CompatibilityDependency> Dependencies,
     CompatibilityNativeBinary NativeBinary,CompatibilityTargetObservation? Target,bool PermissionsGranted=false,bool FullPlatformCertification=false,
-    CompatibilityRuntimeSelection? ManagedRuntimeSelection=null);
+    CompatibilityRuntimeSelection? ManagedRuntimeSelection=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] CpuTopologySummary? CpuTopology=null);
 
 public static class CompatibilityReports
 {
@@ -55,7 +56,8 @@ public static class CompatibilityReports
                 "retained_catalog_observation; discovery/handshake age and process liveness are not revalidated by this report",false,false),
             ManagedRuntimeSelection:new("target_runtime_version","exact major.minor.patch with any preview/RC/build suffix",
                 "windows/linux","x64","6.0.0","all-supported-profiles","exact runtime version match when pinned in experiment plan",
-                "optional exact target runtime pin across CoreCLR 6.0+ including .NET 11 RC and .NET 12+ builds"));
+                "optional exact target runtime pin across CoreCLR 6.0+ including .NET 11 RC and .NET 12+ builds"),
+            CpuTopology:CpuTopology.Current.Summary);
     }
     private static string RuntimeEngine()
     {

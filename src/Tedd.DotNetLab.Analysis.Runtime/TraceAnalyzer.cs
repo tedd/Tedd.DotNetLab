@@ -26,6 +26,12 @@ public record JitDiagnosticsSummary(long MethodsCompiledCount, long InliningSucc
 public record ContentionEvent(int ThreadId, string Flags, double StartMilliseconds, double DurationMilliseconds);
 public record ContentionDiagnosticsSummary(long TotalCount, long ManagedCount, long NativeCount,
     double TotalDurationMilliseconds, double MaxDurationMilliseconds);
+public record WaitEvent(int ThreadId, string WaitSource, double StartMilliseconds, double DurationMilliseconds,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ObjectAddress=null);
+public record WaitDiagnosticsSummary(long TotalCount, double TotalDurationMilliseconds, double MaxDurationMilliseconds);
+public record CustomMarkerEvent(string ProviderName, string EventName, int ThreadId, double TimeMilliseconds,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? DurationMilliseconds=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string,string>? Fields=null);
 public record TraceSummary(string Id, string CaptureId, string ArtifactId, string ProfileHash, string ParserVersion,
     EvidenceQuality Quality, IReadOnlyList<GcCycle> GcCycles, IReadOnlyList<TimeInterval> Suspensions,
     IReadOnlyList<AllocationSample> Allocations, IReadOnlyList<CounterPoint> Counters,
@@ -37,7 +43,10 @@ public record TraceSummary(string Id, string CaptureId, string ArtifactId, strin
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<JitMethodEvent>? JitMethods=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<JitInliningEvent>? JitInlinings=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ContentionDiagnosticsSummary? ContentionSummary=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ContentionEvent>? Contentions=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ContentionEvent>? Contentions=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] WaitDiagnosticsSummary? WaitSummary=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WaitEvent>? Waits=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CustomMarkerEvent>? CustomMarkers=null);
 public sealed class TraceAnalyzer
 {
     public const string Version = "traceevent-runtime/3";
@@ -45,6 +54,21 @@ public sealed class TraceAnalyzer
     private const int MaximumRetainedInlineFailures = 3000;
     private const int MaximumRetainedInlineSuccesses = 2000;
     private const int MaximumRetainedContentions = 4000;
+    private const int MaximumRetainedWaits = 4000;
+    private const int MaximumRetainedCustomMarkers = 4000;
+
+    private static readonly HashSet<string> StandardProviders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Microsoft-Windows-DotNETRuntime",
+        "Microsoft-Windows-DotNETRuntimeRundown",
+        "Microsoft-DotNETCore-SampleProfiler",
+        "Microsoft-DotNETCore-EventPipe",
+        "System.Runtime",
+        "System.Diagnostics.Metrics",
+        "Tedd.DotNetLab-Harness",
+        "EventSource",
+        ""
+    };
 
     private static string FormatMethod(string? ns, string? name) =>
         string.IsNullOrEmpty(ns) ? (name ?? "unresolved") : ns + "." + (name ?? "unresolved");
@@ -72,10 +96,15 @@ public sealed class TraceAnalyzer
         var jitInlinings = new List<JitInliningEvent>();
         var contentions = new List<ContentionEvent>();
         var activeContentions = new Dictionary<int, (double StartMs, string Flags)>();
+        var waits = new List<WaitEvent>();
+        var activeWaits = new Dictionary<int, (double StartMs, string Source, string? Obj)>();
+        var customMarkers = new List<CustomMarkerEvent>();
         long methodsCompiledCount = 0, inlineSucceededCount = 0, inlineFailedCount = 0;
         int retainedInlineSuccesses = 0, retainedInlineFailures = 0;
         long contentionTotal = 0, contentionManaged = 0, contentionNative = 0;
         double contentionTotalMs = 0, contentionMaxMs = 0;
+        long waitTotal = 0;
+        double waitTotalMs = 0, waitMaxMs = 0;
         var rawCounts = new Dictionary<(string Provider, string Event, int Version), long>();
         var metricPayload = new Dictionary<string, object>(16);
         var warnings = new HashSet<string>();
@@ -214,6 +243,60 @@ public sealed class TraceAnalyzer
                     catch(Exception error) when(error is not OutOfMemoryException)
                     { warnings.Add("unsupported_modern_metrics_schema"); counterParseFailure?.Invoke(data,error); }
                 }
+                if (data.ProviderName == "Microsoft-Windows-DotNETRuntime" && data.EventName.Contains("WaitHandleWait", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (data.EventName.EndsWith("Start", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string waitSource = "Unknown";
+                        string? objAddr = null;
+                        try
+                        {
+                            if (data.PayloadByName("WaitSource") is { } ws) waitSource = ws.ToString() ?? "Unknown";
+                            if (data.PayloadByName("AssociatedObjectID") is { } obj) objAddr = $"0x{Convert.ToUInt64(obj, System.Globalization.CultureInfo.InvariantCulture):x}";
+                        }
+                        catch (Exception e) when (e is not OutOfMemoryException) { }
+                        activeWaits[data.ThreadID] = (data.TimeStampRelativeMSec, waitSource, objAddr);
+                    }
+                    else if (data.EventName.EndsWith("Stop", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (activeWaits.Remove(data.ThreadID, out var started))
+                        {
+                            double dur = Math.Max(0, data.TimeStampRelativeMSec - started.StartMs);
+                            if (double.IsFinite(dur))
+                            {
+                                waitTotal++;
+                                waitTotalMs += dur;
+                                if (dur > waitMaxMs) waitMaxMs = dur;
+                                if (waits.Count < MaximumRetainedWaits)
+                                    waits.Add(new WaitEvent(data.ThreadID, started.Source, started.StartMs, dur, started.Obj));
+                            }
+                        }
+                    }
+                }
+                else if (!StandardProviders.Contains(data.ProviderName) && customMarkers.Count < MaximumRetainedCustomMarkers)
+                {
+                    try
+                    {
+                        double? dur = StackParser.TryReadMarkerDurationMs(data);
+                        Dictionary<string, string>? fields = null;
+                        var pNames = data.PayloadNames;
+                        if (pNames is { Length: > 0 })
+                        {
+                            fields = new Dictionary<string, string>(Math.Min(pNames.Length, 12), StringComparer.Ordinal);
+                            for (int i = 0; i < Math.Min(pNames.Length, 12); i++)
+                            {
+                                object? val = data.PayloadValue(i);
+                                if (val is not null)
+                                {
+                                    string s = val.ToString() ?? "";
+                                    fields[pNames[i]] = s.Length <= 256 ? s : s[..256];
+                                }
+                            }
+                        }
+                        customMarkers.Add(new CustomMarkerEvent(data.ProviderName, data.EventName, data.ThreadID, data.TimeStampRelativeMSec, dur, fields));
+                    }
+                    catch (Exception e) when (e is not OutOfMemoryException) { }
+                }
             };
             source.AllEvents += data =>
             {
@@ -244,10 +327,12 @@ public sealed class TraceAnalyzer
         bool hasJitData = capture.Profile.DataClasses.Contains("jit") || capture.Profile.DataClasses.Contains("inlining") ||
             methodsCompiledCount > 0 || inlineSucceededCount > 0 || inlineFailedCount > 0;
         bool hasContentionData = capture.Profile.DataClasses.Contains("contention") || contentionTotal > 0;
+        bool hasWaitData = capture.Profile.DataClasses.Contains("waits") || waitTotal > 0;
         var jitSummary = hasJitData ? new JitDiagnosticsSummary(methodsCompiledCount, inlineSucceededCount, inlineFailedCount) : null;
         var contentionSummary = hasContentionData
             ? new ContentionDiagnosticsSummary(contentionTotal, contentionManaged, contentionNative, contentionTotalMs, contentionMaxMs)
             : null;
+        var waitSummary = hasWaitData ? new WaitDiagnosticsSummary(waitTotal, waitTotalMs, waitMaxMs) : null;
         return new(Wire.Id("analysis"), capture.Id, capture.ArtifactId!, capture.Profile.Hash, Version,
             new(warnings.Any(w => w != "provider_coverage_requires_stimulus") ? "partial" : "parsed_capture",
                 loss, Version, warnings.Order().ToArray()), temporal.GcCycles,
@@ -260,7 +345,10 @@ public sealed class TraceAnalyzer
             JitMethods:jitMethods.Count>0?jitMethods:null,
             JitInlinings:jitInlinings.Count>0?jitInlinings:null,
             ContentionSummary:contentionSummary,
-            Contentions:contentions.Count>0?contentions:null);
+            Contentions:contentions.Count>0?contentions:null,
+            WaitSummary:waitSummary,
+            Waits:waits.Count>0?waits:null,
+            CustomMarkers:customMarkers.Count>0?customMarkers:null);
     }
     public MetricResult Metric(TraceSummary summary, Capture capture, string metric)
     {
@@ -314,6 +402,15 @@ public sealed class TraceAnalyzer
             double value = metric == "contention.count"
                 ? summary.ContentionSummary.TotalCount
                 : summary.ContentionSummary.TotalDurationMilliseconds;
+            return new(metric, summary.Quality.Coverage == "partial" ? Availability.Partial : Availability.Available,
+                value, unit, "capture_process", null, summary.Quality, provenance);
+        }
+        if (metric is "wait.count" or "wait.duration_ms")
+        {
+            string unit = metric == "wait.count" ? "count" : "ms";
+            if (!has("waits") || summary.WaitSummary is null)
+                return Missing("Runtime WaitHandle provider class was not enabled.", unit, "capture_process");
+            double value = metric == "wait.count" ? summary.WaitSummary.TotalCount : summary.WaitSummary.TotalDurationMilliseconds;
             return new(metric, summary.Quality.Coverage == "partial" ? Availability.Partial : Availability.Available,
                 value, unit, "capture_process", null, summary.Quality, provenance);
         }

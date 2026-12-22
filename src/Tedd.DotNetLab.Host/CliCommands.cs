@@ -60,6 +60,10 @@ internal static class CliCommands
           connect <workspace> [options]     Connect to shared controller MCP stdio
           call <workspace> <tool> [options] Invoke an MCP tool via CLI
           disasm <workspace> <dll-or-build-id> <method-filter> [options]
+          compare-builds <workspace> <baseline> <candidate> [options]
+          screen <workspace> [options]
+          launch-capture <workspace> <exe-or-dll> <profile> <seconds> [options]
+          diff-analysis <workspace> <baseline-id> <candidate-id> [options]
           hotspots <workspace> <pid-or-capture-id> [options]
           allocations <workspace> <pid-or-capture-or-analysis-id> [options]
           inlining <workspace> <pid-or-capture-or-analysis-id> [options]
@@ -71,7 +75,7 @@ internal static class CliCommands
     private static string CommandHelp(string command) => command switch
     {
         "disasm" =>
-            "Usage: dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--method <substr>] [--tier <tier>] [--operations <n>] [--warmup <n>] [--no-pgo] [--duration <sec>] [--max-asm-chars <n>]",
+            "Usage: dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--args <args>] [--diff <candidate-dll-or-build-id>] [--scorecard] [--all-tiers] [--allow-tier0] [--method <substr>] [--tier <tier>] [--operations <n>] [--warmup <n>] [--no-pgo] [--duration <sec>] [--max-asm-chars <n>]",
         "hotspots" =>
             "Usage: dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self|inclusive|both] [--top <n>] [--exclude-idle] [--exclude-framework] [--exclude <pattern>]",
         "allocations" =>
@@ -86,6 +90,14 @@ internal static class CliCommands
             SelfUpdater.UsageText,
         "capture" =>
             "Usage: dotnetlab capture <workspace> <pid> <profile> <seconds>",
+        "compare-builds" =>
+            "Usage: dotnetlab compare-builds <workspace> <baseline-path-or-build-id> <candidate-path-or-build-id> [--reference <path>] [--mode screen|confirmatory] [--filter <glob>] [--blocks <n>] [--operations <n>] [--args <cli-args>] [--format auto|jsonl|json|csv|regex] [--no-quiet-gate] [--duration <sec>]",
+        "screen" =>
+            "Usage: dotnetlab screen <workspace> --pid <pid> --scenario <id> [--baseline-variant <v>] [--candidate-variant <v>] [--blocks <n>] [--operations <n>] [--no-quiet-gate]",
+        "launch-capture" =>
+            "Usage: dotnetlab launch-capture <workspace> <exe-or-dll> <profile> <seconds> [--args <args>] [--delay-ms <ms>] [--stdout-regex <pattern>] [--event-provider <name>] [--event-name <substr>] [--gc-spike-ms <ms>] [--post-trigger-seconds <n>]",
+        "diff-analysis" =>
+            "Usage: dotnetlab diff-analysis <workspace> <baseline-id> <candidate-id> [--no-normalize] [--include-idle] [--exclude-framework] [--thread-id <tid>] [--thread-name <substr>] [--top <n>]",
         _ => GeneralHelp()
     };
 
@@ -173,6 +185,22 @@ internal static class CliCommands
         if (command == "allocations" && args.Length >= 3)
         {
             return await ExecuteAllocationsAsync(service, args);
+        }
+        if (command == "compare-builds" && args.Length >= 4)
+        {
+            return await ExecuteCompareBuildsAsync(service, args);
+        }
+        if (command == "screen" && args.Length >= 3)
+        {
+            return await ExecuteScreenAsync(service, args);
+        }
+        if (command == "launch-capture" && args.Length >= 5)
+        {
+            return await ExecuteLaunchCaptureAsync(service, args);
+        }
+        if (command == "diff-analysis" && args.Length >= 4)
+        {
+            return await ExecuteDiffAnalysisAsync(service, args);
         }
 
         throw new LabException("invalid_request",
@@ -267,6 +295,11 @@ internal static class CliCommands
         int operations = 1000;
         int warmupBatches = 5;
         bool tieredPgo = true;
+        bool requireTier1 = true;
+        bool highestTierOnly = true;
+        bool scorecardOnly = false;
+        string? diffTarget = null;
+        string[]? commandArgs = null;
         int maxDuration = 60;
         int maxAsmChars = 32768;
 
@@ -283,11 +316,15 @@ internal static class CliCommands
                 case "--operations": operations = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--warmup": warmupBatches = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--no-pgo": tieredPgo = false; break;
+                case "--allow-tier0": requireTier1 = false; break;
+                case "--all-tiers": highestTierOnly = false; break;
+                case "--scorecard": scorecardOnly = true; break;
+                case "--diff": diffTarget = Next(); break;
+                case "--args": commandArgs = Next().Split(' ', StringSplitOptions.RemoveEmptyEntries); break;
                 case "--duration": maxDuration = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--max-asm-chars": maxAsmChars = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 default:
-                    throw new LabException("invalid_request",
-                        "Usage: dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--method <substr>] [--tier <tier>] [--operations <n>] [--warmup <n>] [--no-pgo] [--max-asm-chars <n>]");
+                    throw new LabException("invalid_request", CommandHelp("disasm"));
             }
         }
 
@@ -299,9 +336,35 @@ internal static class CliCommands
         else
             buildId = targetOrBuild;
 
-        var op = service.StartJitDisasm(methodFilter, scenarioId, variant, Wire.Id("cli-disasm"),
+        if (diffTarget is not null)
+        {
+            string? candBuildId = null, candExePath = null;
+            string candPath = Path.GetFullPath(diffTarget);
+            if (File.Exists(candPath)) candExePath = candPath;
+            else candBuildId = diffTarget;
+
+            var cmpOp = service.StartCompareJitDisasm(methodFilter, Wire.Id("cli-disasm-diff"),
+                baselineBuildId: buildId, baselineExecutablePath: executablePath,
+                baselineScenarioId: commandArgs is null ? scenarioId : null, baselineVariant: commandArgs is null ? "baseline" : null, baselineCommandArgs: commandArgs,
+                candidateBuildId: candBuildId, candidateExecutablePath: candExePath,
+                candidateScenarioId: commandArgs is null ? scenarioId : null, candidateVariant: commandArgs is null ? variant : null, candidateCommandArgs: commandArgs,
+                operations: operations, warmupBatches: warmupBatches, tieredPgo: tieredPgo, requireTier1: requireTier1,
+                maximumDurationSeconds: Math.Max(maxDuration, 120));
+            cmpOp = await WaitOperationAsync(service, cmpOp);
+            if (cmpOp.State != OperationState.Completed || cmpOp.ResultId is null)
+            {
+                var errPayload = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(cmpOp, Wire.Json),
+                    cmpOp.ErrorCode ?? "disasm_diff_failed", $"JIT disassembly diff finished in state '{cmpOp.State}' ({cmpOp.ErrorCode ?? "no_code"}).", RecoveryHints.ForCode(cmpOp.ErrorCode ?? "invalid_request"));
+                return (1, Wire.Serialize(errPayload) + Environment.NewLine);
+            }
+            var diffRecord = service.Catalog.Get<JitDisasmDiffResult>(cmpOp.ResultId);
+            var diffOk = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(diffRecord, Wire.Json), null, null, null);
+            return (0, Wire.Serialize(diffOk) + Environment.NewLine);
+        }
+
+        var op = service.StartJitDisasm(methodFilter, commandArgs is null ? scenarioId : null, commandArgs is null ? variant : null, Wire.Id("cli-disasm"),
             buildId: buildId, executablePath: executablePath, operations: operations, warmupBatches: warmupBatches,
-            tieredPgo: tieredPgo, maximumDurationSeconds: maxDuration);
+            tieredPgo: tieredPgo, maximumDurationSeconds: maxDuration, requireTier1: requireTier1, commandArgs: commandArgs);
         op = await WaitOperationAsync(service, op);
         if (op.State != OperationState.Completed || op.ResultId is null)
         {
@@ -310,13 +373,13 @@ internal static class CliCommands
             return (1, Wire.Serialize(errPayload) + Environment.NewLine);
         }
 
-        string? effectiveTier = tierExplicit ? (string.IsNullOrEmpty(tierFilter) ? null : tierFilter) : "Tier1";
-        object disasmView = await service.QueryJitDisasmAsync(op.ResultId, methodSubstring, effectiveTier, includeAsm: true, maxAsmChars: maxAsmChars);
-        if (!tierExplicit)
+        string? effectiveTier = tierExplicit ? (string.IsNullOrEmpty(tierFilter) ? null : tierFilter) : (highestTierOnly ? "Tier1" : null);
+        object disasmView = await service.QueryJitDisasmAsync(op.ResultId, methodSubstring, effectiveTier, includeAsm: !scorecardOnly, maxAsmChars: maxAsmChars, highestTierOnly: highestTierOnly);
+        if (!tierExplicit && highestTierOnly)
         {
             var elem = JsonSerializer.SerializeToElement(disasmView, Wire.Json);
             if (elem.TryGetProperty("matched_methods", out var matched) && matched.GetInt32() == 0)
-                disasmView = await service.QueryJitDisasmAsync(op.ResultId, methodSubstring, tierFilter: null, includeAsm: true, maxAsmChars: maxAsmChars);
+                disasmView = await service.QueryJitDisasmAsync(op.ResultId, methodSubstring, tierFilter: null, includeAsm: !scorecardOnly, maxAsmChars: maxAsmChars, highestTierOnly: highestTierOnly);
         }
         var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(disasmView, Wire.Json), null, null, null);
         return (0, Wire.Serialize(ok) + Environment.NewLine);
@@ -558,6 +621,187 @@ internal static class CliCommands
             allocation_stacks = stacksView
         };
         var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(payload, Wire.Json), null, null, null);
+        return (0, Wire.Serialize(ok) + Environment.NewLine);
+    }
+
+    private static BuildTargetSpec ParseBuildSpecArg(string value, string[]? cliArgs, string? format)
+    {
+        string full = Path.GetFullPath(value);
+        if (Directory.Exists(full))
+            return new BuildTargetSpec(Directory: full, CommandArgs: cliArgs, OutputFormat: format);
+        if (File.Exists(full))
+            return new BuildTargetSpec(ExecutablePath: full, CommandArgs: cliArgs, OutputFormat: format);
+        return new BuildTargetSpec(BuildId: value, CommandArgs: cliArgs, OutputFormat: format);
+    }
+
+    private static async Task<(int ExitCode, string Output)> ExecuteCompareBuildsAsync(LabService service, string[] args)
+    {
+        string baselineArg = args[2];
+        string candidateArg = args[3];
+        string? referenceArg = null;
+        var mode = BuildComparisonMode.Screen;
+        string? filter = null;
+        int? blocks = null;
+        int? operations = null;
+        string[]? cliArgs = null;
+        string? format = null;
+        bool quietGate = true;
+        int duration = 300;
+
+        for (int i = 4; i < args.Length; i++)
+        {
+            string flag = args[i];
+            string Next() => i + 1 < args.Length ? args[++i] : throw new LabException("invalid_request", $"Option '{flag}' requires a value.");
+            switch (flag)
+            {
+                case "--reference": referenceArg = Next(); break;
+                case "--mode": mode = Next().Equals("confirmatory", StringComparison.OrdinalIgnoreCase) ? BuildComparisonMode.Confirmatory : BuildComparisonMode.Screen; break;
+                case "--filter": filter = Next(); break;
+                case "--blocks": blocks = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--operations": operations = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--args": cliArgs = Next().Split(' ', StringSplitOptions.RemoveEmptyEntries); break;
+                case "--format": format = Next(); break;
+                case "--no-quiet-gate": quietGate = false; break;
+                case "--duration": duration = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                default: throw new LabException("invalid_request", CommandHelp("compare-builds"));
+            }
+        }
+
+        var op = service.StartCompareBuilds(
+            ParseBuildSpecArg(baselineArg, cliArgs, format),
+            ParseBuildSpecArg(candidateArg, cliArgs, format),
+            Wire.Id("cli-cmp"),
+            reference: referenceArg is null ? null : ParseBuildSpecArg(referenceArg, cliArgs, format),
+            mode: mode, scenarioFilter: filter, blocks: blocks, operationsPerRun: operations,
+            maximumDurationSeconds: duration,
+            quietGate: quietGate ? null : new QuietGatePolicy(Enabled: false));
+        op = await WaitOperationAsync(service, op);
+        if (op.State != OperationState.Completed || op.ResultId is null)
+        {
+            var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(op, Wire.Json),
+                op.ErrorCode ?? "compare_builds_failed", op.ErrorDetail ?? $"compare-builds finished in state '{op.State}'.", RecoveryHints.ForCode(op.ErrorCode ?? "invalid_request"));
+            return (1, Wire.Serialize(err) + Environment.NewLine);
+        }
+        var view = service.QueryBuildComparison(op.ResultId);
+        var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(view, Wire.Json), null, null, null);
+        return (0, Wire.Serialize(ok) + Environment.NewLine);
+    }
+
+    private static async Task<(int ExitCode, string Output)> ExecuteScreenAsync(LabService service, string[] args)
+    {
+        int? pid = null;
+        string? targetId = null;
+        string? scenarioId = null;
+        string baseVar = "baseline";
+        string candVar = "candidate";
+        int blocks = 5;
+        int? ops = null;
+        bool quietGate = true;
+        for (int i = 2; i < args.Length; i++)
+        {
+            string flag = args[i];
+            string Next() => i + 1 < args.Length ? args[++i] : throw new LabException("invalid_request", $"Option '{flag}' requires a value.");
+            switch (flag)
+            {
+                case "--pid": pid = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--target": targetId = Next(); break;
+                case "--scenario": scenarioId = Next(); break;
+                case "--baseline-variant": baseVar = Next(); break;
+                case "--candidate-variant": candVar = Next(); break;
+                case "--blocks": blocks = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--operations": ops = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--no-quiet-gate": quietGate = false; break;
+                default: throw new LabException("invalid_request", CommandHelp("screen"));
+            }
+        }
+        var op = await service.StartScreenAsync(Wire.Id("cli-screen"), targetId: targetId, processId: pid,
+            scenarioId: scenarioId, baselineVariant: baseVar, candidateVariant: candVar,
+            blocks: blocks, operationsPerRun: ops,
+            quietGate: quietGate ? null : new QuietGatePolicy(Enabled: false));
+        op = await WaitOperationAsync(service, op);
+        if (op.State != OperationState.Completed || op.ResultId is null)
+        {
+            var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(op, Wire.Json),
+                op.ErrorCode ?? "screen_failed", op.ErrorDetail ?? $"screen finished in state '{op.State}'.", RecoveryHints.ForCode(op.ErrorCode ?? "invalid_request"));
+            return (1, Wire.Serialize(err) + Environment.NewLine);
+        }
+        var record = service.Catalog.Get<ScreenResult>(op.ResultId);
+        var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(record, Wire.Json), null, null, null);
+        return (0, Wire.Serialize(ok) + Environment.NewLine);
+    }
+
+    private static async Task<(int ExitCode, string Output)> ExecuteLaunchCaptureAsync(LabService service, string[] args)
+    {
+        string exePath = Path.GetFullPath(args[2]);
+        string profile = args[3];
+        int seconds = int.Parse(args[4], CultureInfo.InvariantCulture);
+        string[]? cliArgs = null;
+        var mode = CaptureTriggerMode.Immediate;
+        int delayMs = 0;
+        string? stdoutRegex = null;
+        string? eventProvider = null;
+        string? eventName = null;
+        double? gcSpikeMs = null;
+        int postTriggerSec = seconds;
+
+        for (int i = 5; i < args.Length; i++)
+        {
+            string flag = args[i];
+            string Next() => i + 1 < args.Length ? args[++i] : throw new LabException("invalid_request", $"Option '{flag}' requires a value.");
+            switch (flag)
+            {
+                case "--args": cliArgs = Next().Split(' ', StringSplitOptions.RemoveEmptyEntries); break;
+                case "--delay-ms": mode = CaptureTriggerMode.Delay; delayMs = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--stdout-regex": mode = CaptureTriggerMode.StdoutRegex; stdoutRegex = Next(); break;
+                case "--event-provider": mode = CaptureTriggerMode.EventSourceMarker; eventProvider = Next(); break;
+                case "--event-name": eventName = Next(); break;
+                case "--gc-spike-ms": mode = CaptureTriggerMode.Spike; gcSpikeMs = double.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--post-trigger-seconds": postTriggerSec = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                default: throw new LabException("invalid_request", CommandHelp("launch-capture"));
+            }
+        }
+        var trigger = new CaptureTriggerPolicy(mode, delayMs, stdoutRegex, eventProvider, eventName, gcSpikeMs, null, postTriggerSec);
+        var op = service.StartLaunchCapture(exePath, profile, seconds, Wire.Id("cli-lcap"), commandArgs: cliArgs, trigger: trigger);
+        op = await WaitOperationAsync(service, op);
+        if (op.State != OperationState.Completed || op.ResultId is null)
+        {
+            var err = new LabResponse(Wire.Version, "error", JsonSerializer.SerializeToElement(op, Wire.Json),
+                op.ErrorCode ?? "launch_capture_failed", op.ErrorDetail ?? $"launch-capture finished in state '{op.State}'.", RecoveryHints.ForCode(op.ErrorCode ?? "invalid_request"));
+            return (1, Wire.Serialize(err) + Environment.NewLine);
+        }
+        var record = service.Catalog.Get<LaunchCaptureResult>(op.ResultId);
+        var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(record, Wire.Json), null, null, null);
+        return (0, Wire.Serialize(ok) + Environment.NewLine);
+    }
+
+    private static async Task<(int ExitCode, string Output)> ExecuteDiffAnalysisAsync(LabService service, string[] args)
+    {
+        string baseId = args[2];
+        string candId = args[3];
+        bool normalize = true;
+        bool excludeIdle = true;
+        bool excludeFramework = false;
+        int? threadId = null;
+        string? threadName = null;
+        int top = 25;
+
+        for (int i = 4; i < args.Length; i++)
+        {
+            string flag = args[i];
+            string Next() => i + 1 < args.Length ? args[++i] : throw new LabException("invalid_request", $"Option '{flag}' requires a value.");
+            switch (flag)
+            {
+                case "--no-normalize": normalize = false; break;
+                case "--include-idle": excludeIdle = false; break;
+                case "--exclude-framework": excludeFramework = true; break;
+                case "--thread-id": threadId = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--thread-name": threadName = Next(); break;
+                case "--top": top = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                default: throw new LabException("invalid_request", CommandHelp("diff-analysis"));
+            }
+        }
+        var diff = await service.CompareAnalysesAsync(baseId, candId, null, normalize, excludeIdle, excludeFramework, threadId, threadName, top);
+        var ok = new LabResponse(Wire.Version, "ok", JsonSerializer.SerializeToElement(diff, Wire.Json), null, null, null);
         return (0, Wire.Serialize(ok) + Environment.NewLine);
     }
 

@@ -37,11 +37,16 @@ public sealed class EventPipeCollector(Catalog catalog, ArtifactStore artifacts,
     ICaptureSessionFactory factory, ResourceLimits limits)
 {
     public async Task<Capture> CaptureAsync(string operationId, TargetIdentity target, string profileName,
-        int seconds, CancellationToken cancellation, bool verifyTarget = true, Task? stopRequested = null, TaskCompletionSource? collecting = null)
+        int seconds, CancellationToken cancellation, bool verifyTarget = true, Task? stopRequested = null, TaskCompletionSource? collecting = null,
+        bool allowEarlyExit = false, IReadOnlyList<ProviderSpec>? extraProviders = null,
+        Func<string, BenchmarkQualitySummary?>? finalizeQuality = null)
     {
         if (seconds < 1 || seconds > limits.MaximumDurationSeconds)
             throw new LabException("resource_limit", "Capture duration exceeds policy.");
-        var profile = Profiles.Resolve(profileName);
+        var baseProfile = Profiles.Resolve(profileName);
+        var profile = extraProviders is { Count: > 0 }
+            ? baseProfile with { Providers = baseProfile.Providers.Concat(extraProviders).ToArray(), DataClasses = baseProfile.DataClasses.Concat(["custom_markers"]).Distinct(StringComparer.Ordinal).ToArray() }
+            : baseProfile;
         if (profile.Providers.Count == 0) throw new LabException("invalid_profile", "Quiet validation has no EventPipe session.");
         if (verifyTarget) targets.Verify(target, target.Epoch);
         if (DiskSpace.AvailableBytes(catalog.Root) < limits.DiskReserveBytes)
@@ -122,8 +127,20 @@ public sealed class EventPipeCollector(Catalog catalog, ArtifactStore artifacts,
             catch (Exception e) when (e is not OutOfMemoryException) { reason ??= "artifact_seal_failed"; complete = false; }
         }
         CaptureState final = complete ? CaptureState.Sealed : artifact is not null ? CaptureState.Incomplete : CaptureState.Failed;
+        string coverage = complete
+            ? "capture_complete_unparsed"
+            : (allowEarlyExit && artifact is not null && reason == "stream_ended_before_requested_duration")
+                ? "completed_partial"
+                : "partial";
+        BenchmarkQualitySummary? benchmarkQuality = null;
+        if (finalizeQuality is not null)
+        {
+            try { benchmarkQuality = finalizeQuality(capture.Id); }
+            catch (Exception e) when (e is not OutOfMemoryException) { }
+        }
         capture = capture with { State = final, ArtifactId = artifact?.Id, Reason = reason,
-            Quality = new(complete ? "capture_complete_unparsed" : "partial", "unknown", "unparsed", reason is null ? [] : [reason]) };
+            Quality = new(coverage, "unknown", "unparsed", reason is null ? [] : [reason]),
+            BenchmarkQuality = benchmarkQuality };
         catalog.Put(capture.Id, "capture", capture, revision);
         if (capture.State == CaptureState.Failed) collecting?.TrySetException(new LabException(reason ?? "capture_failed", "Capture did not start.")); return capture;
     }

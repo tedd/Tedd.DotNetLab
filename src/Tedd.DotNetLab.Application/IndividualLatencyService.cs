@@ -129,4 +129,39 @@ public sealed partial class LabService
         return new { run_id=runId,vector.ObserverIdentity,vector.ObservationType,vector.Frequency,total=vector.ElapsedTicks.Count,offset,
             elapsed_ticks=ticks,next_offset=offset+ticks.Length<vector.ElapsedTicks.Count?(int?)(offset+ticks.Length):null,summary=run.Summary,vector.Meaning };
     }
+
+    public object IndividualLatencySummary(string runId,bool includeAssemblyHashes=false)
+    {
+        var run=Record<IndividualLatencyRun>(runId,"individual_latency_run");
+        var plan=Record<IndividualLatencyPlan>(run.PlanId,"individual_latency_plan");
+        var runtime=includeAssemblyHashes||run.Runtime.AssemblyHashes.Count<=8
+            ? run.Runtime
+            : run.Runtime with { AssemblyHashes=new Dictionary<string,string> { ["_omitted_count"]=run.Runtime.AssemblyHashes.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) } };
+        return new
+        {
+            run_id=run.Id,
+            plan_id=run.PlanId,
+            scenario_id=plan.ScenarioId,
+            variant=plan.Variant,
+            operations=plan.Operations,
+            target=run.Target,
+            summary=run.Summary,
+            measurement=new
+            {
+                elapsed_nanoseconds=run.Measurement.ElapsedNanoseconds,
+                nanoseconds_per_operation=run.Measurement.NanosecondsPerOperation,
+                completed_operations=run.Measurement.CompletedOperations,
+                process_allocation_bytes=run.Measurement.ProcessAllocationBytes,
+                thread_allocation_bytes=run.Measurement.ThreadAllocationBytes,
+                correct=run.Measurement.Correct,
+                quiescent=run.Measurement.Quiescent,
+                telemetry=run.Measurement.Telemetry
+            },
+            benchmark_quality=run.BenchmarkQuality,
+            artifact_id=run.ArtifactId,
+            observer_identity=run.ObserverIdentity,
+            compilation_regime=run.CompilationRegime,
+            runtime
+        };
+    }
 }

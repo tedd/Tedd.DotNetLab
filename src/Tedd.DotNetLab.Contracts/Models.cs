@@ -9,6 +9,50 @@ public enum CaptureState { Created, Opening, Collecting, Stopping, Draining, Sea
 public enum EffectClass { Improved, Regressed, EquivalentWithinMargin, Inconclusive, NotComparable, Invalid }
 public enum ResetLevel { LogicalState, WarmCache, ColdCacheControlled, FreshProcess }
 public enum ThreadAffinity { Any, ApplicationThread }
+public enum WarmupMode { Fixed, AutoSettle }
+public record WarmupPolicy(
+    WarmupMode Mode = WarmupMode.Fixed,
+    int MinimumWarmupMilliseconds = 350,
+    int MaximumWarmupMilliseconds = 5000,
+    int MinimumWarmupBatches = 4,
+    int MaximumWarmupBatches = 100,
+    int SettleQuietBatches = 3,
+    double ConvergenceTolerance = 0.03,
+    bool RequireJitQuiescence = true)
+{
+    public void Validate()
+    {
+        if (!Enum.IsDefined(Mode))
+            throw new LabException("invalid_plan", "warmup_policy.mode must be 'fixed' or 'auto_settle'.");
+        if (MinimumWarmupMilliseconds is < 0 or > 30000)
+            throw new LabException("invalid_plan", "warmup_policy.minimum_warmup_milliseconds must be in [0, 30000].");
+        if (MaximumWarmupMilliseconds is < 50 or > 60000 || MaximumWarmupMilliseconds < MinimumWarmupMilliseconds)
+            throw new LabException("invalid_plan", "warmup_policy.maximum_warmup_milliseconds must be in [50, 60000] and >= minimum_warmup_milliseconds.");
+        if (MinimumWarmupBatches is < 1 or > 500)
+            throw new LabException("invalid_plan", "warmup_policy.minimum_warmup_batches must be in [1, 500].");
+        if (MaximumWarmupBatches is < 1 or > 1000 || MaximumWarmupBatches < MinimumWarmupBatches)
+            throw new LabException("invalid_plan", "warmup_policy.maximum_warmup_batches must be in [1, 1000] and >= minimum_warmup_batches.");
+        if (SettleQuietBatches is < 1 or > 20)
+            throw new LabException("invalid_plan", "warmup_policy.settle_quiet_batches must be in [1, 20].");
+        if (!double.IsFinite(ConvergenceTolerance) || ConvergenceTolerance is <= 0 or > 1)
+            throw new LabException("invalid_plan", "warmup_policy.convergence_tolerance must be in (0, 1].");
+    }
+}
+public record WarmupSettlementEvidence(
+    bool Settled,
+    int BatchesExecuted,
+    double WarmupElapsedMilliseconds,
+    long JitMethodsCompiled,
+    double JitCompilationMilliseconds,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? FinalRollingDrift = null,
+    string Reason = "settled");
+public record CycleComparisonSummary(
+    double BaselineMeanCycles,
+    double CandidateMeanCycles,
+    double Ratio,
+    double ChangePercent,
+    bool ZeroOverlap,
+    int PairedBlocks);
 public record Capability(CapabilityState State, string Reason);
 public record TargetIdentity(string Id, int ProcessId, long StartTimeUtcTicks, string RuntimeInstance,
     string RuntimeVersion, string Architecture, long Epoch = 0);
@@ -36,14 +80,17 @@ public record Operation(string Id, string Kind, OperationState State, long Revis
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ErrorDetail=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null);
 public record Capture(string Id, TargetIdentity Target, CaptureProfile Profile, CaptureState State,
-    string? ArtifactId, EvidenceQuality? Quality, DateTimeOffset CreatedAt, string? Reason = null);
+    string? ArtifactId, EvidenceQuality? Quality, DateTimeOffset CreatedAt, string? Reason = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality = null);
 public record ScenarioDescriptor(string Id, string Version, string InputHash, ResetLevel ResetLevel,
     ThreadAffinity Affinity, bool IsAsync, string CompletedWorkDefinition, IReadOnlyList<string> Variants,
     IReadOnlyList<string>? MutationScopes=null,IReadOnlyDictionary<string,int>? MutationInvocationsPerOperation=null);
 public record RunRequest(string ExecutionId, string RunId, string BlockId, string ScenarioId, string Variant,
     int OperationCount, int WarmupBatches, bool ResetAfterWarmup, bool MeasureThreadAllocation,
     long ExpectedEpoch, TargetIdentity Target, DateTimeOffset Deadline,string? ExpectedMethodScope=null,IReadOnlyList<string>? ExpectedCallerScopes=null,
-    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RetainIndividualLatencies=false);
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RetainIndividualLatencies=false,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ulong? ProcessorAffinityMask=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] WarmupPolicy? WarmupPolicy=null);
 public record IndividualLatencyVector(string ObserverIdentity,string ObservationType,long Frequency,IReadOnlyList<long> ElapsedTicks,
     string Meaning="One completed operation per timer interval; observer costs and waiting remain included; no assumed overhead subtraction.");
 public record BatchTelemetry(int Gen0Collections,int Gen1Collections,int Gen2Collections,long HeapSizeBytes,long FragmentedBytes,
@@ -59,7 +106,8 @@ public record Measurement(string ExecutionId, string RunId, string BlockId, stri
     long? ThreadAllocationBytes, int StartThreadId, int EndThreadId, bool Correct, string? Failure,
     string InputHash, string ScenarioVersion, bool Quiescent = true,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IndividualLatencyVector? IndividualLatencies=null,
-    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] BatchTelemetry? Telemetry=null)
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] BatchTelemetry? Telemetry=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] WarmupSettlementEvidence? WarmupSettlement=null)
 {
     public double ElapsedNanoseconds => ((double)(EndTicks - StartTicks)) * 1e9 / Frequency;
     public double NanosecondsPerOperation => ElapsedNanoseconds / CompletedOperations;
@@ -81,7 +129,9 @@ public record ExperimentPlan(string Id, string ScenarioId, string ScenarioVersio
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DiagnosticWindowPolicy? DiagnosticWindows=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CompilationControlBinding? CompilationControl=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? TargetRuntimeVersion=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkLoadMode? ExpectedLoad=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkLoadMode? ExpectedLoad=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] QuietGatePolicy? QuietGate=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] WarmupPolicy? WarmupPolicy=null);
 public record CompilationControlBinding(string ResultId,long Revision,string RecordHash,string ArtifactId,string ArtifactHash);
 public record FrozenBaseline(string Id,long Revision,string Hash,string? AliasId=null,long? AliasRevision=null,string? AliasHash=null,
     string SamplingPolicy="fresh_matched_control_runs");
@@ -97,7 +147,9 @@ public record Comparison(string Id, string Estimator, EffectClass EffectClass, s
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? BaselineMean=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? CandidateMean=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] double? SpeedupRatio=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BenchmarkQualitySummary? BenchmarkQuality=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CycleComparisonSummary? ThreadCycles=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] bool? ZeroOverlap=null);
 public record NotebookRecord(string Id, string Kind, long Revision, string Hash, string Json,
     DateTimeOffset CreatedAt);
 public record Page<T>(IReadOnlyList<T> Rows, bool Truncated, string? NextCursor);

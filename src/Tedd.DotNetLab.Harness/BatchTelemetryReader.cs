@@ -76,6 +76,14 @@ internal sealed class BatchTelemetrySession : IDisposable
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern bool QueryThreadCycleTime(nint threadHandle, out ulong cycleTime);
 
+    internal static bool TryQueryCurrentThreadCycles(out ulong cycles)
+    {
+        if (OperatingSystem.IsWindows())
+            return QueryThreadCycleTime(WindowsCurrentThreadPseudoHandle, out cycles);
+        cycles = 0;
+        return false;
+    }
+
     [DllImport("libc", EntryPoint = "clock_gettime", SetLastError = true)]
     private static extern int ClockGetTime(int clockId, out Timespec tp);
 

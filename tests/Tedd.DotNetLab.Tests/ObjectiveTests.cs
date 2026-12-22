@@ -79,14 +79,33 @@ public sealed class ObjectiveTests
         Assert.Equal(ParetoRelation.Unresolved,ObjectiveEngine.Pareto([Benefit(),effect]));
     }
     [Fact,Case("UT-STAT-008","FR-033,FR-034","M6","Unit")]
-    public void ZeroAllocationVariance_RemainsDescriptiveWithoutEpsilonOrConfidenceGuarantee()
+    public void ZeroAllocationGuardrail_ExactZeroEqualsZero_EstablishesEquivalenceWhileNonZeroConstantRemainsDegenerate()
     {
         var policy=Allocation(); var zeros=new double[10];
-        var effect=ObjectiveEngine.Evaluate(policy,new(),Pairs(policy,zeros,zeros),true);
+        var family=new AnalysisPolicy(FamilySize:2);
+        var effect=ObjectiveEngine.Evaluate(policy,family,Pairs(policy,zeros,zeros),true);
         Assert.Equal(0,effect.Effect); Assert.Equal("bytes/operation",effect.EffectUnit);
-        Assert.Null(effect.DifferenceInterval); Assert.Null(effect.TostP); Assert.False(effect.NonInferiorityPassed);
-        Assert.Contains("degenerate_variance",effect.ReasonCodes);
-        Assert.False(ObjectiveEngine.Promotion([Benefit(),effect],true).Eligible);
+        Assert.Equal(EffectClass.EquivalentWithinMargin,effect.EffectClass);
+        Assert.Equal("usable",effect.Quality);
+        Assert.NotNull(effect.DifferenceInterval);
+        Assert.Equal(0,effect.DifferenceInterval!.Lower);
+        Assert.Equal(0,effect.DifferenceInterval.Upper);
+        Assert.True(effect.NonInferiorityPassed);
+        Assert.True(effect.EquivalencePassed);
+        Assert.Contains("exact_zero_difference_all_blocks",effect.ReasonCodes);
+        Assert.True(ObjectiveEngine.Promotion([Benefit(family),effect],true).Eligible);
+        Assert.Equal(ParetoRelation.CandidateDominates,ObjectiveEngine.Pareto([Benefit(family),effect]));
+
+        // Non-zero constant delta (e.g., +0.5 B/op in every block) still reports degenerate_variance.
+        var constantDelta=ObjectiveEngine.Evaluate(policy,new(),Pairs(policy,zeros,Enumerable.Repeat(0.5,10).ToArray()),true);
+        Assert.Contains("degenerate_variance",constantDelta.ReasonCodes);
+        Assert.Equal(EffectClass.Inconclusive,constantDelta.EffectClass);
+        Assert.False(constantDelta.NonInferiorityPassed);
+
+        // Positive-ratio timing metric with identical blocks still reports degenerate_variance.
+        var constCost=ObjectiveEngine.Evaluate(Cost(),new(),Pairs(Cost(),Enumerable.Repeat(100d,10).ToArray(),Enumerable.Repeat(100d,10).ToArray()),true);
+        Assert.Contains("degenerate_variance",constCost.ReasonCodes);
+        Assert.False(constCost.NonInferiorityPassed);
     }
     [Fact,Case("UT-STAT-014","FR-034,FR-055","M6","Unit")]
     public void GuardrailConfidenceEndpoint_ExactlyAtHarmMargin_DoesNotPass()

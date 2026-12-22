@@ -20,6 +20,16 @@ public record AllocationTypeStackSummary(string TypeName,long SampledBytes,long 
 public record AllocationStackEvidence(long TotalSampledBytes,long TotalTicks,IReadOnlyList<AllocationTypeStackSummary> Types,IReadOnlyList<string> Warnings,
     string Semantics="sampled_trigger_type_not_exact_ledger");
 
+public record ThreadTopMethod(string FrameId,string Name,long SelfCount,long InclusiveCount);
+public record ThreadTopAllocation(string TypeName,long SampledBytes,long TickCount);
+public record ThreadStackSummary(int ThreadId,string? ThreadName,long SampleCount,double SampleShare,long ActiveSampleCount,
+    long AllocationSampledBytes,long AllocationTicks,IReadOnlyList<ThreadTopMethod> TopMethods,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ThreadTopAllocation>? TopAllocations=null);
+public record ThreadStackSlice(int ThreadId,string? ThreadName,long ObservedSamples,IReadOnlyList<SampledMethod> Methods,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SampledCallEdge>? Edges=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] AllocationStackEvidence? AllocationEvidence=null);
+public record MarkerWindowFilter(string ProviderName,string? EventName=null,double? MinimumDurationMilliseconds=null,double PaddingMilliseconds=2.0);
+
 public static class StackFrameClassifier
 {
     private static readonly SearchValues<string> IdleNameSearch = SearchValues.Create(
@@ -153,12 +163,12 @@ public sealed class StackAccumulator(int maximumMethods=10000,int maximumDepth=2
         for(int i=0;i<limit;i++)
         {
             var frame=stack[i];
-            if(string.IsNullOrEmpty(frame.Id)||frame.Resolution is not ("managed_rundown" or "unresolved"))
+            if(string.IsNullOrEmpty(frame.Id)||frame.Resolution is not ("managed_rundown" or "native_export" or "native_local_pdb" or "native_module_rva" or "unresolved"))
                 throw new LabException("invalid_stack","Frame identity or resolution convention is invalid.");
-            bool isResolved=frame.Resolution=="managed_rundown";
+            bool isResolved=frame.Resolution is "managed_rundown" or "native_export" or "native_local_pdb";
             if(isResolved&&string.IsNullOrWhiteSpace(frame.Name))
                 throw new LabException("invalid_stack","Resolved frames require retained metadata names.");
-            if(!isResolved&&frame.Name is not null)
+            if(frame.Resolution=="unresolved"&&frame.Name is not null)
                 throw new LabException("invalid_stack","Unresolved frames cannot contain a guessed symbol name.");
             frames++;
             if(isResolved) resolved++; else warnings.Add("unresolved_stack_frames");

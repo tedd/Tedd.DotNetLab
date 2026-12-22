@@ -26,6 +26,8 @@ public static class Policies
             throw new LabException("invalid_plan", "Single-variant plans cannot be confirmatory, factorial, or bound to a baseline.");
         Validate(plan.Analysis);
         Validate(Metrics.Primary(plan));
+        plan.QuietGate?.Validate();
+        plan.WarmupPolicy?.Validate();
         if(plan.DiagnosticWindows is { } windows&&(!double.IsFinite(windows.ResidualToleranceMilliseconds)||windows.ResidualToleranceMilliseconds is <=0 or >10||
             windows.ParserVersion!="traceevent-runtime/3"||windows.WindowAlgorithm!="target-clock-window/v1"))
             throw new LabException("invalid_plan","Unsupported diagnostic parser/window algorithm or invalid frozen clock tolerance.");
@@ -51,7 +53,7 @@ public static class Policies
         }
         int comparisons=(plan.Factorial is null?Math.Max(0,plan.Variants.Count-1):6)*(1+guardrails.Count(p=>!p.DescriptiveOnly));
         if(plan.Analysis.FamilySize<comparisons)
-            throw new LabException("invalid_plan","Comparison family must cover every inferential arm and metric.");
+            throw new LabException("invalid_plan",$"analysis.family_size ({plan.Analysis.FamilySize}) must be at least {comparisons} to cover all inferential variant arms and guardrails.");
         if (plan.IndependentBlocks && string.IsNullOrWhiteSpace(plan.IndependenceJustification))
             throw new LabException("invalid_plan", "Independence requires an explicit justification.");
         if (plan.Confirmatory && (!plan.IndependentBlocks || plan.Profile != "quiet-validation"))
@@ -112,7 +114,7 @@ public static class Policies
 public static class Profiles
 {
     public static IReadOnlyList<string> Names { get; } = new[]
-        { "quiet-validation", "baseline-context", "cpu-diagnostic", "allocation-diagnostic", "targeted-probes", "runtime-metrics-context", "jit-and-contention-diagnostic" };
+        { "quiet-validation", "baseline-context", "cpu-diagnostic", "allocation-diagnostic", "targeted-probes", "runtime-metrics-context", "jit-and-contention-diagnostic", "responsiveness-diagnostic" };
     public static CaptureProfile Resolve(string name)
     {
         if (!Names.Contains(name)) throw new LabException("invalid_profile", "Unknown capture profile.");
@@ -126,6 +128,12 @@ public static class Profiles
              new("Tedd.DotNetLab-Harness", -1, 4, new Dictionary<string,string>()),
              new("System.Runtime", 0, 4, new Dictionary<string,string> { ["EventCounterIntervalSec"] = "1" })],
             32, true, ["gc", "suspension", "counters", "markers", "jit", "inlining", "contention"]);
+        if (name == "responsiveness-diagnostic") return new(name, "net10/responsiveness/1",
+            [new("Microsoft-Windows-DotNETRuntime", 1L | 0x8L | 0x10L | 0x2000L | 0x4000L | 0x10000L | 0x40000000L, 5, new Dictionary<string,string>()),
+             new("Microsoft-DotNETCore-SampleProfiler", 0, 4, new Dictionary<string,string>()),
+             new("Tedd.DotNetLab-Harness", -1, 4, new Dictionary<string,string>()),
+             new("System.Runtime", 0, 4, new Dictionary<string,string> { ["EventCounterIntervalSec"] = "1" })],
+            64, true, ["gc", "suspension", "counters", "markers", "contention", "samples", "waits", "custom_markers"]);
         var providers = new List<ProviderSpec>
         {
             new("Microsoft-Windows-DotNETRuntime", name is "cpu-diagnostic" or "allocation-diagnostic" ? 1 | 0x10 | 0x8 : 1,

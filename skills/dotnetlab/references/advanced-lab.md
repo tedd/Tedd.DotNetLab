@@ -46,8 +46,10 @@ Aggregate batch means (`ExecuteBatch(N)`) hide tail spikes and cannot establish 
 ### Per-Operation Timing (`individual_latencies`)
 1. Freeze `lab.experiment` `create_individual_latency_plan` (`scenario_id`, `scenario_version`, `input_hash`, `variant`, `operations` `<= 10000`, `warmup_batches`, optional `target_runtime_version`).
 2. Run `lab.run` `individual_latencies` (`target_id`, `expected_target_epoch`, `plan_id`, `idempotency_key`) -> poll `status`. Each observation calls `ExecuteBatch(1)` / `ExecuteBatchAsync(1)` and records elapsed duration (including timer/await boundary overhead).
-3. Read bounded slices via `lab.query`:
+3. Read compact summary quantiles (without 60+ `assembly_hashes`) or bounded slices via `lab.query`:
    ```json
+   {"request":{"view":"individual_latency_summary","run_id":"run_..."}}
+   {"request":{"view":"record","id":"run_...","include_assembly_hashes":false}}
    {"request":{"view":"individual_latency_slice","run_id":"run_...","offset":0,"count":1000}}
    ```
    Limits: **`<= 10,000` observations per run**, **`<= 1,000` per slice**.
@@ -58,9 +60,9 @@ Aggregate batch means (`ExecuteBatch(N)`) hide tail spikes and cannot establish 
 3. **Execute & Register All Pairs:** Run every declared cluster in the returned randomized arm order (one process session per cluster; matching epoch/process within a paired block, distinct PIDs across clusters; no native-profiler taint). Register **every** run via `register_quantile_harness_runs` (never drop slow sessions or substitute failed slots) -> `lab.run` `compare_quantiles` (`dataset_id`, `idempotency_key`).
 4. **Interpretation:** Whole paired clusters are resampled together to preserve within-session correlation. Fewer than 10 independent clusters yields descriptive-only output. Quantile comparisons remain exploratory with respect to `normal_build_confirmation` promotion gates.
 
-## 3. CLI Driver Fallback (`dotnetlab disasm`, `hotspots`, `inlining`, `call --wait`)
+## 3. CLI Driver Fallback (`dotnetlab disasm`, `disasm-diff`, `compare-builds`, `diff-analysis`, `hotspots`, `inlining`, `call --wait`)
 
-When MCP stdio is unavailable or an outer host lock wraps a multi-step measurement script, use the synchronous one-shot CLI diagnostics and `call` flags (no shell pipes or custom polling wrappers required):
+When MCP stdio is unavailable or an outer host lock wraps a multi-step measurement script, use the synchronous one-shot CLI diagnostics and `call` flags (all CLI verbs forward through the shared workspace controller pipe automatically when active, avoiding `controller_unavailable` lock conflicts):
 
 ```powershell
 # 1. One-shot CPU stack hotspots (self & inclusive) on a live PID or retained capture_id:
@@ -69,10 +71,17 @@ dotnet $HostDll hotspots $Workspace <pid-or-capture-id> --seconds 5 --top 20
 # 2. One-shot JIT inlining FailReason + lock contention check:
 dotnet $HostDll inlining $Workspace <pid-or-capture-or-analysis-id> --seconds 5 --filter HotMethod
 
-# 3. One-shot Tier 1 x64 JIT disassembly + codegen counters (bounds checks, SIMD ops, stack size):
+# 3. One-shot Tier 1 x64 JIT disassembly + full codegen scorecard (or offline dump / two-build diff):
 dotnet $HostDll disasm $Workspace <dll-or-build-id> "MyType:HotMethod*" --scenario <id> --variant candidate
+dotnet $HostDll disasm-diff $Workspace <baseline-dll> <candidate-dll> "MyType:HotMethod*" --scenario <id> --variant baseline
 
-# 4. Invoke any MCP tool directly with inline JSON or file (do NOT wrap in {"request":...}) and auto-poll async jobs:
+# 4. One-step A/B/A/B build comparison across scenarios (with quiet gate, physical-core affinity & native reference):
+dotnet $HostDll compare-builds $Workspace <baseline-dir> <candidate-dir> --filter "point-*" --blocks 6 --quiet-cpu 25 --affinity physical
+
+# 5. Diff two EventPipe captures or analyses (allocations, hotspots, contentions, GC):
+dotnet $HostDll diff-analysis $Workspace <baseline-ana-or-cap-id> <candidate-ana-or-cap-id> --top 20
+
+# 6. Invoke any MCP tool directly with inline JSON or file (do NOT wrap in {"request":...}) and auto-poll async jobs:
 dotnet $HostDll call $Workspace lab.discover --request '{"action":"profiles"}'
 dotnet $HostDll call $Workspace lab.run --request-file D:\Workspaces\AI\run.json --wait
 ```

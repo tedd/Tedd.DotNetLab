@@ -16,9 +16,12 @@ public static class BenchmarkQualityEvaluator
             return new TimingNoiseMetrics(0, null, null, null, null, 0, null, null, 0, 0, 0, 0, null, null);
 
         int gen0 = 0, gen1 = 0, gen2 = 0, migrations = 0;
+        bool? warmupConverged = null;
         var preemptionRatios = new List<double>();
         foreach (var m in measurements)
         {
+            if (m.WarmupSettlement is { } ws)
+                warmupConverged = warmupConverged.HasValue ? (warmupConverged.Value && ws.Settled) : ws.Settled;
             if (m.Telemetry is { } t)
             {
                 gen0 += Math.Max(0, t.Gen0Collections);
@@ -99,7 +102,7 @@ public static class BenchmarkQualityEvaluator
             totalOutliers,
             totalSamples > 0 ? Round4((double)totalOutliers / totalSamples) : null,
             Round4(worstDrift),
-            gen0, gen1, gen2, migrations, null, null);
+            gen0, gen1, gen2, migrations, null, warmupConverged);
     }
 
     public static TimingNoiseMetrics ComputeTimingMetrics(
@@ -212,7 +215,8 @@ public static class BenchmarkQualityEvaluator
         CoordinationEvidence coordination,
         IReadOnlyList<ExternalProcessLoad> topExternalProcesses,
         MonitorOverheadEvidence overhead,
-        bool isIndividualLatency = false)
+        bool isIndividualLatency = false,
+        QuietGateEvidence? quietGate = null)
     {
         var causes = new List<NoiseCause>();
         int hostPenalty = 0;
@@ -426,17 +430,29 @@ public static class BenchmarkQualityEvaluator
         double externalIoMbSec = host.SystemIoMegabytesPerSecond.HasValue
             ? Math.Max(0.0, host.SystemIoMegabytesPerSecond.Value - (host.TargetIoMegabytesPerSecond ?? 0.0))
             : 0.0;
-        if (quiet && (externalIoMbSec > 100.0 || host.PsiIoStallPercent is > 10.0))
+        if (quiet && (externalIoMbSec > 100.0 || host.PsiIoStallPercent is > 10.0 || host.DiskQueueLength is > 4.0))
         {
-            int penalty = externalIoMbSec > 300.0 || host.PsiIoStallPercent is > 25.0 ? 15 : 8;
+            int penalty = externalIoMbSec > 300.0 || host.PsiIoStallPercent is > 25.0 || host.DiskQueueLength is > 12.0 ? 15 : 8;
             string ioMeasured = host.PsiIoStallPercent is > 10.0
                 ? $"PSI I/O stall {host.PsiIoStallPercent.Value:F1}%"
-                : $"{externalIoMbSec:F1} MiB/s external system I/O";
+                : host.DiskQueueLength is > 4.0
+                    ? $"Disk queue depth {host.DiskQueueLength.Value:F1}"
+                    : $"{externalIoMbSec:F1} MiB/s external system I/O";
             AddCause(
                 "disk_io_contention", penalty >= 15 ? "medium" : "low", penalty, isHost: true,
                 ioMeasured, "<= 100 MiB/s external I/O",
                 "Heavy background disk/file I/O occurred during the run (e.g., AV scan, indexing, or builds).",
                 "Wait for background disk activity to settle before re-running.");
+        }
+
+        if (quiet && host.GpuBusyPercent is > 50.0)
+        {
+            int penalty = host.GpuBusyPercent.Value >= 80.0 ? 12 : 6;
+            AddCause(
+                "gpu_contention", penalty >= 12 ? "medium" : "low", penalty, isHost: true,
+                $"{host.GpuBusyPercent.Value:F1}% GPU utilization", "<= 50% GPU utilization",
+                "Elevated GPU utilization was observed during a quiet run, which can perturb frame-pacing, Vulkan/DirectX, or shared thermal/power headroom.",
+                "Close competing GPU workloads before running frame-pacing or graphics captures.");
         }
 
         // 7. Controller self-overhead
@@ -580,6 +596,8 @@ public static class BenchmarkQualityEvaluator
 
         int cappedHostPenalty = Math.Min(60, hostPenalty);
         int cappedTimingPenalty = Math.Min(50, timingPenalty);
+        int hostQuietnessScore = Math.Clamp(100 - cappedHostPenalty, 0, 100);
+        int timingStabilityScore = Math.Clamp(100 - cappedTimingPenalty, 0, 100);
         int score = Math.Clamp(100 - cappedHostPenalty - cappedTimingPenalty, 0, 100);
         string rating = score switch
         {
@@ -618,13 +636,65 @@ public static class BenchmarkQualityEvaluator
             Host: host,
             Timing: timing,
             TopExternalProcesses: topExternalProcesses,
-            MonitorOverhead: overhead);
+            MonitorOverhead: overhead,
+            HostQuietnessScore: hostQuietnessScore,
+            TimingStabilityScore: timingStabilityScore,
+            QuietGate: quietGate);
+    }
+
+    public static BenchmarkQualitySummary? AnnotateEffectResolution(
+        BenchmarkQualitySummary? summary,
+        Comparison comparison)
+    {
+        if (summary is null) return null;
+        double? snr = null;
+        if (comparison.StandardError is > 0 && comparison.Ratio is > 0)
+        {
+            double rawSnr = Math.Abs(Math.Log(comparison.Ratio.Value)) / comparison.StandardError.Value;
+            if (double.IsFinite(rawSnr)) snr = Math.Round(rawSnr, 2);
+        }
+        else if (comparison.PrimaryEffect is { StandardError: > 0, Effect: { } eff } pe)
+        {
+            double numerator = pe.Policy.Scale == EffectScale.PositiveRatio && eff > 0
+                ? Math.Abs(Math.Log(eff))
+                : Math.Abs(eff);
+            double rawSnr = numerator / pe.StandardError.Value;
+            if (double.IsFinite(rawSnr)) snr = Math.Round(rawSnr, 2);
+        }
+
+        bool effectResolved = comparison.EffectClass is EffectClass.Improved or EffectClass.Regressed
+            && snr is >= 5.0
+            && comparison.DifferenceP is < 0.001;
+
+        string? resolutionNote = null;
+        bool effectiveRerun = summary.RerunRecommended;
+        string updatedSummary = summary.Summary;
+        if (effectResolved && summary.RerunRecommended)
+        {
+            double mag = comparison.SpeedupRatio ?? comparison.Ratio ?? 1.0;
+            resolutionNote = $"Host environment had elevated noise (host quietness {summary.HostQuietnessScore ?? summary.Score}/100), so exact magnitude may vary; however, the paired effect ({mag:F2}x, SNR={snr!.Value:F1}, p={comparison.DifferenceP!.Value:G3}) is decisively resolved above host noise. Re-run on a quiet host only if precise magnitude is required.";
+            updatedSummary = $"{summary.Summary} [Effect resolved above host noise: SNR={snr.Value:F1}, p={comparison.DifferenceP.Value:G3}.]";
+        }
+        else if (effectResolved)
+        {
+            resolutionNote = $"Paired effect is strongly resolved above timing noise (SNR={snr!.Value:F1}, p={comparison.DifferenceP!.Value:G3}).";
+        }
+
+        return summary with
+        {
+            SignalToNoiseRatio = snr,
+            EffectResolvedAboveNoise = snr.HasValue ? effectResolved : null,
+            ResolutionNote = resolutionNote,
+            RerunRecommended = effectiveRerun,
+            Summary = updatedSummary
+        };
     }
 
     public static HostStatusSnapshot BuildHostStatus(
         HostNoiseResult sample,
         int sampleMs,
-        MeasurementLockStatus lockStatus)
+        MeasurementLockStatus lockStatus,
+        CpuTopologySummary? topology = null)
     {
         var host = sample.Host;
         double sysCpu = host.SystemCpuPercent ?? 0;
@@ -664,7 +734,8 @@ public static class BenchmarkQualityEvaluator
             advisories,
             lockStatus.ActiveHolder,
             lockStatus.ActiveConcurrentRuns,
-            lockStatus.MachineMutexHeld);
+            lockStatus.MachineMutexHeld,
+            topology);
     }
 
     private static string BuildSummary(

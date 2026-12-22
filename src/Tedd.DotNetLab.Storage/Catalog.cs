@@ -149,25 +149,76 @@ public sealed partial class Catalog : IDisposable
     }
     private static NotebookRecord ReadRecord(SqliteDataReader r) =>
         new(r.GetString(0), r.GetString(1), r.GetInt64(2), r.GetString(3), r.GetString(4), DateTimeOffset.Parse(r.GetString(5)));
-    public Page<NotebookRecord> List(string kind, int limit = 100, string? cursor = null,bool includeOversizedFirst=false,
-        string? prefix=null,IReadOnlyList<string>? investigationTargetKeys=null)
+    public IReadOnlyList<string> ListKnownRepositories(int limit=256)
+    {
+        if (limit is < 1 or > 1000) throw new LabException("resource_limit", "Repository list limit must be 1..1000.");
+        using var db = Open();
+        using var command = Command(db, null, """
+            SELECT DISTINCT json_extract(r.Json, '$.repository') AS repo
+            FROM Record r
+            WHERE r.Kind IN ('investigation', 'work_item')
+              AND r.Revision = (SELECT MAX(s.Revision) FROM Record s WHERE s.Id = r.Id)
+              AND json_extract(r.Json, '$.repository') IS NOT NULL
+              AND length(trim(json_extract(r.Json, '$.repository'))) > 0
+            ORDER BY repo
+            LIMIT $limit
+            """, ("$limit", limit));
+        using var reader = command.ExecuteReader();
+        var repos = new List<string>();
+        while (reader.Read())
+        {
+            if (!reader.IsDBNull(0)) repos.Add(reader.GetString(0));
+        }
+        return repos;
+    }
+
+    public Page<NotebookRecord> List(string kind, int limit = 100, string? cursor = null, bool includeOversizedFirst = false,
+        string? prefix = null, IReadOnlyList<string>? investigationTargetKeys = null,
+        string? repository = null, IReadOnlyList<string>? statuses = null, string sort = "id", int maxPageBytes = 60000)
     {
         if (limit is < 1 or > 1000) throw new LabException("resource_limit", "Page limit must be 1..1000.");
-        string after = "";
+        if (sort is not ("id" or "recent" or "priority"))
+            throw new LabException("invalid_request", "sort must be one of: id, recent, priority.");
+
+        string afterId = "";
+        string? afterCreatedAt = null;
+        long? afterPriority = null;
         if (cursor is not null)
         {
             NotebookRecord anchor;
-            try { anchor=Get(cursor); }
-            catch(LabException error) when(error.Code=="record_not_found")
-            { throw new LabException("invalid_cursor","Cursor anchor is unknown or no longer retained."); }
-            if (anchor.Kind != kind || prefix is not null && !anchor.Id.StartsWith(prefix,StringComparison.Ordinal))
+            try { anchor = Get(cursor); }
+            catch (LabException error) when (error.Code == "record_not_found")
+            { throw new LabException("invalid_cursor", "Cursor anchor is unknown or no longer retained."); }
+            if (anchor.Kind != kind || (prefix is not null && !anchor.Id.StartsWith(prefix, StringComparison.Ordinal)))
                 throw new LabException("invalid_cursor", "Cursor belongs to another view.");
-            after = anchor.Id;
+            afterId = anchor.Id;
+            if (sort is "recent" or "priority")
+                afterCreatedAt = anchor.CreatedAt.ToString("O");
+            if (sort == "priority")
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(anchor.Json);
+                afterPriority = doc.RootElement.TryGetProperty("priority", out var pri) && pri.ValueKind == System.Text.Json.JsonValueKind.Number
+                    ? pri.GetInt64() : 0L;
+            }
         }
+
+        string cursorClause = sort switch
+        {
+            "recent" => "AND ($afterCreatedAt IS NULL OR r.CreatedAt < $afterCreatedAt OR (r.CreatedAt = $afterCreatedAt AND r.Id < $afterId))",
+            "priority" => "AND ($afterCreatedAt IS NULL OR COALESCE(CAST(json_extract(r.Json,'$.priority') AS INTEGER),0) < $afterPriority OR (COALESCE(CAST(json_extract(r.Json,'$.priority') AS INTEGER),0) = $afterPriority AND (r.CreatedAt < $afterCreatedAt OR (r.CreatedAt = $afterCreatedAt AND r.Id > $afterId))))",
+            _ => "AND r.Id > $afterId"
+        };
+        string orderClause = sort switch
+        {
+            "recent" => "ORDER BY r.CreatedAt DESC, r.Id DESC",
+            "priority" => "ORDER BY COALESCE(CAST(json_extract(r.Json,'$.priority') AS INTEGER),0) DESC, r.CreatedAt DESC, r.Id ASC",
+            _ => "ORDER BY r.Id"
+        };
+
         using var db = Open();
-        using var command = Command(db, null, """
+        using var command = Command(db, null, $"""
             SELECT r.Id,r.Kind,r.Revision,r.Hash,r.Json,r.CreatedAt FROM Record r
-            WHERE r.Kind=$kind AND r.Id>$after
+            WHERE r.Kind=$kind {cursorClause}
             AND ($prefix IS NULL OR substr(r.Id,1,length($prefix))=$prefix)
             AND r.Revision=(SELECT MAX(s.Revision) FROM Record s WHERE s.Id=r.Id)
             AND ($targetKeys IS NULL OR EXISTS (
@@ -175,9 +226,16 @@ public sealed partial class Catalog : IDisposable
                 WHERE key.value=json_extract(r.Json,'$.area')
                 OR key.value IN (SELECT value FROM json_each(r.Json,'$.target_keys'))
             ))
-            ORDER BY r.Id LIMIT $limit
-            """, ("$kind", kind), ("$after", after), ("$limit", limit + 1), ("$prefix", prefix),
-            ("$targetKeys", investigationTargetKeys is null?null:Wire.Serialize(investigationTargetKeys)));
+            AND ($repository IS NULL OR json_extract(r.Json,'$.repository')=$repository)
+            AND ($statuses IS NULL OR json_extract(r.Json,'$.status') IN (SELECT value FROM json_each($statuses))
+                OR json_extract(r.Json,'$.state') IN (SELECT value FROM json_each($statuses)))
+            {orderClause} LIMIT $limit
+            """,
+            ("$kind", kind), ("$afterId", afterId), ("$afterCreatedAt", afterCreatedAt), ("$afterPriority", afterPriority),
+            ("$limit", limit + 1), ("$prefix", prefix),
+            ("$targetKeys", investigationTargetKeys is null ? null : Wire.Serialize(investigationTargetKeys)),
+            ("$repository", repository),
+            ("$statuses", statuses is null ? null : Wire.Serialize(statuses)));
         using var reader = command.ExecuteReader();
         var rows = new List<NotebookRecord>();
         int bytes = 0;
@@ -185,8 +243,8 @@ public sealed partial class Catalog : IDisposable
         while (reader.Read())
         {
             var row = ReadRecord(reader);
-            int size = System.Text.Encoding.UTF8.GetByteCount(Wire.Serialize(row));
-            if (rows.Count == limit || bytes + size > 60000 && !(includeOversizedFirst && rows.Count==0))
+            int size = maxPageBytes > 0 ? System.Text.Encoding.UTF8.GetByteCount(Wire.Serialize(row)) : 0;
+            if (rows.Count == limit || (maxPageBytes > 0 && bytes + size > maxPageBytes && !(includeOversizedFirst && rows.Count == 0)))
             {
                 if (rows.Count == 0) throw new LabException("resource_limit", "Record requires artifact retrieval.");
                 truncated = true;

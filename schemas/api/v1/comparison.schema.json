@@ -479,6 +479,41 @@
           "items": {
             "type": "string"
           }
+        },
+        "host_quietness_score": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "timing_stability_score": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "signal_to_noise_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "effect_resolved_above_noise": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "resolution_note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -493,6 +528,49 @@
         "top_causes"
       ],
       "additionalProperties": false,
+      "default": null
+    },
+    "thread_cycles": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "baseline_mean_cycles": {
+          "type": "number"
+        },
+        "candidate_mean_cycles": {
+          "type": "number"
+        },
+        "ratio": {
+          "type": "number"
+        },
+        "change_percent": {
+          "type": "number"
+        },
+        "zero_overlap": {
+          "type": "boolean"
+        },
+        "paired_blocks": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "baseline_mean_cycles",
+        "candidate_mean_cycles",
+        "ratio",
+        "change_percent",
+        "zero_overlap",
+        "paired_blocks"
+      ],
+      "additionalProperties": false,
+      "default": null
+    },
+    "zero_overlap": {
+      "type": [
+        "boolean",
+        "null"
+      ],
       "default": null
     }
   },

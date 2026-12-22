@@ -125,15 +125,19 @@ try
         return;
     }
     string[] effectiveArgs=(string[])args.Clone();
-    if(command is "disasm" or "import"&&effectiveArgs.Length>=3&&File.Exists(effectiveArgs[2]))
+    if(command is "disasm" or "import" or "compare-builds" or "screen" or "launch-capture" && effectiveArgs.Length>=3 && (File.Exists(effectiveArgs[2])||Directory.Exists(effectiveArgs[2])))
         effectiveArgs[2]=Path.GetFullPath(effectiveArgs[2]);
+    if(command is "compare-builds" or "screen" && effectiveArgs.Length>=4 && (File.Exists(effectiveArgs[3])||Directory.Exists(effectiveArgs[3])))
+        effectiveArgs[3]=Path.GetFullPath(effectiveArgs[3]);
     string? stdIn=null;
     if(command=="call"&&effectiveArgs.Length>=3)
     {
         stdIn=await CliCommands.ReadCallBodyAsync(effectiveArgs);
     }
-    var forwarded=command=="call"&&effectiveArgs.Length>=3
-        ?await SharedController.ForwardCliAsync(workspace,CliCommands.NormalizeCallArgsForForward(effectiveArgs),stdIn)
+    bool alwaysShareController=command is "call" or "disasm" or "hotspots" or "allocations" or "inlining" or "capture"
+        or "import" or "compare-builds" or "screen" or "launch-capture" or "diff-analysis";
+    var forwarded=alwaysShareController
+        ?await SharedController.ForwardCliAsync(workspace,command=="call"&&effectiveArgs.Length>=3?CliCommands.NormalizeCallArgsForForward(effectiveArgs):effectiveArgs,stdIn)
         :await SharedController.TryForwardCliAsync(workspace,effectiveArgs,stdIn);
     if(forwarded is not null)
     {

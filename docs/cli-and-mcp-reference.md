@@ -42,14 +42,18 @@ dotnetlab uninstall [all|codex|claude|cursor|antigravity] [options]
 | `dotnetlab serve <workspace> [--enable-native-extension]` | Runs a dedicated single-client stdio MCP server with exclusive catalog ownership. |
 | `dotnetlab init <workspace>` | Initializes `<workspace>` (`catalog.sqlite`, schema v5, resource policy) and prints its canonical root. |
 | `dotnetlab compatibility` | Prints build pins, controller runtime state, dependency hashes, and platform feature matrix without opening a workspace. |
-| `dotnetlab profiles` | Lists built-in diagnostic/capture profiles (`quiet-validation`, `baseline-context`, `cpu-diagnostic`, `allocation-diagnostic`, `runtime-metrics-context`, `targeted-probes`). |
+| `dotnetlab profiles` | Lists built-in diagnostic/capture profiles (`quiet-validation`, `baseline-context`, `cpu-diagnostic`, `allocation-diagnostic`, `runtime-metrics-context`, `jit-and-contention-diagnostic`, `responsiveness-diagnostic`, `targeted-probes`). |
 | `dotnetlab schema <name>` | Prints a versioned JSON Schema (`measurement`, `plan`, `comparison`, `capabilities`, `error`, etc.) without opening a workspace. |
 | `dotnetlab call <workspace> <tool> [--request <json>\|--request-file <path>] [--wait]` | Invokes any MCP tool (`lab.discover`/`lab_discover`, `lab.inspect`, `lab.experiment`, `lab.run`, `lab.query`, `lab.compare`, `lab.patch`) from CLI via `--request`, `--request-file`, or `stdin`, optionally polling accepted operations to terminal completion with `--wait`. |
 | `dotnetlab capture <workspace> <pid> <profile> <seconds>` | Convenience command: captures an EventPipe trace from `<pid>`. |
 | `dotnetlab hotspots <workspace> <pid-or-capture-id> [--profile <name>] [--seconds <n>] [--ranking self\|inclusive\|both] [--top <n>] [--exclude-idle] [--exclude-framework] [--exclude <pattern>]` | One-shot CPU/allocation hotspot analysis: captures (if given a PID), runs stack analysis, and prints top `self`/`inclusive` hotspots (optionally excluding idle/wait frames, `.NET` framework frames, or custom substrings). |
 | `dotnetlab allocations <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--top <n>] [--no-stacks]` | One-shot allocation type & call-stack analysis (`allocation-diagnostic`): captures (if given a PID), aggregates top allocated types, and runs symbolized allocation stack analysis. |
 | `dotnetlab inlining <workspace> <pid-or-capture-or-analysis-id> [--seconds <n>] [--filter <substr>] [--all] [--top <n>]` | One-shot JIT inlining `FailReason` and lock-contention analysis (`jit-and-contention-diagnostic`). |
-| `dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [--scenario <id>] [--variant <name>] [--method <substr>] [--tier <tier>]` | One-shot Tier 1 x64 JIT disassembly (`capture_jit_disasm`): warms Tiered PGO and prints codegen counters (`bounds_check_count`, `simd_instruction_count`, `stack_alloc_bytes`) plus assembly. |
+| `dotnetlab disasm <workspace> <dll-or-build-id> <method-filter> [options]` | One-shot Tier 1 x64 JIT disassembly (`capture_jit_disasm`) with guaranteed Tier 1 warmup retry, full codegen scorecard (`prolog_zeroing_bytes`, `bounds_check_count`, `cast_helper_count`, `gettype_call_count`, `write_barrier_count`, `simd_instruction_count`, `top_inlined_callees`), `--args` CLI support, `--scorecard`, and `--diff <candidate>` two-build diffing. |
+| `dotnetlab compare-builds <workspace> <baseline> <candidate> [options]` | One-step randomized interleaved `A/B/A/B` build suite comparison (`compare_builds`) across harness DLLs or CLI executables, with default quiet-CPU gating, physical-core/CCD affinity, thread cycle ratios, and optional `--reference <native-exe>` ratios. |
+| `dotnetlab screen <workspace> --pid <pid> --scenario <id> [options]` | Low-ceremony randomized screening pass (`screen`) with auto-calibrated operations, AutoSettle warmup, quiet-CPU gating, and persisted `screen_result` evidence IDs. |
+| `dotnetlab launch-capture <workspace> <exe-or-dll> <profile> <seconds> [options]` | Launches a `.NET` target directly under EventPipe (`launch_capture`) with immediate, `--delay-ms`, `--stdout-regex`, `--event-provider`/`--event-name`, or `--gc-spike-ms` triggers and clean `completed_partial` exit handling. |
+| `dotnetlab diff-analysis <workspace> <baseline-id> <candidate-id> [options]` | Duration-normalized EventPipe diff (`compare_analyses`) across two trace analyses, stack analyses, or captures, ranking top improvements and regressions. |
 | `dotnetlab import <workspace> <path> <media-type>` | Imports a local file (such as a `.dll`, `.json`, `.diff`, or `.nettrace`) into the content-addressed workspace store and prints its `Artifact` record. |
 | `dotnetlab backup <workspace>` | Creates a verified consistent SQLite backup of the workspace catalog. |
 | `dotnetlab checkpoint <workspace> [--truncate]` | Checkpoints the SQLite WAL journal (optionally truncating the WAL file). |
@@ -66,7 +70,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 
 | `action` | Purpose |
 | --- | --- |
-| `workspace` | Returns workspace identity, schema version, and active `WorkspacePolicyRevision` resource limits. |
+| `workspace` | Returns workspace identity, schema version, inferred `default_repository`, `known_repositories`, and active `WorkspacePolicyRevision` resource limits. |
 | `compatibility` | Returns build pins, controller runtime compatibility, dependency hashes, and platform matrix (optionally including retained observations for `target_id`). |
 | `profiles` | Lists diagnostic/capture profiles, EventPipe provider configurations, and data classes. |
 | `targets` | Discovers local `.NET` processes with accessible diagnostic pipes and binds `(target_id, pid, start_time_utc_ticks)`. |
@@ -74,13 +78,15 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 | `scenarios` | Performs a cooperative harness handshake with `target_id`, returning registered scenario IDs, versions, input hashes, variants, and runtime footprint (supports optional `filter`, `limit`, and `cursor`). |
 | `profiler` | Queries the loaded CoreCLR native profiler handshake (`ICorProfilerInfo12`, startup vs. attach, inliner handling, active epoch). |
 | `lock_status` | Probes (or optionally waits on) the machine-wide measurement mutex and reports active holder metadata (`active_holder`) and active concurrent `under_load` runs. |
-| `host_status` | Samples host CPU load, memory pressure, power/CPU throttling, top busy external processes, and lock availability over a short bounded window (`sample_milliseconds`, default `150`, range `50..1000`) to check if the host is quiet before running or re-running benchmarks. |
+| `host_status` | Samples host CPU load, memory pressure, GPU/disk queue pressure, power/CPU throttling, CPU topology (`cpu_topology`: physical cores, SMT, LLC/CCD masks), top busy external processes, and lock availability over a short bounded window (`sample_milliseconds`, default `150`, range `50..1000`). |
 
 ### 2. `lab.inspect` — Records, Stored Assemblies, and Live Disassembly
 
 | `action` | Purpose |
 | --- | --- |
-| `record` / `artifact` | Reads an immutable/versioned catalog record or artifact metadata descriptor. |
+| `record` / `artifact` | Reads an immutable/versioned catalog record (supports `include_assembly_hashes: false` / `compact: true`) or artifact metadata descriptor. |
+| `jit_disasm_diff` | Diffs two retained `jit_disasm_result` records across matched methods (code size, stack frame, prolog zeroing, bounds checks, casts, write barriers, SIMD, inlined callees, regression flags) and persists a `jit_disasm_diff` record. |
+| `score_disasm_file` | Parses and scores an existing offline `.dasm` text file without launching a target process. |
 | `methods` | Lists managed methods, tokens, MVIDs, and signatures in an imported `.dll` PE image. |
 | `il` | Disassembles stored CIL instructions and exception clauses for a method token in an imported `.dll`. |
 | `native` | Captures a verified snapshot of JIT-compiled x64 machine code tiers from a live profiled target. |
@@ -92,10 +98,10 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 | `action` | Purpose |
 | --- | --- |
 | `create_hypothesis` / `revise_hypothesis` | Records falsifiable mechanism claims and quantitative predictions in the experiment ledger. |
-| `create_work_item` / `revise_work_item` | Tracks investigation questions and DAG dependencies (rejecting cycles). |
-| `record_investigation` | Claims or revises an area and approach, with notes, evidence references, and a pull request link. |
+| `create_work_item` / `revise_work_item` | Tracks repository-scoped investigation questions and DAG dependencies (rejecting cycles). `revise_work_item` supports partial patch updates plus `append_dependencies` and `append_evidence_ids`. |
+| `record_investigation` | Claims or revises a repository-scoped area and approach (up to 160 chars), with notes, evidence references, `target_keys`, and optional PR link. |
 | `create_candidate` / `record_decision` | Registers optimization candidates and records evidence-backed adoption/rejection decisions. |
-| `create_plan` | Freezes an experiment plan (1-variant non-confirmatory diagnostic/exploratory runs, 2-arm A/B, multi-variant, or $2 \times 2$ `FactorialDesign`, primary metric, guardrails, warmup, seed, optional `target_runtime_version`, and optional `expected_load`: `"quiet"` or `"under_load"`). |
+| `create_plan` | Freezes an experiment plan (1-variant diagnostic, 2-arm A/B, multi-variant, or $2 \times 2$ `FactorialDesign`, primary metric, guardrails with auto-defaulted `analysis.family_size`, `quiet_gate`, `warmup_policy`, seed, optional `target_runtime_version`, and `expected_load`). |
 | `create_quantile_plan` | Freezes a cluster-bootstrapped tail-latency quantile plan (e.g., p50, p95, p99) over paired runs or observation sets. |
 | `create_individual_latency_plan` | Freezes a per-operation individual latency capture plan. |
 | `create_baseline` / `set_baseline_alias` | Seals control runs into an immutable baseline fingerprint and binds named baseline aliases. |
@@ -110,9 +116,13 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 
 | `action` | Purpose |
 | --- | --- |
-| `start_capture` / `stop_capture` | Starts or stops a bounded EventPipe diagnostic trace capture on a target process. |
-| `analyze_capture` / `analyze_stacks` | Launches isolated `TraceWorker` parsing for GC/counter timelines or inclusive/exclusive CPU & allocation call-stack hotspots. |
-| `start` | Executes a frozen `ExperimentPlan` against a cooperative target harness (supports optional `expected_load` and `allow_concurrent` when `expected_load="under_load"`). |
+| `start_capture` / `stop_capture` | Starts or stops a bounded EventPipe diagnostic trace capture on a target process (supports `allow_early_exit`, `extra_providers`, `trigger`, and automatic host-noise quality tagging). |
+| `launch_capture` | Launches a `.NET` executable/DLL directly under EventPipe with immediate, delay, stdout-regex, custom `EventSource` marker, or GC/allocation spike triggers, retaining bounded stdio and clean `completed_partial` exit handling. |
+| `compare_builds` | Runs interleaved randomized `A/B/A/B` build comparison across up to 100 harness or CLI scenarios with default quiet-CPU gating, physical-core/CCD affinity, AutoSettle warmup, thread cycles, and optional native `reference` ratios. |
+| `screen` | Runs a low-ceremony screening pass (live two-variant target with auto-calibrated ops, or two builds) and persists a citeable `screen_result` (`promotion_eligible: false`). |
+| `capture_jit_disasm` / `compare_jit_disasm` | Captures Tier 1 x64 disassembly + full codegen scorecard (harness or arbitrary `--args` CLI target, with automatic Tier 1 warmup retry), or captures & diffs baseline vs candidate builds in one step. |
+| `analyze_capture` / `analyze_stacks` | Launches isolated `TraceWorker` parsing for GC/counter/WaitHandle/custom-marker timelines or inclusive/exclusive CPU & allocation call-stack hotspots (with per-thread summaries, thread/time/marker slicing, and local PE-export native symbol resolution). |
+| `start` | Executes a frozen `ExperimentPlan` against a cooperative target harness (auto-discovers unregistered live targets; supports optional `expected_load`, `allow_concurrent`, and `quiet_gate`). |
 | `live_benchmark` / `live_benchmark_batch` | Runs calibrated live benchmarks for one scenario or up to 32 scenarios under one measurement lock (supports optional `expected_load` and `allow_concurrent`). |
 | `benchmarkdotnet` | Runs isolated Release BenchmarkDotNet microbenchmarks with process-tree accounting, full JSON/CSV retention, and host quality scoring (supports optional `expected_load` and `allow_concurrent`). |
 | `individual_latencies` | Executes a frozen `IndividualLatencyPlan` and retains the per-operation latency vector (supports optional `expected_load` and `allow_concurrent`). |
@@ -125,9 +135,9 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 ### 5. `lab.query` — Evidence Views and Bounded Slice Retrieval
 
 Supported `view` values:
-- **Hotspots & Traces:** `hotspots` (inclusive/exclusive rankings, with optional `exclude_idle`, `exclude_framework`, and `exclude_patterns`), `sampled_method` (exact or automatic substring matching with `top_callers` and `top_callees`), `allocations` (top allocated types with optional time-window slicing and filter), `allocation_stacks` (symbolized per-type allocation call stacks from `analyze_stacks`), `metric`, `gc_timeline`, `suspensions`, `counters`, `counter_window`, `run_window`, `available_evidence`.
-- **Latencies & Native:** `individual_latency_slice`, `verify_native_trial`, `native_series_comparison`.
-- **Catalog, Quality & Chunks:** `benchmark_quality` (full 0–100 benchmark quality score, host resource delta, timing noise metrics, ranked cause breakdown, top external processes, and monitor overhead by `operation_id`, `result_id`, or `report_id`), `operation`, `investigations` (exact target keys, area, or area and approach), `record`, `history`, `artifact_slice` (reads chunked oversized MCP responses or artifacts), `controller_resources`, `operation_policy`.
+- **Hotspots, Threads & Traces:** `hotspots` (supports `thread_id`/`thread_name`/`start_milliseconds`/`end_milliseconds`, `exclude_idle`, `exclude_framework`, `exclude_patterns`), `threads` (per-thread sample & allocation summary), `sampled_method` (accepts `selector` or `filter` alias, thread/time slicing, `top_callers`, `top_callees`), `allocations`, `allocation_stacks` (accepts `type_filter` or `filter` alias, thread/time slicing), `timeline` (bucketed GC/allocation/contention/wait/marker timeline), `marker_correlation` (correlates slow custom `EventSource` frames/phases with GC pauses, allocations, contentions, and waits), `compare_analyses` (duration-normalized before/after EventPipe diff across two analyses, stack analyses, or captures), `metric`, `gc_timeline`, `suspensions`, `counters`, `counter_window`, `run_window`, `available_evidence`. All trace/stack views accept both `analysis_id` and `result_id` aliases interchangeably.
+- **Builds, Disasm, Latencies & Native:** `build_comparison` (filtered/paginated rows from `compare_builds`), `jit_disasm` (`highest_tier_only` default `true`, normalized `Tier1` filter, full scorecard), `individual_latency_summary` (compact quantiles without 60+ `assembly_hashes`), `individual_latency_slice`, `verify_native_trial`, `native_series_comparison`.
+- **Catalog, Quality & Chunks:** `benchmark_quality` (host quietness score, timing stability score, SNR `signal_to_noise_ratio`/`effect_resolved_above_noise`, `quiet_gate` contention evidence, GPU/disk queue & external process causes), `operation`, `investigations` (`repository`, `all_repositories`, `status`, `prefix`, `sort="recent"`, `compact: true`), `work_items`, `hypotheses`, `record` (`include_assembly_hashes: false`, `compact: true`), `history` (filtered & sorted), `artifact_slice`, `controller_resources`, `operation_policy`.
 
 Evidence administration is available through `dotnetlab call <workspace> <tool>`, with a JSON request on stdin. These actions are excluded from connected MCP schemas:
 

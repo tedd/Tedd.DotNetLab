@@ -78,6 +78,13 @@ public sealed partial class LabService
             long totalQueueWaitMs=0; bool anyContended=false; CoordinationHolder? firstWaitedHolder=null;
             long firstAcquiredUtcTicks=DateTimeOffset.UtcNow.UtcTicks;
             var noiseCapture=BeginHostNoiseCapture(targetProcessId:null);
+            var effectiveGate=plan.Experiment.QuietGate;
+            effectiveGate?.Validate();
+            ulong? affinityMask=effectiveGate is not null && effectiveGate.AffinityMode!=CpuAffinityMode.None
+                ? CpuTopology.Current.ResolveMask(effectiveGate.AffinityMode,effectiveGate.AffinityMask)
+                : null;
+            bool gateActive=effectiveGate?.Enabled==true && effectiveLoad==BenchmarkLoadMode.Quiet;
+            var gateTracker=new QuietGateTracker(gateActive?effectiveGate:null,affinityMask);
             try
             {
                 if(plan.Experiment.Baseline is not null) await VerifyBaselineAsync(plan.Experiment.Baseline,deadline.Token);
@@ -90,17 +97,40 @@ public sealed partial class LabService
                     anyContended|=blockPermit.Contended;
                     firstWaitedHolder??=blockPermit.WaitedForHolder;
                     var order=random.Shuffle(new[]{plan.BaselineVariant,plan.CandidateVariant});
-                    for(int arm=0;arm<order.Length;arm++)
+                    int attempt=0;
+                    while(true)
                     {
-                        deadline.Token.ThrowIfCancellationRequested();
-                        string buildId=order[arm]==plan.BaselineVariant?plan.BaselineBuildId:plan.CandidateBuildId;
-                        var session=await RunNormalSessionAsync(plan,Record<NormalBuild>(buildId,"normal_build"),id,block,arm,order[arm],deadline.Token,blockPermit);
-                        sessions.Add(session.Id);
-                        collectedMeasurements.Add(session.Measurement);
-                        RecordHostNoiseInterval(noiseCapture);
+                        if(gateActive)
+                            await gateTracker.WaitUntilQuietAsync(hostNoiseMonitor,null,deadline.Token);
+                        var blockProbe=gateActive?hostNoiseMonitor.BeginBlockProbe(null,affinityMask):null;
+                        var blockSessions=new List<NormalBuildSession>(order.Length);
+                        for(int arm=0;arm<order.Length;arm++)
+                        {
+                            deadline.Token.ThrowIfCancellationRequested();
+                            string buildId=order[arm]==plan.BaselineVariant?plan.BaselineBuildId:plan.CandidateBuildId;
+                            var session=await RunNormalSessionAsync(plan,Record<NormalBuild>(buildId,"normal_build"),id,block,arm,order[arm],deadline.Token,blockPermit,affinityMask);
+                            blockSessions.Add(session);
+                            RecordHostNoiseInterval(noiseCapture);
+                        }
+                        if(gateActive && blockProbe is not null)
+                        {
+                            var blockDelta=hostNoiseMonitor.EndBlockProbe(blockProbe);
+                            if(gateTracker.EvaluateBlockContention(block,attempt,blockDelta,out bool shouldRetry) && shouldRetry)
+                            {
+                                attempt++;
+                                continue;
+                            }
+                        }
+                        foreach(var session in blockSessions)
+                        {
+                            sessions.Add(session.Id);
+                            collectedMeasurements.Add(session.Measurement);
+                        }
+                        break;
                     }
                 }
-                var qualitySummary=FinalizeConfirmationQuality(operation.Id,id,effectiveLoad,totalQueueWaitMs,anyContended,firstWaitedHolder,firstAcquiredUtcTicks,noiseCapture,collectedMeasurements);
+                var gateEvidence=(gateActive||affinityMask is >0)?gateTracker.BuildEvidence():null;
+                var qualitySummary=FinalizeConfirmationQuality(operation.Id,id,effectiveLoad,totalQueueWaitMs,anyContended,firstWaitedHolder,firstAcquiredUtcTicks,noiseCapture,collectedMeasurements,gateEvidence);
                 var complete=root with { State="completed",SessionIds=sessions.ToArray(),EndedAt=DateTimeOffset.UtcNow,BenchmarkQuality=qualitySummary };
                 await SealConfirmationAsync(operation.Id,complete);
                 Catalog.Transition(operation.Id,OperationState.Completed,complete.Id);
@@ -109,7 +139,8 @@ public sealed partial class LabService
             {
                 string code=e is LabException error?error.Code:e is OperationCanceledException?"cancelled":"confirmation_failed";
                 joined=code!="process_quiescence_unknown";
-                var qualitySummary=FinalizeConfirmationQuality(operation.Id,id,effectiveLoad,totalQueueWaitMs,anyContended,firstWaitedHolder,firstAcquiredUtcTicks,noiseCapture,collectedMeasurements);
+                var gateEvidence=(gateActive||affinityMask is >0)?gateTracker.BuildEvidence():null;
+                var qualitySummary=FinalizeConfirmationQuality(operation.Id,id,effectiveLoad,totalQueueWaitMs,anyContended,firstWaitedHolder,firstAcquiredUtcTicks,noiseCapture,collectedMeasurements,gateEvidence);
                 var failed=root with { State="failed",SessionIds=sessions.ToArray(),EndedAt=DateTimeOffset.UtcNow,Failure=code,BenchmarkQuality=qualitySummary };
                 await SealConfirmationAsync(operation.Id,failed);
                 Catalog.Transition(operation.Id,joined?OperationState.Failed:OperationState.Tainted,failed.Id,code);
@@ -118,7 +149,8 @@ public sealed partial class LabService
         });
     }
     private BenchmarkQualitySummary? FinalizeConfirmationQuality(string operationId,string executionId,BenchmarkLoadMode expectedLoad,
-        long queueWaitMs,bool contended,CoordinationHolder? waitedFor,long acquiredUtcTicks,HostNoiseCapture? noiseCapture,List<Measurement> measurements)
+        long queueWaitMs,bool contended,CoordinationHolder? waitedFor,long acquiredUtcTicks,HostNoiseCapture? noiseCapture,List<Measurement> measurements,
+        QuietGateEvidence? quietGate=null)
     {
         try
         {
@@ -130,7 +162,8 @@ public sealed partial class LabService
                     null,null,null,null,null,null,null,null,false,collectHostNoise?"host_capture_missing":"host_noise_collection_disabled"),[],new(0,0,0,0))
                 :hostNoiseMonitor.End(noiseCapture,expectedLoad,forceProcessAttribution:overlap);
             var report=BenchmarkQualityEvaluator.Evaluate(operationId,executionId,"confirmation",expectedLoad,noiseResult.Host,
-                BenchmarkQualityEvaluator.ComputeTimingMetrics(measurements),coordination,noiseResult.TopExternalProcesses,noiseResult.Overhead);
+                BenchmarkQualityEvaluator.ComputeTimingMetrics(measurements),coordination,noiseResult.TopExternalProcesses,noiseResult.Overhead,
+                quietGate:quietGate);
             var summary=report.ToSummary();
             Catalog.Put(report.Id,"benchmark_quality",report);
             Catalog.Put(operationId+"-quality-summary","benchmark_quality_summary",summary);
@@ -164,7 +197,7 @@ public sealed partial class LabService
             if((total+=count)>1048576) throw new LabException("resource_limit","Owned process output exceeds 1 MiB.");
     }
     private async Task<NormalBuildSession> RunNormalSessionAsync(ConfirmationPlan plan,NormalBuild build,string executionId,
-        int block,int arm,string variant,CancellationToken cancellation,ParserMeasurementGate.Lease? existingPermit=null)
+        int block,int arm,string variant,CancellationToken cancellation,ParserMeasurementGate.Lease? existingPermit=null,ulong? affinityMask=null)
     {
         using var ownedPermit=existingPermit is null?await activityScheduler.EnterMeasurementAsync(cancellation):null;
         var measurementPermit=existingPermit??ownedPermit!;
@@ -205,6 +238,7 @@ public sealed partial class LabService
         {
             if(!process.Start()) throw new LabException("process_start_failed","Owned normal-build process could not start.");
             started=true;
+            CpuTopology.TryApplyProcessAffinity(process,affinityMask);
             Catalog.Put(sessionId+"-launch","normal_build_launch",new { session_id=sessionId,execution_id=executionId,
                 process_id=process.Id,start_time_utc_ticks=ProcessIdentity.StartTimeUtcTicks(process),build_id=build.Id,started_at=began });
             stderr=DrainOutputAsync(process.StandardError,outputCancellation.Token);
@@ -232,7 +266,8 @@ public sealed partial class LabService
             }
             var request=new Tedd.DotNetLab.Contracts.RunRequest(executionId,sessionId,executionId+"-block-"+block,
                 scenario.Id,variant,plan.Experiment.OperationsPerRun,plan.Experiment.WarmupBatches,true,!scenario.IsAsync,
-                0,ready,DateTimeOffset.UtcNow.AddSeconds(plan.Experiment.MaximumDurationSeconds));
+                0,ready,DateTimeOffset.UtcNow.AddSeconds(plan.Experiment.MaximumDurationSeconds),
+                ProcessorAffinityMask:affinityMask,WarmupPolicy:plan.Experiment.WarmupPolicy);
             measurement=await ExecuteMeasuredAsync(request,cancellation,measurementPermit);
             Policies.Validate(measurement);
             if(!measurement.Correct||!measurement.Quiescent||measurement.CompletedOperations!=request.OperationCount||
@@ -343,9 +378,11 @@ public sealed partial class LabService
         bool useLegacyPrimary=plan.Experiment.PrimaryPolicy is null&&plan.Experiment.PrimaryMetric is "scenario.ns_per_operation" or "scenario.elapsed_ns";
         var primaryComparison=useLegacyPrimary?StatisticalEngine.Paired(pairs,plan.Experiment.Analysis,true,true,blockers):
             PrimaryComparison(vector,"cmp-"+decisionId["confirm-decision-".Length..],execution.BenchmarkQuality);
-        var comparison=primaryComparison
+        var (threadCycles,zeroOverlap)=SummarizeCyclesAndOverlap(pairs,measurements.Select(m=>(m.Baseline,m.Candidate)).ToArray());
+        var rawComparison=primaryComparison
             with { Id="cmp-"+decisionId["confirm-decision-".Length..],PromotionEligible=vector.PromotionEligible,
-                ReasonCodes=vector.ReasonCodes,ObjectiveVectorId=vector.Id,BenchmarkQuality=execution.BenchmarkQuality };
+                ReasonCodes=vector.ReasonCodes,ObjectiveVectorId=vector.Id,ThreadCycles=threadCycles,ZeroOverlap=zeroOverlap };
+        var comparison=rawComparison with { BenchmarkQuality=BenchmarkQualityEvaluator.AnnotateEffectResolution(execution.BenchmarkQuality,rawComparison) };
         var decision=new ConfirmationDecision(decisionId,plan.Id,executionId,plan.SelectedCandidateId,plan.BaselineBuildId,plan.CandidateBuildId,
             plan.SourcePatchArtifactId,comparison.Id,comparison.PromotionEligible,comparison.ReasonCodes,ObjectiveVectorId:vector.Id);
         var artifactDecision=await Artifacts.WriteJsonAsync(decisionId,new { plan,execution,comparison,objective_vector=vectorIndex,decision },"confirmation-decision/2");

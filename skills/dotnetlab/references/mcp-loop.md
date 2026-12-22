@@ -47,32 +47,40 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
 | `baseline-context` | Low-overhead runtime/GC/counter context without CPU stack sampling. |
 | `runtime-metrics-context` | Runtime metric/counter time series + harness run-window markers. |
 | `jit-and-contention-diagnostic` | JIT method compilations (tier), inlining successes/failures **with `FailReason`**, and `Monitor`/lock contention start/stop events. |
+| `responsiveness-diagnostic` | Main-thread/frame responsiveness: `WaitHandle` waits (`0x40000000`), lock contention, GC pauses/suspensions, CPU sampling, and custom `EventSource` markers (`extra_providers`). |
 | `quiet-validation` | Zero-EventPipe harness timing mode (not valid for standalone `start_capture`). |
 | `targeted-probes` | Harness run with verified installed native method probes (`lab.patch`). |
 
 ### Capture -> Poll -> Analyze Stacks & Counters
 
-1. **Start Capture** (`lab.run`):
+1. **Start Capture (`start_capture` or `launch_capture`)** (`lab.run`):
    ```json
    {"request":{"action":"start_capture","target_id":"tgt_...","expected_target_epoch":"0","profile":"cpu-diagnostic","duration_seconds":5,"idempotency_key":"cap-baseline-1"}}
+   {"request":{"action":"launch_capture","executable_path":"D:\\path\\App.dll","arguments":["--mode","fly"],"profile":"responsiveness-diagnostic","duration_seconds":15,"allow_early_exit":true,"trigger":{"kind":"stdout_regex","pattern":"phase:ui-interaction"},"extra_providers":["MyApp-FrameMarkers"],"idempotency_key":"cap-ui-1"}}
    ```
+   - `start_capture` and `launch_capture` both support `trigger` (`immediate`, `delay`, `stdout_regex`, `event_source_marker`, `spike`), `allow_early_exit: true` (returns `completed_partial` instead of failing if the process exits cleanly early), `extra_providers`, and automatic outside-window `benchmark_quality` (external CPU%, GPU%, disk queue, top processes).
 2. **Poll to Completion** (`lab.query` read-only `operation` view, or `lab.run` `status`):
    ```json
    {"request":{"view":"operation","operation_id":"op_..."}}
    ```
    Completed `result_id` is a `capture_id`. Check `lab.query` `{"request":{"view":"available_evidence","capture_id":"cap_..."}}`. (Use `lab.run` `stop_capture` or `cancel` only when explicitly terminating early, and still poll until terminal cleanup.)
-3. **Stack Hotspots** (`lab.run` -> `lab.query`):
+3. **Stack Hotspots, Thread Slicing & Time Windows** (`lab.run` -> `lab.query`):
    - Submit `{"request":{"action":"analyze_stacks","capture_id":"cap_...","idempotency_key":"stk-1"}}` -> poll `status` -> `result_id` is `stack_analysis_id`.
-   - Query exclusive (`self`) and call-tree (`inclusive`) hotspots:
+   - Query per-thread summaries, exclusive (`self`) and call-tree (`inclusive`) hotspots, or slice by thread and `[start_milliseconds, end_milliseconds]`:
      ```json
-     {"request":{"view":"hotspots","result_id":"stk_...","ranking":"self","limit":20}}
-     {"request":{"view":"hotspots","result_id":"stk_...","ranking":"inclusive","limit":20}}
+     {"request":{"view":"threads","result_id":"stk_...","limit":20}}
+     {"request":{"view":"hotspots","result_id":"stk_...","ranking":"self","thread_name":"Main","start_milliseconds":18000,"end_milliseconds":21000,"limit":20}}
      {"request":{"view":"sampled_method","result_id":"stk_...","selector":"MyNamespace.MyType.HotMethod"}}
+     {"request":{"view":"allocation_stacks","result_id":"stk_...","thread_id":42,"start_milliseconds":18000,"end_milliseconds":21000,"limit":20}}
      ```
-   - **Interpretation Rules:** `self` identifies leaf bottlenecks; `inclusive` identifies expensive call subtrees (never add overlapping `inclusive` percentages together). Filtered views keep total observed samples as the denominator. Report symbol coverage and trace quality.
-4. **GC, Suspensions & Run-Aligned Counters** (`lab.run` -> `lab.query`):
+   - **Interpretation Rules:** `self` identifies leaf bottlenecks; `inclusive` identifies expensive call subtrees (never add overlapping `inclusive` percentages together). Filtered views keep total observed samples as the denominator. Report symbol coverage and trace quality. Unresolved native frames include local PE export resolution (`module!export+0xoffset`) when readable locally.
+4. **GC, Suspensions, Timelines & Marker Correlation** (`lab.run` -> `lab.query`):
    - Capture completion triggers automatic trace analysis when possible; if needed, run `{"request":{"action":"analyze_capture","capture_id":"cap_...","idempotency_key":"trc-1"}}` -> `analysis_id`.
-   - Query `gc_timeline`, `suspensions`, `counters`, `counter_window`, `metric`, or align metrics to a specific harness run via `{"request":{"view":"run_window","analysis_id":"ana_...","run_id":"run_..."}}`.
+   - Query `gc_timeline`, `suspensions`, `counters`, `counter_window`, `metric`, `timeline` (bucketed CPU/GC/contention/wait-handle/marker series), `marker_correlation` (aligns EventSource markers like slow frames `> 20 ms` against overlapping GC pauses, lock waits, and allocations), or align metrics to a specific harness run via `{"request":{"view":"run_window","analysis_id":"ana_...","run_id":"run_..."}}`.
+   - Diff any two captures or analyses directly with duration-normalized rates:
+     ```json
+     {"request":{"view":"compare_analyses","baseline_id":"ana_base","candidate_id":"ana_cand","limit":20}}
+     ```
 5. **JIT Inlining & Lock Contention** (capture with `jit-and-contention-diagnostic`, then `lab.query`):
    ```json
    {"request":{"view":"jit_inlining","analysis_id":"ana_...","filter":"HotMethod","failures_only":true,"limit":50}}
@@ -95,11 +103,17 @@ Controlled A/B experiments execute scenarios registered in the target process vi
 {"request":{"action":"create_hypothesis","mechanism":"[ALG-10] Dictionary<string,int> lookup allocates Substring per token in ParseLine.","prediction":"Using GetAlternateLookup<ReadOnlySpan<char>>() eliminates token string allocation and lowers scenario.ns_per_operation.","evidence_ids":["stk_..."]}}
 ```
 
-- **Server States:**
-  - Hypotheses (`revise_hypothesis`): `proposed` -> `planned` -> `testing` -> `supported` | `not_supported` | `inconclusive` | `superseded` | `abandoned`. (`supported` records statistical/evidence support, not automatic code adoption.)
-  - Work items (`create_work_item` / `revise_work_item`): `todo` | `active` | `done` | `blocked` | `abandoned`.
+- **Server States & Catalog Querying:**
+  - Hypotheses (`revise_hypothesis`, list via `lab.query` `view="hypotheses"`): `proposed` -> `planned` -> `testing` -> `supported` | `not_supported` | `inconclusive` | `superseded` | `abandoned`. (`supported` records statistical/evidence support, not automatic code adoption.)
+  - Work items (`create_work_item` / patch-style `revise_work_item` with `append_evidence_ids`/`append_dependencies`, list via `lab.query` `view="work_items"`): `todo` | `active` | `done` | `blocked` | `abandoned`.
+  - Investigations (`record_investigation`, list via `lab.query` `view="investigations"`): `area`/`approach` up to 160 chars; queries default to current repository (`all_workspaces: true` to view all) and support `status`, `area_prefix`, `sort: "recent"`, and `compact: true`.
   - Candidate metadata (`create_candidate`): `{"request":{"action":"create_candidate","name":"span-alternate-lookup","build_identity":"git-sha-or-hash","components":[]}}` (`components` holds constituent candidate record IDs for composite/factorial arms; use `[]` for a single candidate).
   - Baselines (`create_baseline`, `set_baseline_alias`): group completed quiescent `run_ids` for historical tracking, but **never** substitute a historical baseline for a fresh matched control arm in the same experiment.
+- **Fast Screening & Multi-Scenario Build Diffs (`lab.run`):**
+  - `screen`: low-ceremony paired screening (live two-variant with auto-calibration or two build directories) that persists a citeable `screen_result` (`promotion_eligible: false`).
+  - `compare_builds`: one-step interleaved `A/B/A/B` across up to 100 harness or CLI scenarios with optional quiet-CPU gating, physical-core/CCD affinity (`affinity`), and external native reference ratios (`reference`).
+  - Automatic Tier 1 / Dynamic PGO warmup settlement is enabled via `warmup_policy: { "mode": "auto_settle" }` on experiment plans, live benchmarks, and `compare_builds`.
+  - `analysis.family_size` auto-defaults to `1 + guardrails.Count` when omitted, and exact `0 == 0` deterministic allocation/GC guardrails evaluate as `equivalent_within_margin` instead of `inconclusive`.
 
 ## 6. Freezing Experiment Plans, Running & Comparing
 
@@ -222,11 +236,12 @@ Launches a fresh owned process with `DOTNET_JitDisasm=<method_filter>`, runs the
 {"request":{"action":"capture_jit_disasm","method_filter":"ScratchScenario:Execute*","scenario_id":"scratch-bench","variant":"candidate","executable_path":"D:\\scratch\\bench\\bin\\Release\\net10.0\\ScratchBench.dll","idempotency_key":"jd-1"}}
 ```
 
-- Provide **exactly one** of `executable_path` (an existing `.dll` with adjacent `.runtimeconfig.json`/`.deps.json`) or `build_id` (registered normal build). Optional: `operations` (default 1000), `warmup_batches` (5), `tiered_pgo` (`true`), `maximum_duration_seconds` (60).
+- Provide **exactly one** of `executable_path` (an existing `.dll` with adjacent `.runtimeconfig.json`/`.deps.json`) or `build_id` (registered normal build). Optional: `operations` (default 1000), `warmup_batches` (5), `tiered_pgo` (`true`), `require_tier1` (default `true` when `tiered_pgo: true`—automatically retries warmup until matched methods promote to Tier 1), `arguments` (arbitrary CLI args for non-harness binaries), `maximum_duration_seconds` (60).
+- For direct baseline-vs-candidate assembly diffs, use `lab.run` `action="compare_jit_disasm"` (runs both builds and persists a citeable `jit_disasm_diff` record), or diff any two existing `jit_disasm` records via `lab.query` `view="jit_disasm_diff"`. Score offline `DOTNET_JitDisasm` dumps via `lab.inspect` `action="score_disasm_file"`.
 - `method_filter` uses `DOTNET_JitDisasm` syntax: `Type:Method`, wildcards `*`, space-separated list; ≤ 256 printable ASCII chars. Keep it narrow—output is capped at 16 MiB.
 - Poll `status` → `result_id`, then read parsed summaries and bounded assembly:
   ```json
-  {"request":{"view":"jit_disasm","result_id":"jit-disasm-...","method_substring":"ExecuteCandidate","tier_filter":"Tier1","include_asm":true,"max_asm_chars":16384}}
+  {"request":{"view":"jit_disasm","result_id":"jit-disasm-...","method_substring":"ExecuteCandidate","tier_filter":"Tier1","highest_tier_only":true,"include_asm":true,"max_asm_chars":16384}}
   ```
-  Each method reports `tier`, `code_size_bytes`, `stack_alloc_bytes`, `bounds_check_count` (`CORINFO_HELP_RNGCHKFAIL`), `allocation_helper_count`, `write_barrier_count`, and `simd_instruction_count`—compare baseline vs candidate numbers before spending a timed run.
-- Several listings for one method are normal (Tier 0 → instrumented → Tier 1/OSR). Judge the **last Tier 1** listing.
+  Each method reports `tier`, `code_size_bytes`, `stack_alloc_bytes`, `prolog_zeroing_bytes`, `bounds_check_count` (`CORINFO_HELP_RNGCHKFAIL`), `allocation_helper_count`, `write_barrier_count`, `cast_helper_count`, `get_type_call_count`, `sign_extend_index_count`, `stack_spill_count`, `vzeroupper_count`, `direct_call_count`, `indirect_call_count`, `simd_instruction_count`, and `top_inlined_callees`—compare baseline vs candidate numbers before spending a timed run.
+- Several listings for one method are normal (Tier 0 → instrumented → Tier 1/OSR). Use `highest_tier_only: true` or `tier_filter: "Tier1"` (matches `Tier1`, `Tier1-OSR`, `FullOpts`) to inspect the promoted Tier 1 listing.

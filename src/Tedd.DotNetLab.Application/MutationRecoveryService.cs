@@ -91,7 +91,7 @@ public sealed partial class LabService
                 throw new LabException("recovery_unverified","Live original body, module load, scope, epoch, or native taint differs.");
         }
         Journal("recovery_prepared",new { root.SourceJournalHeadHash,candidate.ContentHash,candidate.OriginalIlHash });
-        targets.Verify(root.Target,epoch);
+        targets.Verify(root.Target with { Epoch=epoch },epoch);
         var native=await Send("reconcile_mutation"); Bind(native); Journal("native_reconciled",native);
         string phase;
         if(native.GetProperty("transaction_id").GetString()==source.NativeTransactionId)
@@ -126,7 +126,7 @@ public sealed partial class LabService
             }
             phase="not_applied"; Journal("submission_not_observed",native);
         }
-        targets.Verify(root.Target,epoch);
+        targets.Verify(root.Target with { Epoch=epoch },epoch);
         var run=new Tedd.DotNetLab.Contracts.RunRequest(root.Id,Wire.Id("recovery-setup"),"recovery-setup",source.ScenarioId,"candidate",
             source.SetupOperations,0,true,false,epoch,root.Target with { Epoch=epoch },DateTimeOffset.UtcNow.AddSeconds(30),candidate.Scope,
             candidate.Inliners?.Select(c=>c.Scope).ToArray());
