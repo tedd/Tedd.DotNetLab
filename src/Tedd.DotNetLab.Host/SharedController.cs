@@ -49,6 +49,21 @@ public static class SharedController
 
     public const int MaxConcurrentMcpSessions = 256;
 
+    // Startup validates the whole catalog before the pipe opens, so its duration grows with retained
+    // evidence. The connector limit also covers waiting for another connector's startup attempt.
+    internal static readonly TimeSpan ControllerStartLimit = TimeSpan.FromSeconds(45);
+    internal static readonly TimeSpan ConnectionLimit = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan LockGrace = TimeSpan.FromSeconds(5);
+
+    // Held by a shared controller from before it takes controller.lock until its pipe accepts clients.
+    // The OS abandons the mutex if the controller is killed, so a forced stop leaves no stale state.
+    internal static string StartingName(string workspace)=>PipeName(workspace)+"-starting";
+
+    // ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED: a client connected and left
+    // before the server began to wait. Readiness probes and killed connectors do this normally.
+    private static bool ClientLeftBeforeAccept(IOException error)=>
+        OperatingSystem.IsWindows()&&(error.HResult&0xFFFF) is (109 or 232 or 233);
+
     private static bool IsControllerLockHeld(string workspace)
     {
         string lockPath=Path.Combine(Path.GetFullPath(workspace),"controller.lock");
@@ -62,12 +77,18 @@ public static class SharedController
         catch(UnauthorizedAccessException) { return false; }
     }
 
-    private static async Task<NamedPipeClientStream> ConnectControllerAsync(string workspace,CancellationToken cancellation)
+    internal static async Task<NamedPipeClientStream> ConnectControllerAsync(string workspace,CancellationToken cancellation)
     {
-        string fullWorkspace=Path.GetFullPath(workspace);
-        string name=PipeName(fullWorkspace);
         using var startup=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        startup.CancelAfter(TimeSpan.FromSeconds(15));
+        startup.CancelAfter(ConnectionLimit);
+        try { return await ConnectOrStartAsync(Path.GetFullPath(workspace),startup); }
+        catch(OperationCanceledException) when(!cancellation.IsCancellationRequested)
+        { throw new LabException("controller_unavailable","Shared controller startup timed out."); }
+    }
+
+    private static async Task<NamedPipeClientStream> ConnectOrStartAsync(string fullWorkspace,CancellationTokenSource startup)
+    {
+        string name=PipeName(fullWorkspace);
         NamedPipeClientStream pipe;
         // Startup is serialized independently of measurement admission. Only the
         // controller opens the catalog; MCP connector processes never do so.
@@ -81,9 +102,11 @@ public static class SharedController
                 {
                     // Another process holds controller.lock: either a shared controller is starting up,
                     // or a short-lived admin CLI command (init/backup/checkpoint) is finishing.
+                    // Only a starting shared controller earns more than the short grace period.
                     var lockWait=Stopwatch.StartNew();
-                    while(lockWait.Elapsed<TimeSpan.FromSeconds(5)&&IsControllerLockHeld(fullWorkspace))
+                    while(lockWait.Elapsed<LockGrace&&IsControllerLockHeld(fullWorkspace))
                     {
+                        if(MachineMutex.TryProbeHeld(StartingName(fullWorkspace))) lockWait.Restart();
                         pipe.Dispose(); pipe=Client(name);
                         try
                         {
@@ -122,7 +145,9 @@ public static class SharedController
                 {
                     ConnectionLog.Event("controller_start_failed",error:error);
                     pipe.Dispose();
-                    string detail=controller.HasExited?await errors:"Shared controller startup timed out.";
+                    // A successful bootstrap has no error text of its own.
+                    string detail=!controller.HasExited?"Shared controller startup timed out.":controller.ExitCode!=0?await errors:
+                        "Shared controller started but stopped accepting connections; inspect the workspace logs directory.";
                     throw new LabException("controller_unavailable",detail.Length<=4096?detail:detail[..4096]);
                 }
             }
@@ -190,8 +215,12 @@ public static class SharedController
         process.StandardInput.Close();
         var errors=process.StandardError.ReadToEndAsync();
         using var ready=Client(PipeName(workspace));
-        try { await ready.ConnectAsync(10000); ConnectionLog.Event("controller_ready",new { controller_process_id=process.Id }); }
-        catch(TimeoutException)
+        using var limit=new CancellationTokenSource(ControllerStartLimit);
+        var connected=ready.ConnectAsync(limit.Token);
+        // A controller that exits cannot become ready; report its own error without waiting for the limit.
+        if(await Task.WhenAny(connected,process.WaitForExitAsync(limit.Token))!=connected) limit.Cancel();
+        try { await connected; ConnectionLog.Event("controller_ready",new { controller_process_id=process.Id }); }
+        catch(OperationCanceledException)
         {
             string detail=process.HasExited?await errors:"Shared controller startup timed out.";
             throw new LabException("controller_unavailable",detail.Length<=4096?detail:detail[..4096]);
@@ -204,6 +233,7 @@ public static class SharedController
     internal static async Task RunCoreAsync(string workspace,int maxMcpSessions,CancellationToken cancellation=default)
     {
         ConnectionLog.Event("controller_starting",new { pipe=PipeName(workspace) });
+        using var starting=await MachineMutex.AcquireAsync(StartingName(workspace),cancellation);
         await using var service=new LabService(workspace);
         ConnectionLog.Event("controller_started",new { workspace_id=service.Workspace.Workspace.Id });
         string name=PipeName(workspace);
@@ -224,7 +254,12 @@ public static class SharedController
                     PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
                 using var idle=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 idle.CancelAfter(TimeSpan.FromSeconds(5));
-                try { await pipe.WaitForConnectionAsync(idle.Token); }
+                try
+                {
+                    var accepted=pipe.WaitForConnectionAsync(idle.Token);
+                    starting.Dispose(); // The pipe now accepts clients; disposal is idempotent.
+                    await accepted;
+                }
                 catch(OperationCanceledException) when(!cancellation.IsCancellationRequested)
                 {
                     pipe.Dispose(); sessions.RemoveAll(task=>task.IsCompleted);
@@ -233,6 +268,10 @@ public static class SharedController
                         ConnectionLog.Event("controller_idle_exit"); return;
                     }
                     continue;
+                }
+                catch(IOException error) when(ClientLeftBeforeAccept(error))
+                {
+                    pipe.Dispose(); ConnectionLog.Event("client_left_before_accept"); continue;
                 }
                 catch { pipe.Dispose(); throw; }
                 sessions.RemoveAll(task=>task.IsCompleted);

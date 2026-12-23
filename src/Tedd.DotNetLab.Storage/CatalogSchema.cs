@@ -39,6 +39,8 @@ public sealed partial class Catalog
 {
     public const int CurrentSchemaVersion=CatalogMigrations.CurrentVersion;
     public CatalogBackup? MigrationBackup { get; private set; }
+    // Full integrity scans read every catalog page, so their cost grows with retained evidence.
+    public int StartupIntegrityScans { get; private set; }
     private static void EnsureSafePath(string path)
     {
         string full=Path.GetFullPath(path);
@@ -99,12 +101,12 @@ public sealed partial class Catalog
         if(expected==1) throw new LabException("catalog_schema_invalid","Migration history is empty in a nonempty catalog.");
         return expected-1;
     }
-    private static void ValidateSchema(SqliteConnection db,int version,SqliteTransaction? tx=null)
+    private static void ValidateSchema(SqliteConnection db,int version,SqliteTransaction? tx=null,bool integrity=true)
     {
         var actual=SchemaObjects(db,tx); var expected=CatalogMigrations.Objects(version);
         if(actual.Count!=expected.Count||expected.Any(pair=>!actual.TryGetValue(pair.Key,out string? sql)||sql!=pair.Value))
             throw new LabException("catalog_schema_invalid","Catalog tables, indexes, constraints, or additional schema objects do not match the recorded version.");
-        ValidateIntegrity(db,tx);
+        if(integrity) ValidateIntegrity(db,tx);
         using var foreign=Command(db,tx,"SELECT * FROM pragma_foreign_key_check LIMIT 1"); using var reader=foreign.ExecuteReader();
         if(reader.Read()) throw new LabException("catalog_schema_invalid","Catalog foreign-key integrity check failed.");
         if(version>=4)
@@ -135,7 +137,7 @@ public sealed partial class Catalog
         if(File.Exists(Path.Combine(Root,"catalog.sqlite")))
         {
             using var existing=OpenReadOnly();
-            try { original=SchemaVersion(existing); ValidateSchema(existing,original); }
+            try { original=SchemaVersion(existing); StartupIntegrityScans++; ValidateSchema(existing,original); }
             catch(Exception error) when(error is LabException or SqliteException)
             {
                 if(error is SqliteException busy&&busy.SqliteErrorCode is 5 or 6)
@@ -152,7 +154,10 @@ public sealed partial class Catalog
                 throw new LabException("catalog_unavailable","SQLite could not enable WAL mode.");
         using var tx=db.BeginTransaction();
         if(SchemaVersion(db,tx)!=original) throw new LabException("catalog_schema_changed","Catalog schema changed after preflight validation.");
-        ValidateSchema(db,original,tx);
+        // Preflight scanned every page and controller.lock excludes other controllers. Repeat only
+        // the bounded contract checks here; another full scan is necessary only after a migration.
+        ValidateSchema(db,original,tx,integrity:false);
+        if(original==CurrentSchemaVersion) { tx.Commit(); return; }
         try
         {
             for(int version=original+1;version<=CurrentSchemaVersion;version++)
@@ -161,8 +166,8 @@ public sealed partial class Catalog
                 using var history=Command(db,tx,"INSERT INTO SchemaMigration VALUES($version,$at)",("$version",version),("$at",DateTimeOffset.UtcNow.ToString("O")));
                 history.ExecuteNonQuery(); migrationApplied?.Invoke(version);
             }
-            ValidateSchema(db,CurrentSchemaVersion,tx);
-            if(original!=CurrentSchemaVersion) Audit(db,tx,"catalog_schema_migrated","workspace",Wire.Serialize(new { from=original,to=CurrentSchemaVersion,backup_hash=MigrationBackup?.Hash }));
+            StartupIntegrityScans++; ValidateSchema(db,CurrentSchemaVersion,tx);
+            Audit(db,tx,"catalog_schema_migrated","workspace",Wire.Serialize(new { from=original,to=CurrentSchemaVersion,backup_hash=MigrationBackup?.Hash }));
             tx.Commit();
         }
         catch(Exception error) when(error is not OutOfMemoryException)

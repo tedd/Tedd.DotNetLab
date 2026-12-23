@@ -47,6 +47,15 @@ public sealed class CatalogMigrationTests
         old.Open(); Assert.Equal(version,Scalar(old,"SELECT MAX(Version) FROM SchemaMigration")); Assert.Equal(1,Scalar(old,"SELECT COUNT(*) FROM Record WHERE Id='legacy'"));
         Assert.True(Directory.Exists(backupRoot));
     }
+    [Fact,Case("UT-ART-014","FR-072,FR-074","M1","Integration")]
+    public void FullIntegrityScan_RunsOnceForCurrentCatalogAndAgainOnlyAfterMigration()
+    {
+        using var workspace=new TestWorkspace();
+        using(var created=new Catalog(workspace.Root)) { Assert.Equal(1,created.StartupIntegrityScans); created.Put("kept","hypothesis",new { value=1 }); }
+        using(var reopened=new Catalog(workspace.Root)) { Assert.Equal(1,reopened.StartupIntegrityScans); Assert.Equal(1,reopened.Get("kept").Revision); }
+        using var legacy=new TestWorkspace(); Legacy(legacy.Root,1);
+        using var migrated=new Catalog(legacy.Root); Assert.Equal(2,migrated.StartupIntegrityScans);
+    }
     [Theory,InlineData("future"),InlineData("gap"),InlineData("missing_column"),InlineData("trigger"),InlineData("sqlite_prefix_trigger"),Case("UT-ART-014,CT-MCP-012","FR-074","M1","Integration")]
     public void UnsupportedOrMalformedSchema_IsNotModifiedAndHasConsistentBackup(string defect)
     {

@@ -37,6 +37,9 @@ flowchart LR
   - Multiple concurrent MCP clients (for example, parallel subagents or IDE + terminal sessions) share one workspace catalog and job scheduler safely.
   - The background controller starts automatically on first connection and shuts down cleanly after **5 seconds** of inactivity once no clients, active jobs, or uncertain target measurements remain.
   - Disconnecting one MCP client leaves other connected clients and accepted background operations running.
+  - Before it accepts clients, the controller runs one full SQLite integrity scan of the catalog, and a second scan only after a schema migration. The scan reads every page, so a cold start takes longer as retained evidence grows. The connector allows the controller **45 seconds** to become ready and **60 seconds** in total, and reports a controller that exits early immediately. An MCP client with a shorter startup limit can still stop waiting first.
+  - A connector that finds another controller still starting waits for it. A different holder of `controller.lock` (for example, `serve` or an administrative command) gets a **5-second** grace period.
+  - A forced stop of the controller needs no manual cleanup: the operating system releases its lock and mutexes, SQLite recovers its write-ahead log, and the next connector starts a new controller.
 - **`serve <workspace>`:**
   Runs a dedicated single-client stdio MCP server directly in the foreground process and requires exclusive catalog ownership for its lifetime.
 - **Optional Native Extension (`--enable-native-extension`):**
