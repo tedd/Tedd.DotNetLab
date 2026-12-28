@@ -352,7 +352,7 @@ The [agent skill](skills/dotnetlab/SKILL.md) routes each measured bottleneck to 
 | [Memory and data layout](skills/dotnetlab/references/playbooks/memory-and-layout.md) | Spans, buffer pooling, UTF-8 pipelines, compact representations, cache locality, and array-of-structs versus struct-of-arrays layouts. |
 | [JIT, CPU pipelines, and branches](skills/dotnetlab/references/playbooks/jit-cpu-and-bounds.md) | Inlining, bounds-check elimination, specialization, dependency chains, branch predictability, and dynamic PGO. |
 | [SIMD and hardware intrinsics](skills/dotnetlab/references/playbooks/simd-and-intrinsics.md) | Vectorized library APIs, `Vector128`/`256`/`512`, instruction-set guards, vector tails, and width tradeoffs. |
-| [Concurrency and runtime behavior](skills/dotnetlab/references/playbooks/concurrency-and-runtime.md) | Lock contention, false sharing, batching, bounded parallelism, async allocation costs, and source-generated serializers and regexes. |
+| [Concurrency and runtime behavior](skills/dotnetlab/references/playbooks/concurrency-and-runtime.md) | Lock contention, false sharing, batching, bounded parallelism, L3 cache / CCD topology awareness and dynamic load/hardware adaptation, async allocation costs, and source-generated serializers and regexes. |
 
 The agent selects candidates from measured evidence, checks their semantics and generated code, and tests whether they improve the declared workload.
 

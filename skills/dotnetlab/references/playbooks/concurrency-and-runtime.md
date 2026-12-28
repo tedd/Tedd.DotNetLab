@@ -50,6 +50,40 @@ Targets multi-core scaling bottlenecks (false sharing, lock contention, oversubs
   - **Sweep `MaxDegreeOfParallelism`** across `1`, `2`, `4`, **physical core count**, and **SMT logical processor count**—bandwidth-bound and cache-heavy kernels frequently peak at or below physical core count and regress under SMT or nested parallelism!
 - **Verify / Trap:** Measure total host CPU-seconds and memory bandwidth alongside wall-clock speedup; avoid nested `Parallel.For` inside concurrent request handlers unless total concurrency is explicitly bounded.
 
+### `PAR-05b` — L3 Cache / CCD Topology Awareness & Dynamic Adaptation to Load and Hardware
+- **Clue:** Multi-threaded sharded/worker engines (partitioned caches, queues, actors, ring buffers, concurrent indices, parallel pipelines) showing tail-latency spikes (`p95`/`p99`), unstable throughput, or negative scaling on multi-CCD / multi-L3 CPUs (e.g., dual-CCD AMD Ryzen/EPYC or multi-tile/multi-socket Xeon) despite low lock contention—or collapsing under burst/oversubscribed load when statically pinned to too few cores.
+- **Mechanism:**
+  - **Core 0 DPC / IRQ interference:** OS timers, hardware interrupts, and Deferred Procedure Calls (DPCs) disproportionately run on logical CPU 0 / the first L3 domain, injecting tail-latency jitter into threads scheduled there.
+  - **Cross-CCD Infinity Fabric / interconnect coherence bouncing:** When communicating shard threads spread across separate L3 cache (LLC) domains, shared queues, metadata, atomics, and handoffs bounce cache lines across the cross-CCD interconnect (e.g., Infinity Fabric) instead of staying coherent inside one shared L3 cache.
+  - **Load & hardware adaptation trade-off:** Confining shard threads to one L3 domain maximizes LLC locality and avoids Core 0 DPCs while total concurrency fits inside that domain (`BitOperations.PopCount(mask) >= shardCount`). Once active load or shard count exceeds one L3 domain's capacity, external host traffic saturates that CCD, or the workload is DRAM-bandwidth-bound across memory channels, static single-L3 pinning causes queueing and stranded cores—dynamic adaptation must widen or spill cleanly across L3 domains.
+- **C# Experiment (Discovery, Last-L3 Confinement & Dynamic Adaptation):**
+  1. **Discover L3 cache domains dynamically at runtime:**
+     - **Windows:** Call `GetLogicalProcessorInformationEx(RelationCache)` (`SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX`, `Cache.Level == 3`) and intersect each L3 domain mask with the current process's allowed affinity mask (`Process.GetCurrentProcess().ProcessorAffinity` / `GetProcessAffinityMask`, using `GROUP_AFFINITY` / `SetThreadGroupAffinity` on >64-logical-CPU systems so processor groups are never truncated).
+     - **Linux:** Read `/sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list` intersected with the process affinity / cgroup CPU quota.
+  2. **Confine shard threads to the last L3 domain when capacity fits:**
+     - Select the **last** (highest-indexed) L3 domain when it has enough logical threads (`BitOperations.PopCount(mask) >= shardCount`)—and also compare against the physical-core subset of that L3 domain when SMT sibling contention hurts—confining dedicated shard threads to that L3 mask to avoid Core 0 DPCs and cross-CCD Infinity Fabric coherence bouncing.
+  3. **Adapt dynamically to hardware and load:**
+     - **Hardware adaptation:** Never hardcode core counts, CCD layouts, or fixed bitmasks. Adapt automatically to single-L3 vs multi-L3 topologies, SMT enabled vs disabled, hybrid P-core/E-core topologies, restricted container/job `ProcessAffinityMask` values, and unsupported/virtualized topology APIs (clean fallback to unpinned OS scheduling).
+     - **Load adaptation:** When `shardCount > BitOperations.PopCount(lastL3Mask)` or runtime telemetry indicates sustained queue depth, worker saturation, external contention on the confined L3 domain, or cross-channel memory-bandwidth saturation, dynamically scale concurrency and spill shards across additional L3 domains (grouping communicating shards and first-touch allocations per L3 domain, see `MEM-15`) or widen/release affinity. Contract back to the last L3 domain with hysteresis when load subsides so affinities do not thrash.
+- **Multi-Threaded Testing Protocol (Hardware & Dynamic Load Matrix):**
+  1. **Disable Harness Auto-Pinning When Testing Target Placement:** DotNetLab's `screen` and `compare_builds` default to `affinity_mode: "single_ccd_physical"` in quiet mode. Pass `quiet_gate: { "enabled": true, "affinity_mode": "none" }` (or `expected_load: "under_load"` for loaded-host tests) so the process sees the full multi-L3 hardware—otherwise DotNetLab's own process affinity already pins both arms to one CCD, masking baseline cross-CCD bouncing and preventing multi-L3 scaling!
+  2. **Record Host Topology:** Inspect `CpuTopology` via `lab.discover` (`action="host_status"` / `compatibility`: `LogicalProcessors`, `PhysicalCores`, `SmtEnabled`, `LlcDomains`, `ProcessAffinityMask`) and report it alongside every result.
+  3. **Test Placement Contrasts Across Shard/Thread Counts:** Sweep `shardCount` across `1`, `2`, `4`, `<= lastL3 physical cores`, `<= BitOperations.PopCount(lastL3Mask)` (logical threads), and `> BitOperations.PopCount(lastL3Mask)` (multi-L3 spillover / full machine), comparing:
+     - Unpinned OS scheduler default,
+     - Core-0 / first-L3 pinned (measures Core 0 DPC sensitivity),
+     - Last-L3 confined (logical mask vs physical-core-only mask),
+     - Dynamically adapted placement (last-L3 under moderate load, spilling across L3 domains / widening affinity under saturation).
+  4. **Test Dynamic Load Transitions & Host Contention:**
+     - Run stepped or burst load profiles (low -> moderate single-L3 -> high saturation / oversubscription -> cool-down) to verify adaptation triggers, hysteresis stability (no affinity thrashing), and recovery time.
+     - Test both **quiet host** and **loaded / co-tenant host** (`expected_load: "under_load"` with controlled background CPU pressure) to verify confinement degrades gracefully when external processes compete for the pinned L3 domain.
+     - Contrast **cross-shard coherence / shared-state** workloads (where last-L3 confinement typically wins strongly) against **disjoint DRAM-bandwidth-bound** workloads (where spreading across CCDs may win).
+     - Verify hardware-fallback behavior under restricted `ProcessAffinityMask` (simulating containers or `BitOperations.PopCount(mask) < shardCount`) and single-L3 hosts.
+  5. **Measure Wall-Clock Throughput AND Tail Latency:** Use wall-clock `scenario.ns_per_operation` / ops-per-second (never single-thread `cpu.thread_cycles_per_operation` alone, which misses worker threads and cross-thread stalls) together with per-op `p50`/`p95`/`p99` quantiles (`individual_latencies` / `compare_quantiles`), `threads` load balance, and `contentions`—Core 0 DPCs and cross-CCD coherence stalls frequently show their largest impact in `p95`/`p99` tail latency!
+- **Verify / Trap:**
+  - **Never mutate affinity on shared `ThreadPool` threads** without restoring it (or better: confine only owned dedicated shard threads)—leaking a single-L3 mask onto `ThreadPool` workers silently starves unrelated app work.
+  - Hard-pinning without dynamic load/contention fallback can severely regress on shared servers, CI hosts, or containers when co-tenant workloads occupy the pinned L3 domain.
+  - On single-L3 CPUs (`LlcDomains <= 1`), confirm zero overhead and no spurious affinity failures; on >64-CPU Windows hosts, verify multi-group handling rather than masking only Group 0.
+
 ---
 
 ## 2. Async Hot Paths, ThreadPool Health & Backpressure
