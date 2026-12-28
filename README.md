@@ -271,7 +271,8 @@ dotnetlab update --check
            "Major",
            "/absolute/path/to/Tedd.DotNetLab.Host.dll",
            "connect",
-           "/absolute/path/to/workspace"
+           "/absolute/path/to/workspace",
+           "--underscore-tools"
          ],
          "env": {
            "DOTNET_ROLL_FORWARD_TO_PRERELEASE": "1"

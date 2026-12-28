@@ -5,8 +5,10 @@ Reference for connecting to DotNetLab, profiling bottlenecks via EventPipe, mana
 ## 1. Launch, Runtime Matrix & Client Setup
 
 ```text
-<dotnet> <absolute Tedd.DotNetLab.Host.dll> connect <absolute workspace> [--enable-native-extension]
+<dotnet> <absolute Tedd.DotNetLab.Host.dll> connect <absolute workspace> [--enable-native-extension] [--underscore-tools]
 ```
+
+- **Tool Naming (`lab.*` vs `lab_*`):** Standard clients expose `lab.discover`, `lab.inspect`, `lab.experiment`, `lab.run`, `lab.query`, `lab.compare` (and optional `lab.patch`). Strict MCP hosts configured with `--underscore-tools` (such as Google Antigravity) expose `lab_discover`, `lab_inspect`, `lab_experiment`, `lab_run`, `lab_query`, `lab_compare` (and `lab_patch`) with the identical `{"request":{...}}` payload.
 
 - **Shared Controller Architecture:** `connect` launches a lightweight stdio connector to a per-workspace shared controller over a current-user-only named pipe. Multiple MCP clients share the workspace catalog; the controller auto-starts on demand and exits after **5 seconds** of inactivity once all clients disconnect and no jobs or uncertain measurements remain. (`serve` runs a single-client dedicated stdio controller.)
 - **Natural Multi-Agent Coordination:** Cooperating controllers serialize timed runs, BenchmarkDotNet jobs, paired confirmation blocks, standalone captures, and trace parsing through a machine-wide named mutex (`Tedd.DotNetLab.Measurement.v1`) with crash-safe holder visibility (`lab.discover` `action="lock_status"`). `lab.run` also automatically queues on same-target `lease_conflict` (default 30s; override with `queue_timeout_seconds`).
@@ -59,6 +61,7 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
    {"request":{"action":"launch_capture","executable_path":"D:\\path\\App.dll","command_args":["--mode","fly"],"profile":"responsiveness-diagnostic","duration_seconds":15,"allow_early_exit":true,"trigger":{"mode":"stdout_regex","stdout_regex":"phase:ui-interaction"},"extra_providers":[{"name":"MyApp-FrameMarkers","keywords":"0","level":5,"arguments":{}}],"idempotency_key":"cap-ui-1"}}
    ```
    - `start_capture` and `launch_capture` both support `trigger` (`immediate`, `delay`, `stdout_regex`, `event_source_marker`, `spike`), `allow_early_exit: true` (returns `completed_partial` instead of failing if the process exits cleanly early), `extra_providers`, and automatic outside-window `benchmark_quality` (external CPU%, GPU%, disk queue, top processes).
+   - **Synchronous `wait_seconds` / `wait_ms` vs Async Poll (`lab.run`):** Every `lab.run` action accepts optional `"wait_seconds"` (or `"wait_ms"`). Pass `"wait_seconds": 15` on short 3–15 s captures, screens, or JIT disassemblies to receive the completed `Operation` inline in a single MCP round-trip; omit `"wait_seconds"` on longer benchmarks so you can use the background wait for zero-CPU read-only code/disasm analysis before polling `operation`.
 2. **Poll to Completion** (`lab.query` read-only `operation` view, or `lab.run` `status`):
    ```json
    {"request":{"view":"operation","operation_id":"op_..."}}
@@ -96,6 +99,41 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
 Controlled A/B experiments execute scenarios registered in the target process via `Tedd.DotNetLab.Harness` (`ScenarioRegistry` + `ISynchronousScenario` / `IAsynchronousScenario`).
 - Each scenario declares its `Describe()` metadata (`Id`, `Version`, canonical `InputHash`, advertised `Variants` such as `"baseline"` and `"candidate"`), `Prepare`/`Reset`/`ExecuteBatch`/`Validate`/`Cleanup` lifecycle (`PrepareAsync`/`ResetAsync`/`ExecuteBatchAsync`/`ValidateAsync`/`CleanupAsync` for async scenarios), and an **independent correctness oracle** inside `Validate()`.
 - The lab controller **cannot** invent variants from arbitrary strings or invoke unregistered methods; build and start/reload the target with real registered variants, then re-run `lab.discover` `scenarios` to read exact `scenario_id`, `scenario_version`, `input_hash`, and `variants`.
+- **Wiring `Tedd.DotNetLab.Harness` Into an Existing Repository:** Reference `Tedd.DotNetLab.Harness` (NuGet package or HintPaths to `Tedd.DotNetLab.Harness.dll`, `Tedd.DotNetLab.Contracts.dll`, and `Tedd.DotNetLab.Transport.Local.dll` in the installed `dotnetlab` bin directory) and expose both interactive (`ListenAsync`) and fresh-process confirmation (`--harness <workspace>` -> `RunOwnedAsync`) entrypoints:
+  ```csharp
+  public sealed class ParseScenario : ISynchronousScenario
+  {
+      private byte[] _input = [];
+      private string _variant = "baseline";
+      private long _checksum;
+      private int _completed;
+
+      public ScenarioDescriptor Describe() => new(
+          Id: "parser.bench", Version: "1.0", InputHash: Wire.Hash(new { rows = 1024 }),
+          ResetLevel: ResetLevel.LogicalState, Affinity: ThreadAffinity.Any, IsAsync: false,
+          CompletedWorkDefinition: "One parsed batch", Variants: ["baseline", "candidate"]);
+
+      public void Prepare(ScenarioContext context) { _variant = context.Variant; _input = BuildFixture(1024); }
+      public void Reset(ResetContext context) => _checksum = 0;
+      public long ExecuteBatch(int operationCount)
+      {
+          long acc = 0;
+          for (int i = 0; i < operationCount; i++)
+              acc += _variant == "candidate" ? Candidate.Run(_input) : Baseline.Run(_input);
+          _checksum = acc; _completed = operationCount;
+          return operationCount;
+      }
+      public ValidationResult Validate() =>
+          new(_checksum == ExpectedPerOp * _completed, _checksum == ExpectedPerOp * _completed ? null : "Oracle mismatch");
+      public void Cleanup() => _input = [];
+  }
+
+  // Entrypoint wiring (supports both owned fresh-process confirmation and persistent live listening):
+  var registry = new ScenarioRegistry();
+  registry.Register(new ParseScenario());
+  if (args is ["--harness", var ws]) { await new HarnessHost(registry, ws).RunOwnedAsync(); return; }
+  await new HarnessHost(registry, args[0]).ListenAsync(cts.Token);
+  ```
 
 ### Hypothesis, Work-Item & Candidate Notebook (`lab.experiment`)
 
@@ -110,8 +148,17 @@ Controlled A/B experiments execute scenarios registered in the target process vi
   - Candidate metadata (`create_candidate`): `{"request":{"action":"create_candidate","name":"span-alternate-lookup","build_identity":"git-sha-or-hash","components":[]}}` (`components` holds constituent candidate record IDs for composite/factorial arms; use `[]` for a single candidate).
   - Baselines (`create_baseline`, `set_baseline_alias`): group completed quiescent `run_ids` for historical tracking, but **never** substitute a historical baseline for a fresh matched control arm in the same experiment.
 - **Fast Screening & Multi-Scenario Build Diffs (`lab.run`):**
-  - `screen`: low-ceremony paired screening (live two-variant with auto-calibration or two build directories) that persists a citeable `screen_result` (`promotion_eligible: false`).
-  - `compare_builds`: one-step interleaved `A/B/A/B` across up to 100 harness or CLI scenarios with optional quiet-CPU gating, physical-core/CCD affinity (`quiet_gate.affinity_mode`), and external native reference ratios (`reference`).
+  - `screen`: low-ceremony paired screening (live two-variant with auto-calibration or two build directories) that persists a citeable `screen_result` (`promotion_eligible: false`) without requiring a prior `create_plan`:
+    ```json
+    {"request":{"action":"screen","process_id":12345,"scenario_id":"parser.bench","baseline_variant":"baseline","candidate_variant":"candidate","blocks":5,"wait_seconds":20,"idempotency_key":"scr-1"}}
+    {"request":{"action":"screen","baseline":{"directory":"D:\\Workspaces\\AI\\base-out","variant":"baseline"},"candidate":{"directory":"D:\\Workspaces\\AI\\cand-out","variant":"candidate"},"scenario_filter":"parser.*","blocks":5,"idempotency_key":"scr-builds-1"}}
+    ```
+  - `compare_builds`: one-step interleaved `A/B/A/B` across up to 100 cooperative-harness or arbitrary CLI scenarios (`output_format`: `"auto"`, `"jsonl"`, `"json"`, `"csv"`, or `"regex"` with `"output_regex"`), with optional quiet-CPU gating, physical-core/CCD affinity (`quiet_gate.affinity_mode`), and external native C/reference ratios (`reference`), queryable via `lab.query` `view="build_comparison"`:
+    ```json
+    {"request":{"action":"compare_builds","baseline":{"directory":"D:\\Workspaces\\AI\\base-out"},"candidate":{"directory":"D:\\Workspaces\\AI\\cand-out"},"reference":{"executable_path":"D:\\Workspaces\\AI\\native-ref.exe","output_format":"jsonl"},"mode":"screen","scenario_filter":"point-*","blocks":6,"idempotency_key":"cmp-b1"}}
+    {"request":{"action":"compare_builds","baseline":{"executable_path":"D:\\Workspaces\\AI\\base\\Bench.dll","command_args":["--bench"],"output_format":"jsonl"},"candidate":{"executable_path":"D:\\Workspaces\\AI\\cand\\Bench.dll","command_args":["--bench"],"output_format":"jsonl"},"mode":"confirmatory","blocks":10,"quiet_gate":{"enabled":true,"affinity_mode":"none"},"idempotency_key":"cmp-mt-1"}}
+    {"request":{"view":"build_comparison","result_id":"build-cmp-...","only_changed":true,"limit":50}}
+    ```
   - **Affinity Caution for Multi-Threaded & L3-Awareness Experiments (`PAR-05b`):** Both `screen` and `compare_builds` default to `quiet_gate.affinity_mode = "single_ccd_physical"` when `expected_load = "quiet"` and no `quiet_gate` is supplied. When testing an application's own L3 cache domain discovery (`GetLogicalProcessorInformationEx(RelationCache)`), last-L3 shard confinement, Core 0 DPC avoidance, cross-CCD coherence, or dynamic multi-CCD load/hardware adaptation, explicitly pass `quiet_gate: { "enabled": true, "affinity_mode": "none" }` (or `expected_load: "under_load"` for loaded-host tests) so DotNetLab does not pre-pin the process to one CCD and hide cross-CCD behavior or restrict scaling!
   - **Focused Fast Runs vs Longer Accurate Runs & Idle-Time Discipline:** Benchmarking can be slow—prefer focused scenarios (`--filter`), single-project builds, and `screen` / `mode="screen"` to minimize compile and test time during fast exploration, then switch to longer confirmatory runs (`mode="confirmatory"`, `create_plan`, fresh-build confirmation) when tighter confidence intervals are needed. While a benchmark is running, spend the wait time productively on read-only code/disasm review and formulating the next hypotheses (`create_work_item`)—never kick off competing compiles or CPU-heavy tasks that perturb `benchmark_quality`, and always test related hypotheses touching the same compiled hot path **individually** (or via a $2\times 2$ `FactorialDesign`) so one win cannot mask another change's regression. By contrast, full correctness test suites do not need to run after every single improvement: batch multiple improvements between full correctness runs, **always** run full correctness tests when done, and backtrack/bisect if an issue appears.
   - Automatic Tier 1 / Dynamic PGO warmup settlement is enabled via `warmup_policy: { "mode": "auto_settle" }` on experiment plans, live benchmarks, and `compare_builds`.
@@ -198,6 +245,10 @@ Use `create_live_benchmark_plan` and `live_benchmark` for repeated measurements 
 2. Run `lab.run` action `live_benchmark` with `plan_id` and `idempotency_key`. Poll its operation to quiescence and retain its result and raw `artifact_id`.
 3. For ReJIT, use the verified original-body control for the baseline, apply the candidate through the existing patch workflow, and create a new plan at the resulting epoch with `mutation_id` and `compilation_control_id`. Supply the baseline result as `calibration_result_id` to keep batch sizes equal. Old plans fail after the target epoch changes.
 4. Query `live_benchmark_summary` with distinct `result_ids` to aggregate each compatible modification separately. Query `live_benchmark_comparison` with disjoint `baseline_result_ids` and `candidate_result_ids` for descriptive cost ratios and allocation deltas. Raw iterations remain available through `artifact_slice`; `history` lists `live_benchmark_plan` and `live_benchmark_result`.
+5. To measure up to 32 synchronous scenarios/variants sequentially under a single measurement lock without per-scenario plan boilerplate, call `live_benchmark_batch`:
+   ```json
+   {"request":{"action":"live_benchmark_batch","target_id":"tgt_...","expected_target_epoch":"0","scenarios":[{"scenario_id":"parser.bench","variant":"baseline"},{"scenario_id":"parser.bench","variant":"candidate"}],"idempotency_key":"lbb-1"}}
+   ```
 
 Review warmup convergence, drift, variability, short-iteration, and timer-floor warnings before choosing the next modification. Every group preserves per-run process/epoch/mutation provenance. Do not treat repeated batches as independent sessions, drop inconvenient runs, or treat `stable_live_observation` as a causal guarantee. Live comparisons have `promotion_eligible: false`; use randomized native trials and fresh normal builds for confirmation.
 
@@ -239,7 +290,12 @@ Launches a fresh owned process with `DOTNET_JitDisasm=<method_filter>`, runs the
 ```
 
 - Provide **exactly one** of `executable_path` (an existing `.dll` with adjacent `.runtimeconfig.json`/`.deps.json`) or `build_id` (registered normal build). Optional: `operations` (default 1000), `warmup_batches` (5), `tiered_pgo` (`true`), `require_tier1` (default `true` when `tiered_pgo: true`—automatically retries warmup until matched methods promote to Tier 1), `command_args` (arbitrary CLI args for non-harness binaries), `maximum_duration_seconds` (60).
-- For direct baseline-vs-candidate assembly diffs, use `lab.run` `action="compare_jit_disasm"` (runs both builds and persists a citeable `jit_disasm_diff` record), or diff any two existing `jit_disasm` records via `lab.query` `view="jit_disasm_diff"`. Score offline `DOTNET_JitDisasm` dumps via `lab.inspect` `action="score_disasm_file"`.
+- For direct baseline-vs-candidate assembly diffs, use `lab.run` `action="compare_jit_disasm"` (runs both builds and persists a citeable `jit_disasm_diff` record), or diff any two existing `jit_disasm_result` records via `lab.inspect` `action="jit_disasm_diff"`. Score offline `DOTNET_JitDisasm` `.dasm` dumps via `lab.inspect` `action="score_disasm_file"`:
+  ```json
+  {"request":{"action":"compare_jit_disasm","method_filter":"ScratchScenario:Execute*","baseline_executable_path":"D:\\Workspaces\\AI\\base\\ScratchBench.dll","baseline_scenario_id":"scratch-bench","baseline_variant":"baseline","candidate_executable_path":"D:\\Workspaces\\AI\\cand\\ScratchBench.dll","candidate_scenario_id":"scratch-bench","candidate_variant":"candidate","wait_seconds":30,"idempotency_key":"jdiff-1"}}
+  {"request":{"action":"jit_disasm_diff","baseline_result_id":"jit-disasm-base","candidate_result_id":"jit-disasm-cand","highest_tier_only":true}}
+  {"request":{"action":"score_disasm_file","file_path":"D:\\Workspaces\\AI\\dump.dasm","highest_tier_only":true}}
+  ```
 - `method_filter` uses `DOTNET_JitDisasm` syntax: `Type:Method`, wildcards `*`, space-separated list; ≤ 256 printable ASCII chars. Keep it narrow—output is capped at 16 MiB.
 - Poll `status` → `result_id`, then read parsed summaries and bounded assembly:
   ```json

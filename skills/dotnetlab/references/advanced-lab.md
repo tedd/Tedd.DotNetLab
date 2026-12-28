@@ -11,6 +11,7 @@ Same-process harness blocks and live CIL ReJIT trials share process history (Tie
 - **Bundle Shape:** Flat file manifest (`3` to `64` files, `<= 128 MiB` total, no subdirectories or `..`), containing pure IL `.dll` assemblies (`CorFlags.ILOnly`, no mixed-mode/native headers or netmodules) plus **only** the entry assembly's `<Entry>.runtimeconfig.json` (`<= 1 MiB`) and `<Entry>.deps.json`.
 - **Closure & Runtime Config:** Complete managed dependency closure including `Tedd.DotNetLab.Harness.dll`, `Tedd.DotNetLab.Contracts.dll`, and `Tedd.DotNetLab.Transport.Local.dll` (plus framework assemblies present in the resolved `Microsoft.NETCore.App` runtime directory). Allowed `configProperties` booleans: `System.GC.Server`, `System.GC.Concurrent`, `System.Runtime.TieredCompilation`, `QuickJit`, `QuickJitForLoops`, `TieredPGO`, `MetadataUpdater.IsSupported`, `EnableUnsafeBinaryFormatterSerialization`. Native, RID-specific, and satellite resource assets are excluded.
 - **Controlled Treatment:** Baseline and candidate builds must have **distinct entry assemblies** (reflecting the isolated C# source change) while keeping all dependency DLLs and `.runtimeconfig.json` settings identical. (Runtime upgrades, GC config changes, Native AOT, or R2R comparisons require an external benchmark rig rather than entry-assembly confirmation.)
+- **Fallback for Large / Native-Asset / CLI Applications:** When a multi-project application exceeds `register_normal_build`'s pure-IL `3–64` flat-file contract (for example, native DLLs, RID subdirectories, >64 assemblies, or a CLI benchmark executable), either run fresh-process `lab.run` `action="compare_builds"` (`mode="confirmatory"`, `blocks >= 10`) across clean staged baseline and candidate build directories (`promotion_eligible: false` on build-suite rows, so report the paired fresh-process blocks explicitly), or extract the pure-IL hot kernel into an isolated `<= 64`-file harness bundle for `register_normal_build` + `start_confirmation`.
 
 ### Step-by-Step Confirmation Workflow
 
@@ -77,6 +78,8 @@ dotnet $HostDll disasm $Workspace <baseline-dll> "MyType:HotMethod*" --diff <can
 
 # 4. One-step A/B/A/B build comparison across scenarios (with quiet gate, physical-core affinity & native reference):
 dotnet $HostDll compare-builds $Workspace <baseline-dir> <candidate-dir> --filter "point-*" --blocks 6 --quiet-cpu 25 --affinity physical
+#    For multi-threaded / L3 cache placement tests (PAR-05b), keep quiet gating while disabling CCD pinning:
+dotnet $HostDll compare-builds $Workspace <baseline-dir> <candidate-dir> --mode confirmatory --blocks 10 --affinity none
 
 # 5. Diff two EventPipe captures or analyses (allocations, hotspots, contentions, GC):
 dotnet $HostDll diff-analysis $Workspace <baseline-ana-or-cap-id> <candidate-ana-or-cap-id> --top 20
