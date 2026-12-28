@@ -91,9 +91,9 @@ internal static class CliCommands
         "capture" =>
             "Usage: dotnetlab capture <workspace> <pid> <profile> <seconds>",
         "compare-builds" =>
-            "Usage: dotnetlab compare-builds <workspace> <baseline-path-or-build-id> <candidate-path-or-build-id> [--reference <path>] [--mode screen|confirmatory] [--filter <glob>] [--blocks <n>] [--operations <n>] [--args <cli-args>] [--format auto|jsonl|json|csv|regex] [--no-quiet-gate] [--duration <sec>]",
+            "Usage: dotnetlab compare-builds <workspace> <baseline-path-or-build-id> <candidate-path-or-build-id> [--reference <path>] [--mode screen|confirmatory] [--filter <glob>] [--blocks <n>] [--operations <n>] [--args <cli-args>] [--format auto|jsonl|json|csv|regex] [--quiet-cpu <pct>] [--affinity none|physical|ccd|single-core|<mask>] [--under-load] [--no-quiet-gate] [--duration <sec>]",
         "screen" =>
-            "Usage: dotnetlab screen <workspace> --pid <pid> --scenario <id> [--baseline-variant <v>] [--candidate-variant <v>] [--blocks <n>] [--operations <n>] [--no-quiet-gate]",
+            "Usage: dotnetlab screen <workspace> --pid <pid> --scenario <id> [--baseline-variant <v>] [--candidate-variant <v>] [--blocks <n>] [--operations <n>] [--quiet-cpu <pct>] [--affinity none|physical|ccd|single-core|<mask>] [--under-load] [--no-quiet-gate]",
         "launch-capture" =>
             "Usage: dotnetlab launch-capture <workspace> <exe-or-dll> <profile> <seconds> [--args <args>] [--delay-ms <ms>] [--stdout-regex <pattern>] [--event-provider <name>] [--event-name <substr>] [--gc-spike-ms <ms>] [--post-trigger-seconds <n>]",
         "diff-analysis" =>
@@ -634,6 +634,55 @@ internal static class CliCommands
         return new BuildTargetSpec(BuildId: value, CommandArgs: cliArgs, OutputFormat: format);
     }
 
+    internal static (CpuAffinityMode Mode, string? Mask) ParseCliAffinity(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new LabException("invalid_request", "Option '--affinity' cannot be empty. Expected none, physical, ccd, single-core, or a hex/decimal CPU mask (e.g. 0x5555).");
+        string trimmed = value.Trim();
+        return trimmed.ToLowerInvariant() switch
+        {
+            "none" => (CpuAffinityMode.None, null),
+            "physical" or "physical-cores" or "physical_cores" => (CpuAffinityMode.PhysicalCores, null),
+            "ccd" or "single-ccd" or "single_ccd" or "single-ccd-physical" or "single_ccd_physical" => (CpuAffinityMode.SingleCcdPhysical, null),
+            "single" or "single-core" or "single_core" => (CpuAffinityMode.SingleCore, null),
+            _ when QuietGatePolicy.TryParseAffinityMask(trimmed, out ulong mask) && mask != 0 => (CpuAffinityMode.ExplicitMask, trimmed),
+            _ => throw new LabException("invalid_request", $"Invalid '--affinity' value '{value}'. Expected none, physical, ccd, single-core, or a non-zero hex/decimal CPU mask.")
+        };
+    }
+
+    internal static QuietGatePolicy? BuildCliQuietGate(bool quietGateEnabled, double? quietCpuPercent, (CpuAffinityMode Mode, string? Mask)? affinity, BenchmarkLoadMode expectedLoad, int defaultWaitSeconds)
+    {
+        if (!quietGateEnabled)
+        {
+            return affinity is { } a
+                ? new QuietGatePolicy(Enabled: false, AffinityMode: a.Mode, AffinityMask: a.Mask)
+                : new QuietGatePolicy(Enabled: false);
+        }
+        if (expectedLoad == BenchmarkLoadMode.UnderLoad)
+        {
+            return affinity is { } a
+                ? new QuietGatePolicy(Enabled: false, AffinityMode: a.Mode, AffinityMask: a.Mask)
+                : null;
+        }
+        if (quietCpuPercent is null && affinity is null)
+            return null;
+
+        double maxCpu = quietCpuPercent ?? 15.0;
+        double maxBlockCpu = quietCpuPercent.HasValue ? Math.Min(100.0, Math.Max(maxCpu, maxCpu + 5.0)) : 20.0;
+        var mode = affinity?.Mode ?? CpuAffinityMode.SingleCcdPhysical;
+        string? mask = affinity?.Mask;
+        var policy = new QuietGatePolicy(
+            Enabled: true,
+            MaxExternalCpuPercent: maxCpu,
+            MaxBlockExternalCpuPercent: maxBlockCpu,
+            MaxWaitSeconds: defaultWaitSeconds,
+            MaxRetriesPerBlock: 2,
+            AffinityMode: mode,
+            AffinityMask: mask);
+        policy.Validate();
+        return policy;
+    }
+
     private static async Task<(int ExitCode, string Output)> ExecuteCompareBuildsAsync(LabService service, string[] args)
     {
         string baselineArg = args[2];
@@ -646,6 +695,9 @@ internal static class CliCommands
         string[]? cliArgs = null;
         string? format = null;
         bool quietGate = true;
+        double? quietCpu = null;
+        (CpuAffinityMode Mode, string? Mask)? affinity = null;
+        var expectedLoad = BenchmarkLoadMode.Quiet;
         int duration = 300;
 
         for (int i = 4; i < args.Length; i++)
@@ -661,20 +713,24 @@ internal static class CliCommands
                 case "--operations": operations = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--args": cliArgs = Next().Split(' ', StringSplitOptions.RemoveEmptyEntries); break;
                 case "--format": format = Next(); break;
+                case "--quiet-cpu": quietCpu = double.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--affinity": affinity = ParseCliAffinity(Next()); break;
+                case "--under-load": expectedLoad = BenchmarkLoadMode.UnderLoad; break;
                 case "--no-quiet-gate": quietGate = false; break;
                 case "--duration": duration = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 default: throw new LabException("invalid_request", CommandHelp("compare-builds"));
             }
         }
 
+        var gatePolicy = BuildCliQuietGate(quietGate, quietCpu, affinity, expectedLoad, defaultWaitSeconds: 10);
         var op = service.StartCompareBuilds(
             ParseBuildSpecArg(baselineArg, cliArgs, format),
             ParseBuildSpecArg(candidateArg, cliArgs, format),
             Wire.Id("cli-cmp"),
             reference: referenceArg is null ? null : ParseBuildSpecArg(referenceArg, cliArgs, format),
             mode: mode, scenarioFilter: filter, blocks: blocks, operationsPerRun: operations,
-            maximumDurationSeconds: duration,
-            quietGate: quietGate ? null : new QuietGatePolicy(Enabled: false));
+            maximumDurationSeconds: duration, expectedLoad: expectedLoad,
+            quietGate: gatePolicy);
         op = await WaitOperationAsync(service, op);
         if (op.State != OperationState.Completed || op.ResultId is null)
         {
@@ -697,6 +753,9 @@ internal static class CliCommands
         int blocks = 5;
         int? ops = null;
         bool quietGate = true;
+        double? quietCpu = null;
+        (CpuAffinityMode Mode, string? Mask)? affinity = null;
+        var expectedLoad = BenchmarkLoadMode.Quiet;
         for (int i = 2; i < args.Length; i++)
         {
             string flag = args[i];
@@ -710,14 +769,18 @@ internal static class CliCommands
                 case "--candidate-variant": candVar = Next(); break;
                 case "--blocks": blocks = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--operations": ops = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--quiet-cpu": quietCpu = double.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--affinity": affinity = ParseCliAffinity(Next()); break;
+                case "--under-load": expectedLoad = BenchmarkLoadMode.UnderLoad; break;
                 case "--no-quiet-gate": quietGate = false; break;
                 default: throw new LabException("invalid_request", CommandHelp("screen"));
             }
         }
+        var gatePolicy = BuildCliQuietGate(quietGate, quietCpu, affinity, expectedLoad, defaultWaitSeconds: 8);
         var op = await service.StartScreenAsync(Wire.Id("cli-screen"), targetId: targetId, processId: pid,
             scenarioId: scenarioId, baselineVariant: baseVar, candidateVariant: candVar,
-            blocks: blocks, operationsPerRun: ops,
-            quietGate: quietGate ? null : new QuietGatePolicy(Enabled: false));
+            blocks: blocks, operationsPerRun: ops, expectedLoad: expectedLoad,
+            quietGate: gatePolicy);
         op = await WaitOperationAsync(service, op);
         if (op.State != OperationState.Completed || op.ResultId is null)
         {

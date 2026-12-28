@@ -460,6 +460,8 @@ def audit_skill(mcp, descriptor):
                    "source": "skills/dotnetlab/references/advanced-lab.md"})
     checks.append({"check": "source-patch-media-type", "passed": "<path-to-diff.patch> text/plain" not in advanced,
                    "source": "skills/dotnetlab/references/advanced-lab.md"})
+    checks.append({"check": "no-removed-disasm-diff-verb", "passed": "disasm-diff" not in advanced,
+                   "source": "skills/dotnetlab/references/advanced-lab.md"})
     return checks
 
 

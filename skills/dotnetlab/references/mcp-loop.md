@@ -79,7 +79,7 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
    - Query `gc_timeline`, `suspensions`, `counters`, `counter_window`, `metric`, `timeline` (bucketed CPU/GC/contention/wait-handle/marker series), `marker_correlation` (aligns EventSource markers like slow frames `> 20 ms` against overlapping GC pauses, lock waits, and allocations), or align metrics to a specific harness run via `{"request":{"view":"run_window","analysis_id":"ana_...","run_id":"run_..."}}`.
    - Diff any two captures or analyses directly with duration-normalized rates:
      ```json
-     {"request":{"view":"compare_analyses","baseline_id":"ana_base","candidate_id":"ana_cand","limit":20}}
+     {"request":{"view":"compare_analyses","baseline_id":"ana_base","candidate_id":"ana_cand","top":20}}
      ```
 5. **JIT Inlining & Lock Contention** (capture with `jit-and-contention-diagnostic`, then `lab.query`):
    ```json
