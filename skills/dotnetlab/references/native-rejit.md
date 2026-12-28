@@ -34,6 +34,7 @@ For modern C# codebases using **generic methods, `Span<T>`, `readonly ref struct
    {"request":{"action":"native","target_id":"tgt_...","method_id":"mtd_...","expected_target_epoch":"0","module_load_id":"mod_..."}}
    ```
 3. **What to Check in x64 Output:**
+   - **Code size & line count (`JIT-03b`):** Inspect total `code_size_bytes` and x64 instruction/line count—actively look for redundant moves, duplicated tails/branches, unnecessary prolog zeroing, or cold-path bloat that can be trimmed to keep both the emitted x64 and C# source compact for L1I/µop-cache residency and inlining budgets.
    - Surviving range checks (`cmp` + `jae CORINFO_HELP_RNGCHKFAIL`), sign-extension (`movsxd` on `int` index), indirect/virtual calls vs inlined bodies, stack spills (`[rsp+...]`), scalar vs `xmm`/`ymm`/`zmm` registers, cross-lane shuffles, `vzeroupper`, and loop recurrence chains.
    - Note: Snapshot tier may report `unknown`, and inspecting an uncompiled method does **not** authorize invoking arbitrary target code just to trigger JIT compilation.
 

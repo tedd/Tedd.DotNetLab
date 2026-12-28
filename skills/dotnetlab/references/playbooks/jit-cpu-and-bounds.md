@@ -53,6 +53,18 @@ Targets CoreCLR RyuJIT Tier 1 code generation: eliminating array/span range chec
   ```
 - **Verify / Trap:** `[DoesNotReturn]` tells RyuJIT that control never merges back after the call, moving the call block to the cold tail of the method (`int3` after `call`) and dramatically shrinking the hot path's inlining budget. Confirm with the `jit-and-contention-diagnostic` profile: `lab.query` `jit_inlining` should stop listing the helper's caller with a `FailReason` such as `too many il bytes` / `unprofitable inline`.
 
+### `JIT-03b` — Inspect Tier 1 x64 Assembly to Minimize Code Size & Reduce Lines of Code
+- **Clue:** Tier 1 x64 disassembly (`capture_jit_disasm` / `compare_jit_disasm` / `lab.inspect` `native`) reveals large `code_size_bytes`, long instruction listings (excess lines of x64), duplicated branches/epilogs, redundant moves/zero-extensions/sign-extensions (`movsxd`), prolog stack zeroing (`prolog_zeroing_bytes`), register spills (`[rsp+...]`), repeated field reloads, or hot methods failing to inline (`too many il bytes` / `unprofitable inline`) and overflowing the CPU Decoded I-Cache (µop-cache) or L1I cache.
+- **Mechanism:** Every extra x64 instruction consumes front-end decode bandwidth, L1I/µop-cache capacity, branch-predictor entries, and RyuJIT inlining budget. Simplifying C# control flow and shaving redundant x64 lines often improves both single-loop throughput (fewer µops retired, less register pressure) and whole-program speed (more hot callers fit in L1I/µop-cache and inline cleanly).
+- **C# Experiment (Shrink Both x64 Assembly and Unnecessary Source Bloat):**
+  1. **Diff x64 line-by-line on every pass:** Run `compare_jit_disasm` (`dotnetlab disasm-diff`) and inspect the actual x64 listing—not just summary counters. Actively look for ways to reduce `code_size_bytes` and total x64 instruction lines on the hot path.
+  2. **Eliminate redundant x64 instructions:** Hoist repeated field loads and bounds checks (`JIT-01`), index with `nuint` to drop `movsxd` (`JIT-02`), collapse duplicate error/throw paths into cold `[DoesNotReturn]` helpers (`JIT-03`), strip unused `stackalloc` zeroing (`prolog_zeroing_bytes`, `MEM-02`), and replace manual byte-shift/OR chains with single-instruction wide loads/stores (`MEM-12`).
+  3. **Reduce lines of code and control-flow complexity:** Prefer tighter, simpler C# over speculative fast-path duplication, redundant guards, or excessive unrolling (`JIT-10`) that balloons both source lines and emitted x64 without a measured win. Avoid `[MethodImpl(MethodImplOptions.AggressiveInlining)]` on medium/large callees when it multiplies caller `code_size_bytes`.
+  4. **Outline genuinely cold code:** Move rare fallback, formatting, logging, or error paths into `[MethodImpl(MethodImplOptions.NoInlining)]` helpers so the hot x64 path stays minimal and straight-line.
+- **Verify / Trap:**
+  - Smaller x64 is **not** automatically faster if shrinking code reintroduces range checks, prevents vectorization (`SIMD-01..18`), destroys needed ILP accumulators (`JIT-09`), or replaces an inlined leaf helper with a hot `call` inside a SIMD loop (triggering `vzeroupper` + register spills, `SIMD-18`).
+  - Always pair before/after x64 size/line inspection (`code_size_bytes`, instruction count) with controlled timing (`screen` / `compare_builds` / `lab.compare`), and favor the smaller x64 + fewer lines of C# whenever timing is equivalent or better.
+
 ---
 
 ## 2. Inlining, Specialization, Structs & Frozen Configuration
