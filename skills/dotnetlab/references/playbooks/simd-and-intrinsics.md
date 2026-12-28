@@ -194,3 +194,18 @@ Deep reference for vectorizing compute, scanning, parsing, filtering, bit manipu
   - x64 Windows/Linux standard ABI gives **16 YMM registers (`ymm0`–`ymm15`)** (`AVX-512` EVEX unlocks 32 `zmm0`–`zmm31`). On Windows x64, `xmm6`–`xmm15` are **callee-saved** (and upper halves of `ymm`/`zmm` are volatile across non-inlined calls!), so calling any non-inlined helper inside a SIMD loop forces RyuJIT to spill live `ymm`/`zmm` values to `[rsp+...]` and emit `vzeroupper`!
   - Keep inner SIMD loops free of non-inlined calls (extract cold paths to `NoInlining` throw/slow-path methods outside the vector loop, inline tiny vector helpers with `[MethodImpl(MethodImplOptions.AggressiveInlining)]`), and keep live vector count $\le 12\text{--}14$ on AVX2 to avoid stack spills.
 - **Verify / Trap:** Confirm zero `[rsp+offset]` vector spills and zero `vzeroupper` inside the hot loop back-edge via `lab.inspect` `native`.
+
+### `SIMD-19` — Floating-Point Subnormal (Denormal) Microcode Assist Trap
+- **Clue:** Iterative `float`/`double` simulation, fluid dynamics, physics, IIR audio/DSP filter, or exponential-decay SIMD loops (`v = v * decay + ...`) suddenly slow down by **10–50$\times$** once values decay close to zero (`0 < |x| < 1.17549435e-38f` for `float`, `< 2.2250738585072014e-308` for `double`), even though assembly, instruction count, and `0 B` allocations are unchanged!
+- **Mechanism:** CoreCLR leaves x64 `MXCSR` Flush-To-Zero (`FTZ`) and Denormals-Are-Zero (`DAZ`) **disabled** by default to preserve strict IEEE-754 gradual underflow. On x64 CPUs, `VMULPS`/`VADDPS`/`VFMADD*`/`VDIVPS` encountering or producing subnormal lanes take **~100–150 cycle microcode assists** per vector instruction, stalling the entire pipeline.
+- **C# Experiment:**
+  - **Portable branchless SIMD zero-clamp (preferred when numerical contract allows flushing tiny noise):** Zero lanes whose magnitude falls below a domain-safe threshold (e.g., `1e-30f`, well above `float.Epsilon` subnormals) directly in SIMD registers—2 instructions, ~1 cycle, deterministic across x64 and Arm64, and touches zero thread-global CPU state:
+    ```csharp
+    Vector256<float> eps = Vector256.Create(1e-30f);
+    Vector256<float> keepMask = Vector256.GreaterThanOrEqual(Vector256.Abs(val), eps);
+    val &= keepMask; // Flushes near-zero lanes cleanly to +0.0f before subnormal assists occur
+    ```
+  - For damping/IIR recurrences, alternatively add a tiny DC anti-denormal offset or snap stagnant cells/ tiles to exact zero when tile energy falls below threshold (`ALG-04` sparse active tiles).
+- **Verify / Trap:**
+  - Verify the flush threshold against the workload's numerical accuracy / conservation oracle in `Validate()` (never flush scientific/financial kernels that explicitly rely on IEEE-754 gradual underflow!).
+  - **Never** mutate hardware `MXCSR` (`FTZ`/`DAZ`) on shared `ThreadPool` threads without restoring it in `try`/`finally`—leaking `FTZ`/`DAZ` onto pool workers silently alters IEEE-754 arithmetic for unrelated library code on the same process.

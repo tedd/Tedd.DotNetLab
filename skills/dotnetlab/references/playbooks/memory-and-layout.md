@@ -66,6 +66,22 @@ Targets allocation churn, GC pause pressure, redundant buffer copies, pointer ch
 - **C# Experiment:** Keep data as UTF-8 (`ReadOnlySpan<byte>`, `"literal"u8`), parse/format numbers via `Utf8Parser` / `Utf8Formatter` or `ISpanFormattable` / `IUtf8SpanFormattable`, and write directly into destination `IBufferWriter<byte>` spans (`GetSpan` -> write -> `Advance`).
 - **Verify / Trap:** Audit the **entire** pipeline—optimizing one UTF-8<->UTF-16 transcode is inferior to deleting both transcodes. Validate malformed UTF-8 sequence handling where untrusted input enters.
 
+### `MEM-06b` — Exact-Length `string.Create`, `CompositeFormat` & Custom `[InterpolatedStringHandler]`
+- **Clue:** Public API or downstream contract requires returning a UTF-16 `string`, and allocations/CPU are dominated by `StringBuilder`, `string.Concat` intermediate strings, repeated `string.Format(template, ...)` format-string parsing, or boxing/formatting inside interpolated strings.
+- **C# Experiment:**
+  1. **Single-allocation exact-size strings (`string.Create`):** Compute the exact output length first and write characters directly into the new string's mutable `Span<char>` via a **static** `SpanAction` (passing state via a value tuple to avoid closure allocation!):
+     ```csharp
+     string key = string.Create(prefix.Length + 1 + 8, (prefix, id), static (dst, state) =>
+     {
+         state.prefix.AsSpan().CopyTo(dst);
+         dst[state.prefix.Length] = ':';
+         state.id.TryFormat(dst[(state.prefix.Length + 1)..], out _, "X8");
+     });
+     ```
+  2. **Pre-parsed format templates (`CompositeFormat`, `.NET 8+`):** Replace repeated `string.Format(CultureInfo.InvariantCulture, template, a, b)` template reparsing with a cached `private static readonly CompositeFormat s_fmt = CompositeFormat.Parse("Item {0}: {1:N2}");`.
+  3. **Zero-alloc span / conditional formatting (`[InterpolatedStringHandler]`):** Use `MemoryExtensions.TryWrite(span, $"...")` (or author a custom `[InterpolatedStringHandler] ref struct` with `out bool shouldAppend`) to format `$"{name}={count}"` directly into stack/pooled `Span<char>` or UTF-8 `Utf8.TryWrite(utf8Span, $"...")` buffers with zero intermediate strings and zero struct boxing.
+- **Verify / Trap:** `string.Create` throws if length is negative and leaves `\0` characters if `SpanAction` writes fewer chars than `length`—always verify exact computed length (including culture/sign digits) in `Validate()`! Never capture locals inside the `string.Create` lambda (`<>c__DisplayClass` closure allocation erases the win).
+
 ### `MEM-07` — Direct `List<T>` Backing Span via `CollectionsMarshal.AsSpan`
 - **Clue:** `List<T>` iteration or bulk copying showing indexer/enumerator overhead or blocking `Span<T>` / SIMD APIs.
 - **C# Experiment:** `Span<T> items = CollectionsMarshal.AsSpan(list);` to pass `List<T>` storage directly to `MemoryExtensions`, SIMD loops, or `ref` iteration.
