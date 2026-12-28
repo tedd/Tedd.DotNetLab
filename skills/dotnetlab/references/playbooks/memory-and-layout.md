@@ -177,7 +177,7 @@ Targets allocation churn, GC pause pressure, redundant buffer copies, pointer ch
 ### `MEM-18` — Flatten Long-Lived Object Graphs to Cut GC Mark Time
 - **Clue:** Millions of long-lived small objects (`Dictionary<int, Node>`, linked trees, caches of `class` records) where **Gen2 GC pauses** or `gc.heap_size_bytes` dominate even though steady-state allocation is low—the GC must trace every reference on each full/background collection.
 - **C# Experiment:** Store the data in primitive/`struct` arrays without references (`struct Node { int Left, Right; float Value; }` in one `Node[]`, string data interned into one `byte[]`/`char[]` slab with `(offset, length)` pairs). An array of reference-free structs is a single object the GC never scans inside.
-- **Verify / Trap:** Compare `gc.gen2_collections`, `gc.heap_size_bytes`, and pause metrics from `gc-diagnostic` before/after; lifetime management becomes manual (free lists, generations—see `MEM-09`). Any reference-type field inside the struct brings tracing back.
+- **Verify / Trap:** Compare `gc.gen2_collections`, `gc.heap_size_bytes`, and pause metrics from `allocation-diagnostic` (or `baseline-context`) before/after; lifetime management becomes manual (free lists, generations—see `MEM-09`). Any reference-type field inside the struct brings tracing back.
 
 ---
 

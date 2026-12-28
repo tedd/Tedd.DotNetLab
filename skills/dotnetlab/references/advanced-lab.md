@@ -60,7 +60,7 @@ Aggregate batch means (`ExecuteBatch(N)`) hide tail spikes and cannot establish 
 3. **Execute & Register All Pairs:** Run every declared cluster in the returned randomized arm order (one process session per cluster; matching epoch/process within a paired block, distinct PIDs across clusters; no native-profiler taint). Register **every** run via `register_quantile_harness_runs` (never drop slow sessions or substitute failed slots) -> `lab.run` `compare_quantiles` (`dataset_id`, `idempotency_key`).
 4. **Interpretation:** Whole paired clusters are resampled together to preserve within-session correlation. Fewer than 10 independent clusters yields descriptive-only output. Quantile comparisons remain exploratory with respect to `normal_build_confirmation` promotion gates.
 
-## 3. CLI Driver Fallback (`dotnetlab disasm`, `disasm-diff`, `compare-builds`, `diff-analysis`, `hotspots`, `inlining`, `call --wait`)
+## 3. CLI Driver Fallback (`dotnetlab disasm`, `compare-builds`, `screen`, `diff-analysis`, `hotspots`, `inlining`, `call --wait`)
 
 When MCP stdio is unavailable or an outer host lock wraps a multi-step measurement script, use the synchronous one-shot CLI diagnostics and `call` flags (all CLI verbs forward through the shared workspace controller pipe automatically when active, avoiding `controller_unavailable` lock conflicts):
 
@@ -73,7 +73,7 @@ dotnet $HostDll inlining $Workspace <pid-or-capture-or-analysis-id> --seconds 5 
 
 # 3. One-shot Tier 1 x64 JIT disassembly + full codegen scorecard (or offline dump / two-build diff):
 dotnet $HostDll disasm $Workspace <dll-or-build-id> "MyType:HotMethod*" --scenario <id> --variant candidate
-dotnet $HostDll disasm-diff $Workspace <baseline-dll> <candidate-dll> "MyType:HotMethod*" --scenario <id> --variant baseline
+dotnet $HostDll disasm $Workspace <baseline-dll> "MyType:HotMethod*" --diff <candidate-dll> --scenario <id> --variant candidate
 
 # 4. One-step A/B/A/B build comparison across scenarios (with quiet gate, physical-core affinity & native reference):
 dotnet $HostDll compare-builds $Workspace <baseline-dir> <candidate-dir> --filter "point-*" --blocks 6 --quiet-cpu 25 --affinity physical

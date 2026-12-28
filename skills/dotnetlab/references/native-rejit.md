@@ -25,7 +25,7 @@ Never assume C# source or IL proves bounds-check removal, inlining, devirtualiza
 For modern C# codebases using **generic methods, `Span<T>`, `readonly ref struct`, SIMD vectors (`Vector256<T>`), or inlined callers**, prefer `capture_jit_disasm` over profiler-based inspection:
 - **No Native Profiler Required:** Works across Windows and Linux x64 on registered normal builds (`build_id`) or scratch builds (`executable_path`).
 - **PGO & Inlining Faithful:** Warms up the scenario under `DOTNET_TieredPGO=1` and captures the actual Tier 1 assembly with caller inlining.
-- **Automated Codegen Metrics:** Reports `code_size_bytes`, `stack_alloc_bytes`, `bounds_check_count` (`CORINFO_HELP_RNGCHKFAIL`), `allocation_helper_count`, `write_barrier_count`, and `simd_instruction_count` queryable via `lab.query` `jit_disasm`. See [MCP Loop §7](mcp-loop.md#owned-process-jit-disassembly-capture_jit_disasm).
+- **Automated Codegen Metrics:** Reports `code_size_bytes`, `stack_alloc_bytes`, `bounds_check_count` (`CORINFO_HELP_RNGCHKFAIL`), `allocation_helper_count`, `write_barrier_count`, and `simd_instruction_count` queryable via `lab.query` `jit_disasm`. See [MCP Loop §6](mcp-loop.md#owned-process-jit-disassembly-capture_jit_disasm).
 
 ### Live Process Native Disassembly (`inspect_live_code`)
 1. **Qualification:** Target must have the native profiler active (`lab.discover` `profiler`), and the target method must be a **compiled non-generic method in a non-dynamic, non-collectible module** (verify module MVID, MethodDef token, and `module_load_id`). If the hot method is inlined into its caller, inspect the **optimized caller**!

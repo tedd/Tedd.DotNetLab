@@ -38,7 +38,7 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
     `lab.query` `{"request":{"view":"artifact_slice","artifact_id":"art_...","offset":"0","count":16384}}`.
   - Pagination `cursor` tokens are valid only for the exact `view`/`result_id` that produced them.
 
-## 4. EventPipe Profiling & Hotspot Localization
+## 3. EventPipe Profiling & Hotspot Localization
 
 | Profile | Use Case |
 | --- | --- |
@@ -56,7 +56,7 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
 1. **Start Capture (`start_capture` or `launch_capture`)** (`lab.run`):
    ```json
    {"request":{"action":"start_capture","target_id":"tgt_...","expected_target_epoch":"0","profile":"cpu-diagnostic","duration_seconds":5,"idempotency_key":"cap-baseline-1"}}
-   {"request":{"action":"launch_capture","executable_path":"D:\\path\\App.dll","arguments":["--mode","fly"],"profile":"responsiveness-diagnostic","duration_seconds":15,"allow_early_exit":true,"trigger":{"kind":"stdout_regex","pattern":"phase:ui-interaction"},"extra_providers":["MyApp-FrameMarkers"],"idempotency_key":"cap-ui-1"}}
+   {"request":{"action":"launch_capture","executable_path":"D:\\path\\App.dll","command_args":["--mode","fly"],"profile":"responsiveness-diagnostic","duration_seconds":15,"allow_early_exit":true,"trigger":{"mode":"stdout_regex","stdout_regex":"phase:ui-interaction"},"extra_providers":[{"name":"MyApp-FrameMarkers","keywords":"0","level":5,"arguments":{}}],"idempotency_key":"cap-ui-1"}}
    ```
    - `start_capture` and `launch_capture` both support `trigger` (`immediate`, `delay`, `stdout_regex`, `event_source_marker`, `spike`), `allow_early_exit: true` (returns `completed_partial` instead of failing if the process exits cleanly early), `extra_providers`, and automatic outside-window `benchmark_quality` (external CPU%, GPU%, disk queue, top processes).
 2. **Poll to Completion** (`lab.query` read-only `operation` view, or `lab.run` `status`):
@@ -91,10 +91,10 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
    - `contentions` lists the longest lock waits; `metric` exposes `jit.methods_compiled`, `jit.inline_succeeded`, `jit.inline_failures`, `contention.count`, and `contention.duration_ms`.
    - Contention events cover blocking managed locks (`lock`/`Monitor`, `System.Threading.Lock`); pure spin loops (`SpinLock`, `SpinWait`) show up as CPU samples instead.
 
-## 5. Cooperative Harness Scenarios & Notebook Ledger
+## 4. Cooperative Harness Scenarios & Notebook Ledger
 
-Controlled A/B experiments execute scenarios registered in the target process via `Tedd.DotNetLab.Harness` (`ScenarioRegistry` + `IScenario` / `IAsyncScenario`).
-- Each scenario declares its `Id`, `Version`, canonical `InputHash`, advertised `Variants` (e.g., `"baseline"`, `"candidate"`), `Setup`/`Reset`/`ExecuteBatch`/`Validate`/`Cleanup` lifecycle, and an **independent correctness oracle** inside `Validate()`.
+Controlled A/B experiments execute scenarios registered in the target process via `Tedd.DotNetLab.Harness` (`ScenarioRegistry` + `ISynchronousScenario` / `IAsynchronousScenario`).
+- Each scenario declares its `Describe()` metadata (`Id`, `Version`, canonical `InputHash`, advertised `Variants` such as `"baseline"` and `"candidate"`), `Prepare`/`Reset`/`ExecuteBatch`/`Validate`/`Cleanup` lifecycle (`PrepareAsync`/`ResetAsync`/`ExecuteBatchAsync`/`ValidateAsync`/`CleanupAsync` for async scenarios), and an **independent correctness oracle** inside `Validate()`.
 - The lab controller **cannot** invent variants from arbitrary strings or invoke unregistered methods; build and start/reload the target with real registered variants, then re-run `lab.discover` `scenarios` to read exact `scenario_id`, `scenario_version`, `input_hash`, and `variants`.
 
 ### Hypothesis, Work-Item & Candidate Notebook (`lab.experiment`)
@@ -106,7 +106,7 @@ Controlled A/B experiments execute scenarios registered in the target process vi
 - **Server States & Catalog Querying:**
   - Hypotheses (`revise_hypothesis`, list via `lab.query` `view="hypotheses"`): `proposed` -> `planned` -> `testing` -> `supported` | `not_supported` | `inconclusive` | `superseded` | `abandoned`. (`supported` records statistical/evidence support, not automatic code adoption.)
   - Work items (`create_work_item` / patch-style `revise_work_item` with `append_evidence_ids`/`append_dependencies`, list via `lab.query` `view="work_items"`): `todo` | `active` | `done` | `blocked` | `abandoned`.
-  - Investigations (`record_investigation`, list via `lab.query` `view="investigations"`): `area`/`approach` up to 160 chars; queries default to current repository (`all_workspaces: true` to view all) and support `status`, `area_prefix`, `sort: "recent"`, and `compact: true`.
+  - Investigations (`record_investigation`, list via `lab.query` `view="investigations"`): `area`/`approach` up to 160 chars; queries default to current repository (`all_repositories: true` to view all) and support `status`, `prefix`, `sort: "recent"`, and `compact: true`.
   - Candidate metadata (`create_candidate`): `{"request":{"action":"create_candidate","name":"span-alternate-lookup","build_identity":"git-sha-or-hash","components":[]}}` (`components` holds constituent candidate record IDs for composite/factorial arms; use `[]` for a single candidate).
   - Baselines (`create_baseline`, `set_baseline_alias`): group completed quiescent `run_ids` for historical tracking, but **never** substitute a historical baseline for a fresh matched control arm in the same experiment.
 - **Fast Screening & Multi-Scenario Build Diffs (`lab.run`):**
@@ -117,7 +117,7 @@ Controlled A/B experiments execute scenarios registered in the target process vi
   - Automatic Tier 1 / Dynamic PGO warmup settlement is enabled via `warmup_policy: { "mode": "auto_settle" }` on experiment plans, live benchmarks, and `compare_builds`.
   - `analysis.family_size` auto-defaults to `1 + guardrails.Count` when omitted, and exact `0 == 0` deterministic allocation/GC guardrails evaluate as `equivalent_within_margin` instead of `inconclusive`.
 
-## 6. Freezing Experiment Plans, Running & Comparing
+## 5. Freezing Experiment Plans, Running & Comparing
 
 Freeze `create_plan` (`lab.experiment`) **before** executing candidate runs:
 
@@ -201,7 +201,7 @@ Use `create_live_benchmark_plan` and `live_benchmark` for repeated measurements 
 
 Review warmup convergence, drift, variability, short-iteration, and timer-floor warnings before choosing the next modification. Every group preserves per-run process/epoch/mutation provenance. Do not treat repeated batches as independent sessions, drop inconvenient runs, or treat `stable_live_observation` as a causal guarantee. Live comparisons have `promotion_eligible: false`; use randomized native trials and fresh normal builds for confirmation.
 
-## 7. Autonomous Scratch-Benchmark Loop (`scaffold`)
+## 6. Autonomous Scratch-Benchmark Loop (`scaffold`)
 
 Use a disposable scratch project to falsify a micro-mechanism quickly (e.g., "does the two-`ref` cursor drop the bounds check and win?") before touching the real application. Results are exploratory evidence; real changes still go through registered variants and [fresh normal-build confirmation](advanced-lab.md).
 
@@ -238,12 +238,12 @@ Launches a fresh owned process with `DOTNET_JitDisasm=<method_filter>`, runs the
 {"request":{"action":"capture_jit_disasm","method_filter":"ScratchScenario:Execute*","scenario_id":"scratch-bench","variant":"candidate","executable_path":"D:\\scratch\\bench\\bin\\Release\\net10.0\\ScratchBench.dll","idempotency_key":"jd-1"}}
 ```
 
-- Provide **exactly one** of `executable_path` (an existing `.dll` with adjacent `.runtimeconfig.json`/`.deps.json`) or `build_id` (registered normal build). Optional: `operations` (default 1000), `warmup_batches` (5), `tiered_pgo` (`true`), `require_tier1` (default `true` when `tiered_pgo: true`—automatically retries warmup until matched methods promote to Tier 1), `arguments` (arbitrary CLI args for non-harness binaries), `maximum_duration_seconds` (60).
+- Provide **exactly one** of `executable_path` (an existing `.dll` with adjacent `.runtimeconfig.json`/`.deps.json`) or `build_id` (registered normal build). Optional: `operations` (default 1000), `warmup_batches` (5), `tiered_pgo` (`true`), `require_tier1` (default `true` when `tiered_pgo: true`—automatically retries warmup until matched methods promote to Tier 1), `command_args` (arbitrary CLI args for non-harness binaries), `maximum_duration_seconds` (60).
 - For direct baseline-vs-candidate assembly diffs, use `lab.run` `action="compare_jit_disasm"` (runs both builds and persists a citeable `jit_disasm_diff` record), or diff any two existing `jit_disasm` records via `lab.query` `view="jit_disasm_diff"`. Score offline `DOTNET_JitDisasm` dumps via `lab.inspect` `action="score_disasm_file"`.
 - `method_filter` uses `DOTNET_JitDisasm` syntax: `Type:Method`, wildcards `*`, space-separated list; ≤ 256 printable ASCII chars. Keep it narrow—output is capped at 16 MiB.
 - Poll `status` → `result_id`, then read parsed summaries and bounded assembly:
   ```json
   {"request":{"view":"jit_disasm","result_id":"jit-disasm-...","method_substring":"ExecuteCandidate","tier_filter":"Tier1","highest_tier_only":true,"include_asm":true,"max_asm_chars":16384}}
   ```
-  Each method reports `tier`, `code_size_bytes`, `stack_alloc_bytes`, `prolog_zeroing_bytes`, `bounds_check_count` (`CORINFO_HELP_RNGCHKFAIL`), `allocation_helper_count`, `write_barrier_count`, `cast_helper_count`, `get_type_call_count`, `sign_extend_index_count`, `stack_spill_count`, `vzeroupper_count`, `direct_call_count`, `indirect_call_count`, `simd_instruction_count`, and `top_inlined_callees`—compare baseline vs candidate numbers **and the actual x64 lines** before spending a timed run, actively aiming to minimize `code_size_bytes`, reduce x64 instruction/line count, and avoid unnecessary C# code bloat (`JIT-03b`).
+  Each method reports `tier`, `code_size_bytes`, `stack_alloc_bytes`, `prolog_zeroing_bytes`, `bounds_check_count` (`CORINFO_HELP_RNGCHKFAIL`), `allocation_helper_count`, `write_barrier_count`, `cast_helper_count`, `get_type_call_count`, `sign_extend_index_count`, `stack_reference_count`, `vzeroupper_count`, `direct_call_count`, `indirect_call_count`, `simd_instruction_count`, and `top_inlined_callees`—compare baseline vs candidate numbers **and the actual x64 lines** before spending a timed run, actively aiming to minimize `code_size_bytes`, reduce x64 instruction/line count, and avoid unnecessary C# code bloat (`JIT-03b`).
 - Several listings for one method are normal (Tier 0 → instrumented → Tier 1/OSR). Use `highest_tier_only: true` or `tier_filter: "Tier1"` (matches `Tier1`, `Tier1-OSR`, `FullOpts`) to inspect the promoted Tier 1 listing.
