@@ -120,6 +120,11 @@ dotnet /path/to/Tedd.DotNetLab.Host.dll install all --scope project --project-di
 # Include the optional lab.patch native CIL/ReJIT MCP tool:
 dotnet /path/to/Tedd.DotNetLab.Host.dll install all --enable-native-extension
 
+# Inspect or switch workspace C# code safety mode (defaults to safe — forbids /unsafe; AI consults you before switching):
+dotnet /path/to/Tedd.DotNetLab.Host.dll mode /path/to/workspace
+dotnet /path/to/Tedd.DotNetLab.Host.dll mode /path/to/workspace unsafe --rationale "Allow [SkipLocalsInit] and raw pointers"
+dotnet /path/to/Tedd.DotNetLab.Host.dll mode /path/to/workspace safe
+
 # Uninstall cleanly (preserves all other MCP servers and settings):
 dotnet /path/to/Tedd.DotNetLab.Host.dll uninstall all
 ```
@@ -355,7 +360,7 @@ The [agent skill](skills/dotnetlab/SKILL.md) routes each measured bottleneck to 
 | [SIMD and hardware intrinsics](skills/dotnetlab/references/playbooks/simd-and-intrinsics.md) | Vectorized library APIs, `Vector128`/`256`/`512`, instruction-set guards, vector tails, and width tradeoffs. |
 | [Concurrency and runtime behavior](skills/dotnetlab/references/playbooks/concurrency-and-runtime.md) | Lock contention, false sharing, batching, bounded parallelism, L3 cache / CCD topology awareness and dynamic load/hardware adaptation, async allocation costs, and source-generated serializers and regexes. |
 
-The agent selects candidates from measured evidence, checks their semantics and generated code, and tests whether they improve the declared workload.
+The agent selects candidates from measured evidence, checks their semantics and generated code, and tests whether they improve the declared workload. By default, workspaces operate in **safe mode**—keeping C# code free of `/unsafe` (`<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`) and consulting you whenever profiling or disassembly reveals an opportunity where `unsafe` code could deliver a meaningful gain (`dotnetlab mode <workspace> safe|unsafe`).
 
 ### MCP interface and retained evidence
 
@@ -363,9 +368,9 @@ The server exposes six base tools and one optional native tool:
 
 | Tool | Purpose |
 | --- | --- |
-| `lab.discover` | Find processes (`name_filter`, `process_id`, `only_harness`), auto-register fresh targets for `scenarios`/`capabilities`, inspect profiles, check/wait on the machine-wide measurement mutex with holder info (`lock_status`), and sample current host load/throttling (`host_status`). |
+| `lab.discover` | Discover workspace policy and `code_safety` mode (`safe` default vs `unsafe`), find processes (`name_filter`, `process_id`, `only_harness`), auto-register fresh targets for `scenarios`/`capabilities`, inspect profiles, check/wait on the machine-wide measurement mutex with holder info (`lock_status`), and sample current host load/throttling (`host_status`). |
 | `lab.inspect` | Inspect experiment records, stored assemblies, IL, metadata, and live native code. |
-| `lab.experiment` | Register hypotheses (with patch-style `revise_hypothesis`), candidates, baselines, and immutable experiment plans (including optional `expected_load`). |
+| `lab.experiment` | Configure workspace code safety mode (`set_code_safety_mode`), register hypotheses (with patch-style `revise_hypothesis`), candidates, baselines, and immutable experiment plans (including optional `expected_load`). |
 | `lab.run` | Capture traces, execute plans, run `live_benchmark` / `live_benchmark_batch` / `benchmarkdotnet` / `capture_jit_disasm`, analyze evidence, and run fresh-build confirmation—with natural cross-agent coordination, automatic default lease queueing, optional `expected_load` (`"quiet"` or `"under_load"`), `wait_ms` / `wait_seconds`, and `error_detail` diagnostics. |
 | `lab.query` | Retrieve evidence, `benchmark_quality` noise/cause breakdown reports, filtered hotspots, caller/callee attribution, per-type allocation breakdowns, JIT disasm metrics, measurement windows, notebook records, and bounded artifact slices. |
 | `lab.compare` | Evaluate statistical comparisons (with top-level mean, speedup, and `benchmark_quality` summaries), objectives, factorial effects, and confirmation gates. |
@@ -375,6 +380,7 @@ A local managed SQLite (`Tedd.SQLite3.PCLRaw`) catalog links hypotheses, baselin
 
 ### Recent updates
 
+- **v1.7.4 (2026-12-29)** — Added workspace C# code safety modes (`safe` default vs `unsafe` opt-in) persisted across restarts without schema migrations, exposed in `lab.discover` (`workspace`) and MCP `ServerInstructions`, switchable via CLI (`dotnetlab mode <workspace> [safe|unsafe]`, `dotnetlab init --mode`, `dotnetlab install --mode`) and MCP (`set_code_safety_mode`, requiring `user_approved: true` and a non-empty rationale to enable `unsafe`); switched `dotnetlab scaffold` (`harness` and `benchmarkdotnet`) to emit `<AllowUnsafeBlocks>false</AllowUnsafeBlocks>` by default with explicit `--unsafe` opt-in; updated the bundled `dotnetlab` skill and playbooks to follow the C# `/unsafe` compiler boundary and consult the user whenever `/unsafe` opportunities arise; and updated `Tedd.SQLite3.PCLRaw` / `Tedd.SQLite3` to `0.2.51-preview`.
 - **v1.7.3 (2026-12-29)** — Fixed the Linux crash on shared controller startup and measurement locking caused by `WaitHandle.WaitAny` with named `Mutex`es on Unix by switching non-Windows `MachineMutex` locking to kernel-reclaimed exclusive `flock`-backed lock files (with `0700`/`0600` per-UID permissions and `DOTNET_SYSTEM_IO_DISABLEFILELOCKING=1` fallback); retained a Linux `NamedPipeServerStream` listener owner in `SharedController` so fast disconnects cannot unlink `/tmp/CoreFxPipe_*` between accepts; added Linux ARM64 (`linux-arm64`, e.g., Raspberry Pi 64-bit) support across the managed controller, filesystem/disk/cgroup/PMU checks, ARM64 JIT disassembly parsing, native CoreCLR profiler (`HOST_ARM64`/`TARGET_ARM64`), `install.sh`, `dotnetlab update`, and release archives; and added Linux x64/ARM64 managed verification tests plus cold/warm CLI smoke tests as CI and Release gates.
 - **v1.7.2 (2026-12-28)** — Added `--affinity` (`none|physical|ccd|single-core|<mask>`), `--quiet-cpu`, and `--under-load` CLI options on `compare-builds` and `screen`, automated `SkillContractTests` validating every bundled skill link/anchor and MCP JSON example against `McpCatalog.Json`, compaction-aware skill-refresh guidance, progressive Git checkpointing & batched full correctness testing, x64 code-size minimization (`JIT-03b`), `.NET 9–11` escape-analysis stack allocation (`JIT-04b`), zero-allocation string/formatting patterns (`MEM-06b`), FP subnormal microcode-assist avoidance (`SIMD-19`), L3/CCD/hybrid-core/X3D topology awareness (`PAR-05b`), anti-DCE & deterministic input-ring microbenchmark guardrails, and wire-schema/harness-API fixes across `skills/dotnetlab`.
 - **v1.7.1 (2026-12-23)** — Fixed MCP connections that failed with `Shared controller startup timed out` on large catalogs: startup now runs one full catalog integrity scan instead of three, the connector waits up to 45 s for the controller, reports an exited controller immediately, and waits for a controller that another client is still starting. Fixed a race in which a client that disconnected before it was accepted (such as the startup readiness probe) stopped the shared controller.
