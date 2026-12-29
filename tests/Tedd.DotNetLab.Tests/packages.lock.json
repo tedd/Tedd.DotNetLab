@@ -336,8 +336,8 @@
       },
       "Tedd.SQLite3": {
         "type": "Transitive",
-        "resolved": "0.2.40-preview",
-        "contentHash": "TYnPKh2U1W0svMXGjYc+/jIGCWFHHC6Di+IUn1jdp+LrRL1dPXP7g8gxRw84gisXTDZXa3F90LpjqCyi4d/1Ng=="
+        "resolved": "0.2.51-preview",
+        "contentHash": "YSoJUDUDhL+1Rgc/4gkZ5r+Trg4s24ANPdlv5DN5KkC7sgczSI1Wmzm8jQ4mmk3CB/Qe8fF5bhlkzb9o2BthsA=="
       },
       "xunit.abstractions": {
         "type": "Transitive",
@@ -481,7 +481,7 @@
           "Microsoft.Data.Sqlite.Core": "[10.0.12, )",
           "Tedd.DotNetLab.Contracts": "[1.0.0-dev, )",
           "Tedd.DotNetLab.Domain": "[1.0.0-dev, )",
-          "Tedd.SQLite3.PCLRaw": "[0.2.40-preview, )"
+          "Tedd.SQLite3.PCLRaw": "[0.2.51-preview, )"
         }
       },
       "tedd.dotnetlab.traceworker": {
@@ -574,12 +574,12 @@
       },
       "Tedd.SQLite3.PCLRaw": {
         "type": "CentralTransitive",
-        "requested": "[0.2.40-preview, )",
-        "resolved": "0.2.40-preview",
-        "contentHash": "7c4NaNf0OA5VBJ8oG9sx8sDGg5Un5RXQeK8A600ey60qE5OCkmLbVBRSc1Ch01Hj8G2oeXRll0VOcpOB5n/uSQ==",
+        "requested": "[0.2.51-preview, )",
+        "resolved": "0.2.51-preview",
+        "contentHash": "mCJNgek9s5w0sGBJ1PKHJ0xG/hAav5g1YTe+v0fogVRE5QN89Nf6Qo/CeLtH8Km+usVEv2m0+WPPBzXigDJvMw==",
         "dependencies": {
           "SQLitePCLRaw.core": "2.1.13",
-          "Tedd.SQLite3": "0.2.40-preview"
+          "Tedd.SQLite3": "0.2.51-preview"
         }
       }
     }
