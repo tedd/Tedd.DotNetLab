@@ -76,6 +76,16 @@ public sealed class ReleaseUpdateTests
         Assert.Equal(ReleaseUpdates.InstalledVersion,options.ServerInfo.Version);
         Assert.Equal(status.Instructions,options.ServerInstructions);
         Assert.Contains("agreement",options.ServerInstructions);
+
+        var safeOptions=new McpServerOptions();
+        ReleaseUpdates.Configure(safeOptions,status,Tedd.DotNetLab.Contracts.CodeSafetyPolicy.Create(Tedd.DotNetLab.Contracts.CodeSafetyMode.Safe));
+        Assert.Contains("Code safety mode: safe (default)",safeOptions.ServerInstructions);
+        Assert.Contains("AllowUnsafeBlocks",safeOptions.ServerInstructions);
+
+        var unsafeOptions=new McpServerOptions();
+        ReleaseUpdates.Configure(unsafeOptions,status,Tedd.DotNetLab.Contracts.CodeSafetyPolicy.Create(Tedd.DotNetLab.Contracts.CodeSafetyMode.Unsafe,"User approved SkipLocalsInit"));
+        Assert.Contains("Code safety mode: unsafe",unsafeOptions.ServerInstructions);
+        Assert.Contains("User approved SkipLocalsInit",unsafeOptions.ServerInstructions);
     }
 
     private sealed class Reply(string json,HttpStatusCode code=HttpStatusCode.OK):HttpMessageHandler

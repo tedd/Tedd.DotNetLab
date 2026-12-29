@@ -195,7 +195,28 @@ public sealed partial class LabService : IAsyncDisposable
         return plan;
     }
     public WorkspaceContext DiscoverWorkspaceInfo() =>
-        Workspace with { DefaultRepository = DefaultRepository, KnownRepositories = Catalog.ListKnownRepositories() };
+        Workspace with { DefaultRepository = DefaultRepository, KnownRepositories = Catalog.ListKnownRepositories(), CodeSafety = GetCodeSafetyPolicy() };
+
+    public CodeSafetyPolicy GetCodeSafetyPolicy() => Catalog.GetCodeSafetyPolicy();
+
+    public CodeSafetyPolicy SetCodeSafetyPolicy(CodeSafetyMode mode, string? rationale = null, bool userApproved = false, long? expectedRevision = null)
+    {
+        if (!Enum.IsDefined(mode))
+            throw new LabException("invalid_request", "Field 'mode' must be 'safe' or 'unsafe'.");
+        string? normalizedRationale = string.IsNullOrWhiteSpace(rationale) ? null : rationale.Trim();
+        if (normalizedRationale is { Length: > 2048 })
+            throw new LabException("invalid_request", "Field 'rationale' must be at most 2048 characters.");
+        if (mode == CodeSafetyMode.Unsafe)
+        {
+            if (!userApproved)
+                throw new LabException("invalid_request",
+                    "Switching to unsafe mode requires explicit user approval (set user_approved=true after consulting the user about the specific unsafe opportunity and tradeoffs).");
+            if (normalizedRationale is null)
+                throw new LabException("invalid_request",
+                    "Switching to unsafe mode requires a non-empty rationale describing the user-approved unsafe opportunity.");
+        }
+        return Catalog.SetCodeSafetyPolicy(mode, normalizedRationale, expectedRevision);
+    }
 
     private static string? InferDefaultRepository(string workspaceRoot)
     {

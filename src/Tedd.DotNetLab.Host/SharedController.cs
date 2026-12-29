@@ -339,7 +339,7 @@ public static class SharedController
                 services.AddLogging(logging=>logging.AddProvider(new ConnectionLog.Provider(session)));
                 services.AddSingleton(service); services.AddSingleton<LabTools>();
                 var release=await ReleaseUpdates.GetAsync();
-                var builder=services.AddMcpServer(options=>ReleaseUpdates.Configure(options,release)).WithLabTools(nativeExtension,underscoreTools).WithResources<LabTools>();
+                var builder=services.AddMcpServer(options=>ReleaseUpdates.Configure(options,release,service.GetCodeSafetyPolicy())).WithLabTools(nativeExtension,underscoreTools).WithResources<LabTools>();
                 await using var provider=services.BuildServiceProvider();
                 await using var server=McpServer.Create(new StreamServerTransport(pipe,pipe),
                     provider.GetRequiredService<IOptions<McpServerOptions>>().Value,serviceProvider:provider);

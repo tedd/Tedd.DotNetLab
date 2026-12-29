@@ -24,16 +24,16 @@ public sealed class McpTools(LabTools tools)
     }
 
     [McpServerTool(Name="lab.discover",ReadOnly=true,Destructive=false,UseStructuredContent=false)]
-    [Description("Discover bounded local targets, capabilities, profiles, registered scenarios, cross-agent lock status, and current host load/noise status.")]
-    public Task<CallToolResult> Discover(JsonElement? request=null)=>InvokeOrMissing("lab.discover",request,"{\"request\":{\"action\":\"targets|scenarios|capabilities|lock_status|host_status|...\"}}");
+    [Description("Discover workspace policy/code safety mode, bounded local targets, capabilities, profiles, registered scenarios, cross-agent lock status, and current host load/noise status.")]
+    public Task<CallToolResult> Discover(JsonElement? request=null)=>InvokeOrMissing("lab.discover",request,"{\"request\":{\"action\":\"workspace|targets|scenarios|capabilities|lock_status|host_status|...\"}}");
 
     [McpServerTool(Name="lab.inspect",ReadOnly=true,Destructive=false,UseStructuredContent=false)]
     [Description("Read retained records, artifact manifests, JIT disassembly diffs, or offline disassembly scorecards. Unqualified native inspection is explicitly unsupported.")]
     public Task<CallToolResult> Inspect(JsonElement? request=null)=>InvokeOrMissing("lab.inspect",request,"{\"request\":{\"action\":\"record|artifact|methods|il|jit_disasm_diff|score_disasm_file|...\"}}");
 
     [McpServerTool(Name="lab.experiment",Destructive=false,UseStructuredContent=false)]
-    [Description("Maintain investigation coverage and pull request links, hypotheses, baselines/aliases, frozen plans, verified observation datasets, registered builds, candidate metadata, work items, and decisions.")]
-    public Task<CallToolResult> Experiment(JsonElement? request=null)=>InvokeOrMissing("lab.experiment",request,"{\"request\":{\"action\":\"create_plan|create_live_benchmark_plan|create_hypothesis|...\"}}");
+    [Description("Maintain workspace code safety mode (safe/unsafe), investigation coverage and pull request links, hypotheses, baselines/aliases, frozen plans, verified observation datasets, registered builds, candidate metadata, work items, and decisions.")]
+    public Task<CallToolResult> Experiment(JsonElement? request=null)=>InvokeOrMissing("lab.experiment",request,"{\"request\":{\"action\":\"create_plan|create_live_benchmark_plan|create_hypothesis|set_code_safety_mode|...\"}}");
 
     [McpServerTool(Name="lab.run",Destructive=true,UseStructuredContent=false)]
     [Description("Start capture, launch_capture (with delay/stdout/marker/spike triggers), compare_builds (multi-scenario A/B with optional native reference), screen, scenario, live_benchmark, capture_jit_disasm, compare_jit_disasm, BenchmarkDotNet, individual-operation timing, or confirmation jobs; poll, cancel, or stop by operation ID.")]

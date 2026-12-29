@@ -55,7 +55,8 @@ internal static class CliCommands
           profiles                          List available EventPipe capture profiles
           schema <name>                     Print wire JSON schema
           scaffold <output-dir> [options]   Create a scratch benchmark harness project
-          init <workspace>                  Initialize a DotNetLab workspace
+          init <workspace> [options]        Initialize a DotNetLab workspace
+          mode <workspace> [safe|unsafe]    Get or set workspace C# code safety mode (default: safe)
           serve <workspace> [options]       Run MCP stdio server
           connect <workspace> [options]     Connect to shared controller MCP stdio
           call <workspace> <tool> [options] Invoke an MCP tool via CLI
@@ -85,7 +86,11 @@ internal static class CliCommands
         "call" =>
             "Usage: dotnetlab call <workspace> <tool> [--request <json>|--request-file <path>] [--wait]",
         "scaffold" =>
-            "Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force]",
+            "Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--unsafe] [--force]",
+        "init" =>
+            "Usage: dotnetlab init <workspace> [--mode safe|unsafe] [--rationale <text>]",
+        "mode" =>
+            "Usage: dotnetlab mode <workspace> [safe|unsafe] [--rationale <text>]",
         "update" =>
             SelfUpdater.UsageText,
         "capture" =>
@@ -110,9 +115,41 @@ internal static class CliCommands
         var stdout = new StringBuilder();
         int exitCode = 0;
 
-        if (command == "init" && args.Length == 2)
+        if (command == "init")
         {
-            stdout.AppendLine(Wire.Serialize(new { schema_version = Wire.Version, workspace = service.Catalog.Root }));
+            CodeSafetyMode? requestedMode = null;
+            string? rationale = null;
+            for (int i = 2; i < args.Length; i++)
+            {
+                if (args[i] == "--mode" && i + 1 < args.Length) requestedMode = ParseCodeSafetyMode(args[++i]);
+                else if (args[i] == "--rationale" && i + 1 < args.Length) rationale = args[++i];
+                else throw new LabException("invalid_request", CommandHelp("init"));
+            }
+            var safety = requestedMode.HasValue
+                ? service.SetCodeSafetyPolicy(requestedMode.Value, rationale ?? (requestedMode.Value == CodeSafetyMode.Unsafe ? "Configured via dotnetlab init" : null), userApproved: true)
+                : service.GetCodeSafetyPolicy();
+            stdout.AppendLine(Wire.Serialize(new { schema_version = Wire.Version, workspace = service.Catalog.Root, code_safety = safety }));
+            return (0, stdout.ToString());
+        }
+        if (command == "mode")
+        {
+            if (args.Length == 2)
+            {
+                stdout.AppendLine(Wire.Serialize(service.GetCodeSafetyPolicy()));
+                return (0, stdout.ToString());
+            }
+            CodeSafetyMode requestedMode = ParseCodeSafetyMode(args[2]);
+            string? rationale = null;
+            for (int i = 3; i < args.Length; i++)
+            {
+                if (args[i] == "--rationale" && i + 1 < args.Length) rationale = args[++i];
+                else throw new LabException("invalid_request", CommandHelp("mode"));
+            }
+            var updated = service.SetCodeSafetyPolicy(
+                requestedMode,
+                rationale ?? (requestedMode == CodeSafetyMode.Unsafe ? "Configured via dotnetlab mode CLI" : null),
+                userApproved: true);
+            stdout.AppendLine(Wire.Serialize(updated));
             return (0, stdout.ToString());
         }
         if (command == "backup" && args.Length == 2)
@@ -204,7 +241,19 @@ internal static class CliCommands
         }
 
         throw new LabException("invalid_request",
-            "Usage: dotnetlab compatibility | profiles | scaffold <output-dir> [--scenario <id>] [--force] | init <workspace> | connect <workspace> | serve <workspace> | call <workspace> <tool> [--request <json>|--request-file <path>] [--wait] | disasm <workspace> <dll-or-build-id> <method-filter> [options] | hotspots <workspace> <pid-or-capture-id> [options] | allocations <workspace> <pid-or-capture-or-analysis-id> [options] | inlining <workspace> <pid-or-capture-or-analysis-id> [options] | capture <workspace> <pid> <profile> <seconds>");
+            "Usage: dotnetlab compatibility | profiles | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--unsafe] [--force] | init <workspace> [--mode safe|unsafe] | mode <workspace> [safe|unsafe] [--rationale <text>] | connect <workspace> | serve <workspace> | call <workspace> <tool> [--request <json>|--request-file <path>] [--wait] | disasm <workspace> <dll-or-build-id> <method-filter> [options] | hotspots <workspace> <pid-or-capture-id> [options] | allocations <workspace> <pid-or-capture-or-analysis-id> [options] | inlining <workspace> <pid-or-capture-or-analysis-id> [options] | capture <workspace> <pid> <profile> <seconds>");
+    }
+
+    internal static CodeSafetyMode ParseCodeSafetyMode(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new LabException("invalid_request", "Code safety mode cannot be empty. Expected 'safe' or 'unsafe'.");
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "safe" => CodeSafetyMode.Safe,
+            "unsafe" => CodeSafetyMode.Unsafe,
+            _ => throw new LabException("invalid_request", $"Invalid code safety mode '{value}'. Expected 'safe' or 'unsafe'.")
+        };
     }
 
     internal static async Task<string?> ReadCallBodyAsync(string[] args)

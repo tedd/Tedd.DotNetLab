@@ -71,7 +71,16 @@ public record InspectNative(string TargetId,string MethodId,string ExpectedTarge
 [JsonDerivedType(typeof(CreateLiveBenchmarkPlan),"create_live_benchmark_plan")]
 [JsonDerivedType(typeof(CreateNativeSeries),"create_native_series")]
 [JsonDerivedType(typeof(PrepareProfilerAttachment),"prepare_profiler_attachment")]
+[JsonDerivedType(typeof(SetCodeSafetyMode),"set_code_safety_mode")]
 public abstract record ExperimentRequest;
+public record SetCodeSafetyMode(
+    [property:Description("Target C# code safety mode: 'safe' (default; forbids /unsafe and <AllowUnsafeBlocks>true</AllowUnsafeBlocks>) or 'unsafe' (allows /unsafe after user approval).")]
+    CodeSafetyMode Mode,
+    [property:Description("Must be true when switching to 'unsafe', attesting that the user was consulted and explicitly approved enabling /unsafe.")]
+    bool UserApproved=false,
+    [property:Description("Required when switching to 'unsafe': concise description of the user-approved unsafe optimization opportunity and scope.")]
+    string? Rationale=null,
+    string? ExpectedRevision=null) : ExperimentRequest;
 public record PrepareProfilerAttachment(string TargetId,string ExpectedTargetEpoch) : ExperimentRequest;
 public record CreateHypothesis(string Mechanism,string Prediction,IReadOnlyList<string> EvidenceIds) : ExperimentRequest;
 public record ReviseHypothesis(string Id,string? ExpectedRevision=null,string? Mechanism=null,string? Prediction=null,string? State=null,IReadOnlyList<string>? EvidenceIds=null,IReadOnlyList<string>? AppendEvidenceIds=null) : ExperimentRequest;

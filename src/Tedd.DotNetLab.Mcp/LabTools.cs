@@ -117,6 +117,7 @@ public sealed class LabTools(LabService service)
     public Task<LabResponse> Experiment(ExperimentRequest request)=>Respond(async()=>request switch
     {
         PrepareProfilerAttachment attach=>service.PrepareProfilerAttachment(attach.TargetId,Integer(attach.ExpectedTargetEpoch,"expected_target_epoch")),
+        SetCodeSafetyMode safety=>service.SetCodeSafetyPolicy(safety.Mode,safety.Rationale,safety.UserApproved,Revision(safety.ExpectedRevision)),
         CreateHypothesis hypothesis=>service.Hypothesis(hypothesis.Mechanism,hypothesis.Prediction,hypothesis.EvidenceIds),
         ReviseHypothesis hypothesis=>service.ReviseHypothesis(hypothesis.Id,Revision(hypothesis.ExpectedRevision),
             hypothesis.Mechanism,hypothesis.Prediction,hypothesis.State,hypothesis.EvidenceIds,hypothesis.AppendEvidenceIds),

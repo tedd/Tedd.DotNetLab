@@ -34,6 +34,9 @@
 .PARAMETER EnableNativeExtension
     Also expose the optional lab.patch native CIL/ReJIT MCP tool (--enable-native-extension).
 
+.PARAMETER CodeSafetyMode
+    Optional initial workspace C# code safety mode: 'safe' (default) or 'unsafe'. When omitted on an existing workspace, preserves the workspace's current mode.
+
 .PARAMETER SkipPath
     Do not add the install directory (containing dotnetlab.cmd) to the user PATH.
 
@@ -55,6 +58,8 @@ param(
     [string]$CursorHome = $(if ($env:DOTNETLAB_CURSOR_HOME) { $env:DOTNETLAB_CURSOR_HOME } else { '' }),
     [string]$AntigravityHome = $(if ($env:DOTNETLAB_ANTIGRAVITY_HOME) { $env:DOTNETLAB_ANTIGRAVITY_HOME } else { '' }),
     [switch]$FromSource = ($env:DOTNETLAB_FROM_SOURCE -eq '1' -or $env:DOTNETLAB_FROM_SOURCE -eq 'true'),
+    [ValidateSet('', 'safe', 'unsafe')]
+    [string]$CodeSafetyMode = $(if ($env:DOTNETLAB_CODE_SAFETY_MODE) { $env:DOTNETLAB_CODE_SAFETY_MODE } else { '' }),
     [switch]$EnableNativeExtension = ($env:DOTNETLAB_ENABLE_NATIVE -eq '1' -or $env:DOTNETLAB_ENABLE_NATIVE -eq 'true'),
     [switch]$UnderscoreTools = ($env:DOTNETLAB_UNDERSCORE_TOOLS -eq '1' -or $env:DOTNETLAB_UNDERSCORE_TOOLS -eq 'true'),
     [switch]$SkipPath = ($env:DOTNETLAB_SKIP_PATH -eq '1' -or $env:DOTNETLAB_SKIP_PATH -eq 'true'),
@@ -319,6 +324,7 @@ if ($Client -ne 'none') {
     if ($AntigravityHome) { $installArgs += @('--antigravity-home', $AntigravityHome) }
     if ($EnableNativeExtension) { $installArgs += '--enable-native-extension' }
     if ($UnderscoreTools) { $installArgs += '--underscore-tools' }
+    if ($CodeSafetyMode) { $installArgs += @('--mode', $CodeSafetyMode) }
 
     $prevRollPre = $env:DOTNET_ROLL_FORWARD_TO_PRERELEASE
     try {

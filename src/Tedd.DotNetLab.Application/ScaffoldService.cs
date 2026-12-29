@@ -14,12 +14,13 @@ public record ScaffoldResult(
     string ExpectedOutputDllPath,
     string BuildCommand,
     string Engine = "harness",
-    string? RunCommand = null);
+    string? RunCommand = null,
+    bool AllowUnsafeBlocks = false);
 
 public static class ScaffoldService
 {
     public static ScaffoldResult Create(string outputDirectory, string scenarioId = "scratch-bench", bool overwrite = false,
-        string engine = "harness")
+        string engine = "harness", bool allowUnsafe = false)
     {
         if (engine is not ("harness" or "benchmarkdotnet"))
             throw new LabException("invalid_request", "Engine must be harness or benchmarkdotnet.");
@@ -49,7 +50,7 @@ public static class ScaffoldService
                 throw new LabException("invalid_path", "Scaffold directory cannot traverse reparse points.");
         }
 
-        if (engine == "benchmarkdotnet") return BenchmarkDotNetScaffold.Create(fullDir, scenarioId, overwrite);
+        if (engine == "benchmarkdotnet") return BenchmarkDotNetScaffold.Create(fullDir, scenarioId, overwrite, allowUnsafe);
 
         string hostDir = Path.GetFullPath(AppContext.BaseDirectory);
         string contractsDll = Path.Combine(hostDir, "Tedd.DotNetLab.Contracts.dll");
@@ -79,7 +80,7 @@ public static class ScaffoldService
                 <RollForward>Major</RollForward>
                 <ImplicitUsings>enable</ImplicitUsings>
                 <Nullable>enable</Nullable>
-                <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+                <AllowUnsafeBlocks>{(allowUnsafe ? "true" : "false")}</AllowUnsafeBlocks>
                 <Optimize>true</Optimize>
                 <TieredCompilation>true</TieredCompilation>
                 <TieredPGO>true</TieredPGO>
@@ -230,6 +231,7 @@ public static class ScaffoldService
             programPath,
             scenarioId,
             outputDll,
-            $"dotnet build \"{csprojPath}\" -c Release");
+            $"dotnet build \"{csprojPath}\" -c Release",
+            AllowUnsafeBlocks: allowUnsafe);
     }
 }

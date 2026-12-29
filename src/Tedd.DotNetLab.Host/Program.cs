@@ -85,23 +85,25 @@ try
     }
     if(args.Length>0&&args[0]=="scaffold")
     {
-        if(args.Length<2||args.Length>7)
-            throw new LabException("invalid_request","Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force]");
+        if(args.Length<2||args.Length>8)
+            throw new LabException("invalid_request","Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--unsafe] [--force]");
         string outputDir=args[1];
         string scenarioId="scratch-bench";
         string engine="harness";
         bool force=false;
+        bool allowUnsafe=false;
         for(int i=2;i<args.Length;i++)
         {
             if(args[i]=="--force") force=true;
+            else if(args[i]=="--unsafe") allowUnsafe=true;
             else if(args[i]=="--scenario"&&i+1<args.Length) scenarioId=args[++i];
             else if(args[i]=="--engine"&&i+1<args.Length) engine=args[++i];
-            else throw new LabException("invalid_request","Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force]");
+            else throw new LabException("invalid_request","Usage: dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--unsafe] [--force]");
         }
-        Console.WriteLine(Wire.Serialize(ScaffoldService.Create(outputDir,scenarioId,force,engine)));
+        Console.WriteLine(Wire.Serialize(ScaffoldService.Create(outputDir,scenarioId,force,engine,allowUnsafe)));
         return;
     }
-    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | update [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--force] | compatibility | profiles | schema <name> | <init|serve|connect|call|disasm|hotspots|allocations|inlining|capture|backup|checkpoint|import> <workspace> [arguments]");
+    if(args.Length<2) throw new LabException("invalid_request","Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [options] | update [options] | scaffold <output-dir> [--scenario <id>] [--engine harness|benchmarkdotnet] [--unsafe] [--force] | compatibility | profiles | schema <name> | <init|mode|serve|connect|call|disasm|hotspots|allocations|inlining|capture|backup|checkpoint|import> <workspace> [arguments]");
     bool serveNative=false,serveUnderscore=false;
     if(args[0]=="serve"&&!ConnectionLog.TryParseMcpFlags(args,out serveNative,out serveUnderscore))
         throw new LabException("invalid_request","Usage: dotnetlab serve <workspace> [--enable-native-extension] [--underscore-tools]");
@@ -117,7 +119,7 @@ try
         builder.Logging.AddProvider(new ConnectionLog.Provider());
         builder.Services.AddSingleton(serveService); builder.Services.AddSingleton<LabTools>();
         var release=await ReleaseUpdates.GetAsync();
-        var server=builder.Services.AddMcpServer(options=>ReleaseUpdates.Configure(options,release)).WithStdioServerTransport().WithLabTools(serveNative,serveUnderscore).WithResources<LabTools>();
+        var server=builder.Services.AddMcpServer(options=>ReleaseUpdates.Configure(options,release,serveService.GetCodeSafetyPolicy())).WithStdioServerTransport().WithLabTools(serveNative,serveUnderscore).WithResources<LabTools>();
         using var host=builder.Build();
         ConnectionLog.Event("stdio_server_started");
         await host.RunAsync();

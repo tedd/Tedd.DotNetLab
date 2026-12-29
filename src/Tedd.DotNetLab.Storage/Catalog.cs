@@ -104,7 +104,7 @@ public sealed partial class Catalog : IDisposable
             {
                 using var old = Command(db, tx, "SELECT Kind,Json FROM Record WHERE Id=$id AND Revision=$rev", ("$id",id),("$rev",previous));
                 using var read = old.ExecuteReader(); read.Read();
-                if (read.GetString(0) != kind || !new[]{"hypothesis","work_item","investigation","target","capture","execution","baseline_alias"}.Contains(kind))
+                if (read.GetString(0) != kind || !new[]{"hypothesis","work_item","investigation","target","capture","execution","baseline_alias","workspace_safety"}.Contains(kind))
                     throw new LabException("immutable_record", "Completed evidence and record kinds are immutable.");
                 using var document = System.Text.Json.JsonDocument.Parse(read.GetString(1));
                 if (kind is "capture" or "execution" && document.RootElement.TryGetProperty("state",out var state) &&

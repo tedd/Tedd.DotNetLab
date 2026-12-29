@@ -16,9 +16,9 @@ Targets allocation churn, GC pause pressure, redundant buffer copies, pointer ch
   ```
 - **Verify / Trap:** `Memory<T>` and `ArraySegment<T>` keep the **entire** underlying array alive in GC! If a tiny long-lived slice is retained from a multi-megabyte receive buffer, copy that small slice deliberately to avoid pinning/retaining the large buffer.
 
-### `MEM-02` — Bounded `stackalloc` Outside Loops + `[SkipLocalsInit]`
+### `MEM-02` — Bounded `stackalloc` Outside Loops + `[SkipLocalsInit]` (`[SkipLocalsInit]` Requires `unsafe` Mode)
 - **Clue:** Small temporary buffers ($\le 512\text{--}1024$ bytes) allocated per call on the heap.
-- **C# Experiment:** Allocate stack scratch **once outside loops** with a pooled fallback for larger sizes, and apply `[SkipLocalsInit]` on the hot method after proving every read byte is written first:
+- **C# Experiment:** Allocate stack scratch into a `Span<T>` **once outside loops** with a pooled fallback for larger sizes (this compiles cleanly in **safe mode** without `/unsafe`). In **`unsafe` mode only** (consult the user first in safe mode—`[SkipLocalsInit]` requires `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>` / `CS0227`), apply `[SkipLocalsInit]` on the hot method after proving every read byte is written first:
   ```csharp
   [SkipLocalsInit]
   static int FormatKey(ReadOnlySpan<byte> src)
@@ -40,7 +40,7 @@ Targets allocation churn, GC pause pressure, redundant buffer copies, pointer ch
       }
   }
   ```
-- **Verify / Trap:** **Never** execute `stackalloc` inside a loop (`StackOverflowException` crashes the process and cannot be caught!). Without `[SkipLocalsInit]`, CoreCLR zero-initializes `stackalloc` frames (`rep stosb` / `vpxor`), which can erase savings on short operations—only add `[SkipLocalsInit]` when partial reads/exceptions cannot leak uninitialized stack bytes.
+- **Verify / Trap:** **Never** execute `stackalloc` inside a loop (`StackOverflowException` crashes the process and cannot be caught!). Without `[SkipLocalsInit]`, CoreCLR zero-initializes `stackalloc` frames (`rep stosb` / `vpxor`), which can erase savings on short operations—in safe mode, check `prolog_zeroing_bytes` via `capture_jit_disasm` and consult the user if eliminating prolog zeroing with `[SkipLocalsInit]` (requiring `/unsafe`) would yield a material win; only add `[SkipLocalsInit]` when partial reads/exceptions cannot leak uninitialized stack bytes.
 
 ### `MEM-03` — `ArrayPool<T>.Shared`, Exclusive Scratch Reuse & `EnsureCapacity`
 - **Clue:** High Gen0/Gen1 allocation rate, LOH ($\ge 85,000$ bytes) Gen2/background GC pressure, or `List<T>` / `Dictionary<K,V>` doubling copies.
@@ -56,9 +56,9 @@ Targets allocation churn, GC pause pressure, redundant buffer copies, pointer ch
   - `byte[] ioBuf = GC.AllocateArray<byte>(length, pinned: true);` to place long-lived I/O or native-interop buffers on the **Pinned Object Heap (POH)** so movable Gen0–Gen2 heaps can compact freely without pin fragmentation.
 - **Verify / Trap:** `AllocateUninitializedArray` is a permission, not a guarantee, and reference-containing types are still zeroed for GC safety; ensure exception/short-read paths never expose unwritten tail elements. Never allocate short-lived buffers on the POH (POH is collected only in full Gen2 GCs).
 
-### `MEM-05` — Aligned Native Buffers via `NativeMemory.AlignedAlloc`
+### `MEM-05` — Aligned Native Buffers via `NativeMemory.AlignedAlloc` `[Requires unsafe mode]`
 - **Clue:** Persistent large buffers outside GC scan/compaction overhead, or 32/64-byte alignment required for non-temporal SIMD stores (`Avx.StoreAlignedNonTemporal`) or cache-line isolation.
-- **C# Experiment:** Pair `NativeMemory.AlignedAlloc(byteCount, alignment)` with `NativeMemory.AlignedFree(ptr)` (never mix `Alloc` with `AlignedFree`!), wrap long-lived ownership in `SafeHandle`/`IDisposable`, and call `GC.AddMemoryPressure` / `RemoveMemoryPressure` when small managed wrappers own large native regions.
+- **C# Experiment:** (`NativeMemory` returns raw `void*` pointers and **requires `unsafe` mode**—in safe mode prefer `MEM-03`/`MEM-04` and consult the user before enabling `/unsafe`.) Pair `NativeMemory.AlignedAlloc(byteCount, alignment)` with `NativeMemory.AlignedFree(ptr)` (never mix `Alloc` with `AlignedFree`!), wrap long-lived ownership in `SafeHandle`/`IDisposable`, and call `GC.AddMemoryPressure` / `RemoveMemoryPressure` when small managed wrappers own large native regions.
 - **Verify / Trap:** Check `(nuint)count * (nuint)sizeof(T)` with `checked` arithmetic before allocating; **never** store managed object references inside `NativeMemory`.
 
 ### `MEM-06` — Direct UTF-8 Byte Pipelines & `IBufferWriter<byte>`
@@ -96,7 +96,7 @@ Targets allocation churn, GC pause pressure, redundant buffer copies, pointer ch
 - **C# Experiment:**
   - Replace `class[]` with contiguous value-type `struct[]` first to delete object headers (16 bytes on x64) and pointer indirections.
   - Split cold metadata (`Name`, `DebugInfo`, `RareConfig`) into a parallel side array indexed by the same ID (**Hot/Cold Split**).
-  - For streaming/SIMD scans, transpose hot fields into **Structure of Arrays (SoA)** (`float[] X, Y, Z`) or **AoSoA** (`struct Block8 { fixed float X[8], Y[8], Z[8]; }` / `[InlineArray(8)]`) so single-record access and 8-lane SIMD stay co-located in one cache line!
+  - For streaming/SIMD scans, transpose hot fields into **Structure of Arrays (SoA)** (`float[] X, Y, Z`) or **AoSoA** (prefer safe-mode `[InlineArray(8)]` structs over `unsafe` `fixed float X[8]` buffers) so single-record access and 8-lane SIMD stay co-located in one cache line!
 - **Verify / Trap:** Pure SoA hurts random whole-entity lookups across 10 columns (10 separate cache lines / TLB entries)—use Hot/Cold split or AoSoA when mixed access occurs.
 
 ### `MEM-09` — 32-Bit Index + Generation Handles Instead of 64-Bit Object References
@@ -143,13 +143,13 @@ Targets allocation churn, GC pause pressure, redundant buffer copies, pointer ch
 ### `MEM-13` — Runtime Block Copy/Fill vs Non-Temporal Streaming Stores
 - **Clue:** Scalar `for` copy/zero loops, or huge write-only output buffers ($>$ LLC size) polluting cache by reading destination lines (Read-For-Ownership) that will not be read again soon.
 - **C# Experiment:**
-  - Always test `Span<T>.CopyTo`, `Span<T>.Fill`, `Span<T>.Clear`, or `Buffer.MemoryCopy` first—CoreCLR already dispatches to vectorized/unrolled SIMD and `rep movsb` thresholds and preserves overlap (`memmove`) semantics.
-  - Only for **large, aligned, write-only outputs** that are **not** immediately read by the consumer, test `Sse2.StoreNonTemporal` / `Avx.StoreAlignedNonTemporal` (requires pinned 16/32-byte aligned destination + `Sse2.MemoryFence()` `SFENCE` when ordering requires it).
+  - Always test `Span<T>.CopyTo`, `Span<T>.Fill`, `Span<T>.Clear` first (safe-mode compatible; pointer-taking `Buffer.MemoryCopy` requires `unsafe` mode)—CoreCLR already dispatches to vectorized/unrolled SIMD and `rep movsb` thresholds and preserves overlap (`memmove`) semantics.
+  - Only in **`unsafe` mode** (consult the user first in safe mode) and only for **large, aligned, write-only outputs** that are **not** immediately read by the consumer, test `Sse2.StoreNonTemporal` / `Avx.StoreAlignedNonTemporal` (requires pinned 16/32-byte aligned destination pointer + `Sse2.MemoryFence()` `SFENCE` when ordering requires it).
 - **Verify / Trap:** If the next stage reads the output buffer while it would otherwise fit in L2/L3, non-temporal stores **regress severely** by forcing DRAM round-trips! Measure the **entire producer + consumer** pipeline, never isolated copy bandwidth alone. (`Unsafe.CopyBlockUnaligned` does **not** guarantee overlap safety—prefer `Span.CopyTo`.)
 
-### `MEM-14` — Software Prefetch Distance Sweeps (`Sse.Prefetch0`)
+### `MEM-14` — Software Prefetch Distance Sweeps (`Sse.Prefetch0`) `[Requires unsafe mode]`
 - **Clue:** Demonstrably DRAM/LLC latency-bound pointer chasing, hash-bucket probing, or random indexed table lookups where `indices[i + lookahead]` is computable ahead of time.
-- **C# Experiment:** Pin the target table (`fixed (Entry* basePtr = table)`), guard `Sse.IsSupported`, and sweep lookahead distances $d \in \{0, 2, 4, 8, 16\}$ against a `d = 0` no-prefetch control:
+- **C# Experiment:** (Requires `fixed` pointers and `/unsafe`—consult the user before enabling `unsafe` mode if profiling confirms DRAM/LLC random-lookup latency dominates.) Pin the target table (`fixed (Entry* basePtr = table)`), guard `Sse.IsSupported`, and sweep lookahead distances $d \in \{0, 2, 4, 8, 16\}$ against a `d = 0` no-prefetch control:
   ```csharp
   if (Sse.IsSupported && i + Lookahead < indices.Length)
   {
@@ -202,7 +202,7 @@ Targets allocation churn, GC pause pressure, redundant buffer copies, pointer ch
 ### `MEM-19` — Managed Size vs Marshalled Size & Invariant Size Queries
 - **Clue:** Repeated `Marshal.SizeOf` calls in hot buffer sizing, record processing, or native interop paths.
 - **C# Experiment:**
-  - Establish which representation the consumer requires. Use `sizeof(T)` where supported by the language/context, or `Unsafe.SizeOf<T>()`, for managed storage size. Retain `Marshal.SizeOf<T>()` when the consumer requires the unmanaged marshalled representation.
+  - Establish which representation the consumer requires. Use `sizeof(T)` for built-in primitives or `Unsafe.SizeOf<T>()` (safe-mode compatible; `sizeof(UnmanagedStruct)` for custom structs requires `unsafe` mode) for managed storage size. Retain `Marshal.SizeOf<T>()` when the consumer requires the unmanaged marshalled representation.
   - For a fixed interop type, hoist its invariant `Marshal.SizeOf<T>()` result outside the loop or cache it in a `static readonly` field. Include initialization cost when measuring cold paths.
 - **Verify / Trap:** Managed and marshalled sizes can differ, including `bool` and types affected by packing, character sets, or marshalling attributes. `Unsafe.SizeOf<T>()` for a reference type returns the reference size, not the object's heap footprint. Do not assume every `sizeof` expression is a C# compile-time constant or that parameterless `Marshal.SizeOf<T>()` boxes a value. Check the target architecture, layout, required exception behavior, and emitted code; retain the change only if representative timing/allocation measurements show a benefit.
 - **References:** [Unsafe.SizeOf](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.compilerservices.unsafe.sizeof), [Marshal.SizeOf](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.marshal.sizeof), [C# sizeof](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/sizeof), [sizeof() vs Marshal.SizeOf()](https://blog.tedd.no/2018/03/18/sizeof-vs-marshal-sizeof/).

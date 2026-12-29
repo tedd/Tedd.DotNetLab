@@ -5,14 +5,14 @@ namespace Tedd.DotNetLab.Application;
 
 internal static class BenchmarkDotNetScaffold
 {
-    public static ScaffoldResult Create(string directory, string scenarioId, bool overwrite)
+    public static ScaffoldResult Create(string directory, string scenarioId, bool overwrite, bool allowUnsafe = false)
     {
         string project = Path.Combine(directory, "ScratchBench.csproj");
         string program = Path.Combine(directory, "Program.cs");
         if (!overwrite && (File.Exists(project) || File.Exists(program)))
             throw new LabException("invalid_path", "Scaffold target already contains ScratchBench.csproj or Program.cs; pass --force to overwrite.");
 
-        const string projectText = """
+        string projectText = $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>
@@ -22,6 +22,7 @@ internal static class BenchmarkDotNetScaffold
                 <TargetFramework>net10.0</TargetFramework>
                 <ImplicitUsings>enable</ImplicitUsings>
                 <Nullable>enable</Nullable>
+                <AllowUnsafeBlocks>{(allowUnsafe ? "true" : "false")}</AllowUnsafeBlocks>
                 <Optimize>true</Optimize>
                 <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
               </PropertyGroup>
@@ -89,6 +90,7 @@ internal static class BenchmarkDotNetScaffold
         return new(Wire.Version, directory, project, program, scenarioId,
             Path.Combine(directory, "bin", "Release", "net10.0", "ScratchBench.dll"),
             $"dotnet build \"{project}\" -c Release", "benchmarkdotnet",
-            $"dotnet run --project \"{project}\" -c Release -- --filter \"*\"");
+            $"dotnet run --project \"{project}\" -c Release -- --filter \"*\"",
+            AllowUnsafeBlocks: allowUnsafe);
     }
 }

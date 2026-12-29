@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using Tedd.DotNetLab.Contracts;
 
 namespace Tedd.DotNetLab.Host;
 
@@ -102,9 +103,16 @@ internal static class ReleaseUpdates
         return false;
     }
 
-    internal static void Configure(McpServerOptions options,ReleaseStatus status)
+    internal static void Configure(McpServerOptions options,ReleaseStatus status,CodeSafetyPolicy? codeSafety=null)
     {
         options.ServerInfo=new Implementation { Name="Tedd.DotNetLab",Version=InstalledVersion };
-        options.ServerInstructions=status.Instructions;
+        options.ServerInstructions=codeSafety is null
+            ?status.Instructions
+            :status.Instructions+FormatCodeSafetyInstructions(codeSafety);
     }
+
+    internal static string FormatCodeSafetyInstructions(CodeSafetyPolicy policy)=>
+        policy.Mode==CodeSafetyMode.Unsafe
+            ?$"Code safety mode: unsafe{(string.IsNullOrWhiteSpace(policy.Rationale)?"":$" (rationale: {policy.Rationale})")}. {policy.Guidance}"
+            :$"Code safety mode: safe (default). {policy.Guidance}";
 }

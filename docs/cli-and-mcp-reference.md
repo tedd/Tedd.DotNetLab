@@ -28,6 +28,7 @@ dotnetlab uninstall [all|codex|claude|cursor|antigravity] [options]
 | `--scope <user\|project>` | Install into user-wide config (`~/.codex`, `~/.claude`, `~/.cursor`, `~/.gemini/config`) or project-scoped config (`.codex/config.toml`, `.agents/skills`, `.agents/mcp_config.json`, `.claude/skills`, `.mcp.json`, `.cursor/skills`, `.cursor/mcp.json`). Default: `user`. |
 | `--project-dir <path>` | Target repository directory when `--scope project` is selected (default: current directory). |
 | `--enable-native-extension` | Appends `--enable-native-extension` to the registered MCP server arguments so `lab.patch` is available. |
+| `--mode <safe\|unsafe>` | Sets the initial workspace C# code safety mode (`safe` by default; preserves an existing workspace's current mode when omitted). Alias: `--code-safety-mode`. |
 | `--underscore-tools` | Exposes MCP tool names with underscores (`lab_discover`, `lab_run`, …) instead of dots (`lab.discover`, …) for strict MCP hosts. |
 | `--server-name <name>` | MCP server key and skill folder name (default: `dotnetlab`). |
 | `--dotnet <executable>` | Explicit `dotnet` host path to record in MCP client configuration. |
@@ -40,7 +41,9 @@ dotnetlab uninstall [all|codex|claude|cursor|antigravity] [options]
 | --- | --- |
 | `dotnetlab connect <workspace> [--enable-native-extension]` | **Recommended MCP entrypoint.** Connects stdio to the workspace's shared background controller (starting it automatically if needed). |
 | `dotnetlab serve <workspace> [--enable-native-extension]` | Runs a dedicated single-client stdio MCP server with exclusive catalog ownership. |
-| `dotnetlab init <workspace>` | Initializes `<workspace>` (`catalog.sqlite`, schema v5, resource policy) and prints its canonical root. |
+| `dotnetlab init <workspace> [--mode safe\|unsafe] [--rationale <text>]` | Initializes `<workspace>` (`catalog.sqlite`, schema v5, resource policy, and code safety mode, defaulting to `safe`) and prints its canonical root and active `code_safety` policy. |
+| `dotnetlab mode <workspace> [safe\|unsafe] [--rationale <text>]` | Gets or sets the workspace C# code safety mode (`safe` by default, forbidding `/unsafe` / `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`, or `unsafe` to permit `/unsafe`). Forwards through an active shared controller automatically. |
+| `dotnetlab scaffold <output-dir> [--scenario <id>] [--engine harness\|benchmarkdotnet] [--unsafe] [--force]` | Creates an isolated scratch benchmark project wired to the harness or BenchmarkDotNet (`<AllowUnsafeBlocks>false</AllowUnsafeBlocks>` by default; pass `--unsafe` to enable `/unsafe`). |
 | `dotnetlab compatibility` | Prints build pins, controller runtime state, dependency hashes, and platform feature matrix without opening a workspace. |
 | `dotnetlab profiles` | Lists built-in diagnostic/capture profiles (`quiet-validation`, `baseline-context`, `cpu-diagnostic`, `allocation-diagnostic`, `runtime-metrics-context`, `jit-and-contention-diagnostic`, `responsiveness-diagnostic`, `targeted-probes`). |
 | `dotnetlab schema <name>` | Prints a versioned JSON Schema (`measurement`, `plan`, `comparison`, `capabilities`, `error`, etc.) without opening a workspace. |
@@ -70,7 +73,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 
 | `action` | Purpose |
 | --- | --- |
-| `workspace` | Returns workspace identity, schema version, inferred `default_repository`, `known_repositories`, and active `WorkspacePolicyRevision` resource limits. |
+| `workspace` | Returns workspace identity, schema version, inferred `default_repository`, `known_repositories`, active `code_safety` mode (`safe` default vs `unsafe`, `allow_unsafe_blocks`, consultation policy, and guidance), and active `WorkspacePolicyRevision` resource limits. |
 | `compatibility` | Returns build pins, controller runtime compatibility, dependency hashes, and platform matrix (optionally including retained observations for `target_id`). |
 | `profiles` | Lists diagnostic/capture profiles, EventPipe provider configurations, and data classes. |
 | `targets` | Discovers local `.NET` processes with accessible diagnostic pipes and binds `(target_id, pid, start_time_utc_ticks)`. |
@@ -97,6 +100,7 @@ Every MCP tool accepts a single top-level argument `{"request": { ... }}` using 
 
 | `action` | Purpose |
 | --- | --- |
+| `set_code_safety_mode` | Switches the workspace C# code safety mode (`safe` or `unsafe`). Switching to `unsafe` requires `user_approved: true` (attesting explicit user consultation) and a non-empty `rationale`. |
 | `create_hypothesis` / `revise_hypothesis` | Records falsifiable mechanism claims and quantitative predictions in the experiment ledger. |
 | `create_work_item` / `revise_work_item` | Tracks repository-scoped investigation questions and DAG dependencies (rejecting cycles). `revise_work_item` supports partial patch updates plus `append_dependencies` and `append_evidence_ids`. |
 | `record_investigation` | Claims or revises a repository-scoped area and approach (up to 160 chars), with notes, evidence references, `target_keys`, and optional PR link. |

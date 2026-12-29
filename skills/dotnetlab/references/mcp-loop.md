@@ -34,6 +34,12 @@ All MCP calls wrap parameters inside `{"request":{...}}`. Int64/UInt64 fields (`
 ```
 
 - Always inspect `capabilities` and `compatibility` **reasons** for the selected `target_id`; diagnostic visibility alone does not imply cooperative `Tedd.DotNetLab.Harness` scenario support or native profiler readiness.
+- **Workspace Code Safety Mode (`safe` default vs `unsafe`):** `lab.discover` `action="workspace"` returns `code_safety` (`mode`, `allow_unsafe_blocks`, `consult_user_on_unsafe_opportunity`, `guidance`, `rationale`, `revision`), and the MCP server also announces the active mode in `ServerInstructions` on connection. In `safe` mode (default), do not enable `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>` or introduce C# `/unsafe` code (even if the target `.csproj` already sets `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`). If profiling or Tier 1 disassembly reveals a concrete opportunity where `/unsafe` could yield a material win, **consult the user first** and switch only after explicit user approval (`user_approved: true` and a non-empty `rationale` are enforced by the server):
+  ```json
+  {"request":{"action":"set_code_safety_mode","mode":"unsafe","user_approved":true,"rationale":"User approved [SkipLocalsInit] to eliminate 2 KiB stackalloc prolog zeroing in hot parser."}}
+  {"request":{"action":"set_code_safety_mode","mode":"safe","rationale":"Returning workspace to safe default after unsafe experiment."}}
+  ```
+  (Users can also inspect or toggle the mode directly from CLI with `dotnetlab mode <workspace> [safe|unsafe]`.)
 - **Records & Bounded Artifact Paging:**
   - Read retained metadata: `lab.inspect` `{"request":{"action":"record","id":"..."}}` or `{"request":{"action":"artifact","artifact_id":"art_..."}}`.
   - Read large outputs in bounded slices rather than dumping entire traces into context:
@@ -259,9 +265,9 @@ Use a disposable scratch project to falsify a micro-mechanism quickly (e.g., "do
 
 1. **Scaffold** (creates an isolated project wired to the installed harness):
    ```text
-   <host> scaffold <abs-scratch-dir> [--scenario <id>] [--force]
+   <host> scaffold <abs-scratch-dir> [--scenario <id>] [--unsafe] [--force]
    ```
-   Output JSON includes `project_path`, `program_path`, `expected_output_dll_path`, and `build_command`. The generated `ScratchBench.csproj` ignores repository `Directory.Build.props` / central package management and enables `AllowUnsafeBlocks` + Tiered PGO. Edit `ExecuteBaseline` / `ExecuteCandidate` in `Program.cs` and keep `Validate()` as an independent oracle.
+   Output JSON includes `project_path`, `program_path`, `expected_output_dll_path`, `build_command`, and `allow_unsafe_blocks`. The generated `ScratchBench.csproj` ignores repository `Directory.Build.props` / central package management, sets `<AllowUnsafeBlocks>false</AllowUnsafeBlocks>` by default (safe mode; pass `--unsafe` only when `unsafe` mode is active/approved), and enables Tiered PGO. Edit `ExecuteBaseline` / `ExecuteCandidate` in `Program.cs` and keep `Validate()` as an independent oracle.
 2. **Build & start the live target:** run the `build_command`, then start `dotnet <expected_output_dll_path> <abs-workspace>` as a background process (it prints `pid`/`target_id` and stays alive until stdin closes). Re-run `lab.discover` `targets`/`scenarios`, then `create_plan` + `lab.run` `start` as usual.
 3. **Iterate:** stop the process, edit, rebuild, restart, re-discover the new PID/target, and freeze a new plan whenever code changes (the variant code is part of the treatment).
 4. **Clean up** the scratch directory after the target exits; keep catalog evidence.

@@ -25,7 +25,8 @@ public record InstallResult(
     string Workspace,
     bool NativeExtensionEnabled,
     bool DryRun,
-    IReadOnlyList<InstalledClientSummary> Clients);
+    IReadOnlyList<InstalledClientSummary> Clients,
+    string CodeSafetyMode = "safe");
 
 public static class Installer
 {
@@ -54,6 +55,7 @@ public static class Installer
         bool enableNative = false;
         bool underscoreTools = false;
         bool dryRun = false;
+        CodeSafetyMode? requestedSafetyMode = null;
 
         int index = 1;
         if (index < args.Length && !args[index].StartsWith("--", StringComparison.Ordinal))
@@ -89,6 +91,10 @@ public static class Installer
                 case "--antigravity-home": antigravityHome = RequireValue(); break;
                 case "--enable-native-extension": enableNative = true; break;
                 case "--underscore-tools": underscoreTools = true; break;
+                case "--mode":
+                case "--code-safety-mode":
+                    requestedSafetyMode = CliCommands.ParseCodeSafetyMode(RequireValue());
+                    break;
                 case "--dry-run": dryRun = true; break;
                 case "--help" or "-h":
                     throw new LabException("invalid_request", UsageText);
@@ -119,10 +125,22 @@ public static class Installer
         if (!uninstall && !Directory.Exists(resolvedSkillSource))
             throw new LabException("invalid_path", $"Bundled dotnetlab skill directory was not found at '{resolvedSkillSource}'.");
 
+        CodeSafetyMode effectiveSafetyMode = requestedSafetyMode ?? CodeSafetyMode.Safe;
         if (!uninstall && !dryRun)
         {
             Directory.CreateDirectory(resolvedWorkspace);
             await using var service = new LabService(resolvedWorkspace);
+            if (requestedSafetyMode.HasValue)
+            {
+                effectiveSafetyMode = service.SetCodeSafetyPolicy(
+                    requestedSafetyMode.Value,
+                    requestedSafetyMode.Value == CodeSafetyMode.Unsafe ? "Configured via dotnetlab install" : null,
+                    userApproved: true).Mode;
+            }
+            else
+            {
+                effectiveSafetyMode = service.GetCodeSafetyPolicy().Mode;
+            }
         }
 
         var mcpArgList = new List<string> { "--roll-forward", "Major", resolvedHost, "connect", resolvedWorkspace };
@@ -283,11 +301,12 @@ public static class Installer
             resolvedWorkspace,
             enableNative,
             dryRun,
-            summaries);
+            summaries,
+            effectiveSafetyMode == CodeSafetyMode.Unsafe ? "unsafe" : "safe");
     }
 
     public const string UsageText =
-        "Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [--workspace <path>] [--scope user|project] [--project-dir <path>] [--enable-native-extension] [--underscore-tools] [--server-name <name>] [--dotnet <executable>] [--dry-run]";
+        "Usage: dotnetlab <install|uninstall> [all|codex|claude|cursor|antigravity] [--workspace <path>] [--scope user|project] [--project-dir <path>] [--mode safe|unsafe] [--enable-native-extension] [--underscore-tools] [--server-name <name>] [--dotnet <executable>] [--dry-run]";
 
     private static HashSet<string> ParseClients(string spec)
     {

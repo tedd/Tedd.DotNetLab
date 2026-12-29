@@ -34,7 +34,7 @@ Deep reference for vectorizing compute, scanning, parsing, filtering, bit manipu
   }
   ```
   (Guard `src.Length >= Vector256<byte>.Count` *before* computing `src.Length - Vector256<byte>.Count` so unsigned cast cannot underflow!)
-- **Verify / Trap:** Use raw `fixed` pointers only when calling pointer-only intrinsics (`Avx2.GatherVector256`, `Sse.Prefetch0`, `Avx.StoreAlignedNonTemporal`). Modern x64/Arm64 unaligned `vmovdqu` has identical throughput to aligned `vmovdqa` except when crossing cache-line/page boundaries.
+- **Verify / Trap:** `MemoryMarshal.GetReference` + `Vector*.LoadUnsafe` / `StoreUnsafe` compile cleanly in **safe mode** (zero `/unsafe`, zero GC pinning). Raw `fixed` pointers are only needed for pointer-only intrinsics (`Avx2.GatherVector256`, `Sse.Prefetch0`, `Avx.StoreAlignedNonTemporal`), which **require `unsafe` mode**—consult the user before enabling `/unsafe`. Modern x64/Arm64 unaligned `vmovdqu` has identical throughput to aligned `vmovdqa` except when crossing cache-line/page boundaries.
 
 ### `SIMD-04` — Tail Handling: Overlapped Final Vector, Width Cascade & Masked Tails
 - **Clue:** Inputs of length 17–63 or non-multiples of 32 spending 40–70% of execution time in a slow scalar remainder loop!
@@ -137,13 +137,13 @@ Deep reference for vectorizing compute, scanning, parsing, filtering, bit manipu
 ### `SIMD-12` — Stream Compaction (Writing Matching Elements Contiguously)
 - **Clue:** `if (pred(x)) dst[outIdx++] = x;` copying matching elements into a dense output array.
 - **C# Experiment:**
-  - **AVX-512 (`Avx512F` / `Avx512Vbmi2`):** Single-instruction hardware compress-store (`Avx512F.CompressStore` / `Avx512F.VL` `VPCOMPRESSD`, or `Avx512Vbmi2` `VPCOMPRESSB`) + `outIdx += BitOperations.PopCount(mask)`.
+  - **AVX-512 (`Avx512F` / `Avx512Vbmi2`):** Single-instruction hardware compress-store (`Avx512F.CompressStore` / `Avx512F.VL` `VPCOMPRESSD`, or `Avx512Vbmi2` `VPCOMPRESSB`) + `outIdx += BitOperations.PopCount(mask)` (note: pointer-taking `CompressStore` overloads require `unsafe` mode—consult the user first in safe mode; register `Compress` + `StoreUnsafe` works in safe mode).
   - **AVX2 (8$\times$ `int`/`float`):** Extract 8-bit lane mask (`uint m = (uint)Avx.MoveMask(cmp.AsSingle());`), look up a precomputed 256-entry `PermuteVar8x32` index table (`static ReadOnlySpan<byte>` packed 8 indices per entry), permute matching lanes to the front (`Avx2.PermuteVar8x32(data, permIdx)`), unaligned-store 8 lanes to `dst[outIdx]` (when destination has $\ge 8$-lane slack), and advance `outIdx += BitOperations.PopCount(m)`!
 - **Verify / Trap:** Unaligned 8-lane overwrite requires at least 8 lanes of valid writable capacity remaining in `dst`—finish the final `< 8` destination slots with a safe loop!
 
-### `SIMD-13` — Hardware Gather (`Avx2.GatherVector256`) vs Scalar / Prefetch
+### `SIMD-13` — Hardware Gather (`Avx2.GatherVector256`) `[Requires unsafe mode]` vs Scalar / Prefetch
 - **Clue:** Vector math reading `table[indices[i]]` from non-contiguous offsets (`VPGATHERDD` / `VGATHERDPS`).
-- **C# Experiment:** Test `Avx2.GatherVector256(basePtr, indexVec, scale: 4)` against scalar loads (or `SIMD-07` `VPSHUFB` / `VPERMB` if the table fits in 16–64 bytes!).
+- **C# Experiment:** (`Avx2.GatherVector256` takes a raw `basePtr` and **requires `unsafe` mode**—test safe `SIMD-07` `VPSHUFB` or scalar loads first, and consult the user before enabling `/unsafe`.) In `unsafe` mode, test `Avx2.GatherVector256(basePtr, indexVec, scale: 4)` against scalar loads.
 - **Verify / Trap:** If `table` fits in 1–2 SIMD registers, **in-register shuffle (`VPSHUFB`/`VPERMD`/`VPERMB`) crushes `Gather` by 5–20$\times$**! If `table` exceeds LLC and indices are random, DRAM latency dominates both `Gather` and scalar code, and on several CPUs microcoded `VPGATHER*` can even lose to scalar loads—always benchmark on target hardware and pin `basePtr` + bounds-check `indexVec` before calling `GatherVector256`!
 
 ### `SIMD-14` — Vectorized Bitmaps & Single-Branch All-Zero Tests (`Avx.TestZ` / `VPTEST`)
