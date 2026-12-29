@@ -369,7 +369,12 @@ public:
                         qualifiedMaps.push_back(json{{"il_offset",il},{"region_index",0},{"native_start_offset",map.nativeStartOffset},
                             {"native_end_offset",map.nativeEndOffset},{"category",il==-2?"prolog":il==-3?"epilog":il==-1?"unmapped":"il"}});
                 }
-                snapshots.push_back(json{{"schema_version","1.0"},{"target_id",target},{"runtime_version",runtimeVersion},{"architecture","x64"},
+#if defined(HOST_ARM64)
+                constexpr const char* snapshotArch="arm64";
+#else
+                constexpr const char* snapshotArch="x64";
+#endif
+                snapshots.push_back(json{{"schema_version","1.0"},{"target_id",target},{"runtime_version",runtimeVersion},{"architecture",snapshotArch},
                     {"module_hash",method.moduleHash},{"module_mvid",method.mvid},{"module_load_identity",Hex(method.module)},
                     {"method_token",MethodToken(method.token)},{"signature",method.signature},{"rejit_id",std::to_string(rejit)},
                     {"epoch",std::to_string(execution)},{"tier","unknown"},{"regions",regionData},{"maps",qualifiedMaps},

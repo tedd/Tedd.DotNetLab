@@ -31,7 +31,7 @@ public sealed partial class LabService
         string executable = ValidateManagedExecutable(executablePath);
         string hash = Wire.Hash(new { executable, filter, job, launchCount, maximumDurationSeconds, expectedLoad, allowConcurrent });
         string leaseScope = "benchmarkdotnet-" + Wire.Hash(new { executable, hash, idempotencyKey })[..24];
-        var target = new TargetIdentity(leaseScope, 0, 0, "benchmarkdotnet", RuntimeSupport.Current, "X64");
+        var target = new TargetIdentity(leaseScope, 0, 0, "benchmarkdotnet", RuntimeSupport.Current, RuntimeSupport.ProcessArchitectureName);
         return Start("benchmarkdotnet", target, idempotencyKey, hash, async (operation, cancellation) =>
         {
             using var permit = await AcquireCoordinatedMeasurementAsync(operation.Id, "benchmarkdotnet", expectedLoad, allowConcurrent, cancellation);

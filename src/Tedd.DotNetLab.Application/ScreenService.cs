@@ -73,7 +73,7 @@ public sealed partial class LabService
                 throw new LabException("invalid_request", "Two-build screen requires both 'baseline' and 'candidate'.");
             string requestHash = Wire.Hash(new { baseline, candidate, reference, scenarioFilter, scenarioIds, blocks, operationsPerRun, warmupBatches, seed, maximumDurationSeconds, expectedLoad, allowConcurrent, effectiveGate, effectiveWarmup, normalizedRepo });
             string scopeId = "screen-" + Wire.Hash(new { requestHash, idempotencyKey })[..24];
-            var leaseTarget = new TargetIdentity(scopeId, 0, 0, scopeId, RuntimeSupport.Current, "X64");
+            var leaseTarget = new TargetIdentity(scopeId, 0, 0, scopeId, RuntimeSupport.Current, RuntimeSupport.ProcessArchitectureName);
             return Start("screen", leaseTarget, idempotencyKey, requestHash, async (op, token) =>
             {
                 var cmp = await ExecuteBuildComparisonCoreAsync(op.Id, baseline, candidate, reference, BuildComparisonMode.Screen,

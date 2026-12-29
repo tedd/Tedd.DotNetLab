@@ -18,6 +18,10 @@
 #include "CallbackBase.h"
 #include <corerror.h>
 
+#if defined(HOST_ARM64)
+bool g_arm64_atomics_present=false;
+#endif
+
 using json=nlohmann::json;
 extern "C" const IID IID_IUnknown={0,0,0,{0xc0,0,0,0,0,0,0,0x46}};
 extern "C" const IID IID_IClassFactory={1,0,0,{0xc0,0,0,0,0,0,0,0x46}};
@@ -131,9 +135,14 @@ class LinuxProfiler final : public CallbackBase {
         if(runtimeVersion.empty()) runtimeVersion=std::to_string(major)+"."+std::to_string(minor)+"."+std::to_string(build);
         if(runtime!=COR_PRF_CORE_CLR||!QualifiedRuntimeVersion(major,minor,build,runtimeVersion,false))
             throw Failure("capability_unsupported","Runtime is outside the Linux CoreCLR profiler matrix.");
+#if defined(HOST_ARM64)
+        constexpr const char* hostArch="arm64";
+#else
+        constexpr const char* hostArch="x64";
+#endif
         return json{{"schema_version","1.0"},{"target_id",target},{"process_id",getpid()},{"start_time_utc_ticks",std::to_string(start)},
             {"runtime",runtimeVersion},
-            {"runtime_string",runtimeVersion},{"architecture","x64"},{"epoch",std::to_string(executionEpoch.load())},{"startup",true},
+            {"runtime_string",runtimeVersion},{"architecture",hostArch},{"epoch",std::to_string(executionEpoch.load())},{"startup",true},
             {"workspace",workspace},{"interface","ICorProfilerInfo12"},{"native_inspection","experimental"},
             {"rejit",linux_platform::Environment("DOTNETLAB_DISPOSABLE")=="1"?"experimental":"unsupported"},
             {"probes",linux_platform::Environment("DOTNETLAB_DISPOSABLE")=="1"?"experimental":"unsupported"},

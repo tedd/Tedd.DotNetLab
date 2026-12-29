@@ -25,7 +25,7 @@ public static class DiskSpace
                 throw new LabException("disk_space_unavailable","Resolved workspace volume space could not be read.");
             return available>long.MaxValue?long.MaxValue:(long)available;
         }
-        if(OperatingSystem.IsLinux()&&RuntimeInformation.ProcessArchitecture==Architecture.X64&&StatFs(full,out var status)==0&&status.BlockSize>0)
+        if(OperatingSystem.IsLinux()&&RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64&&StatFs(full,out var status)==0&&status.BlockSize>0)
             return Bytes(status.AvailableBlocks,status.BlockSize);
         throw new LabException("disk_space_unavailable","Resolved workspace volume space could not be read.");
     }

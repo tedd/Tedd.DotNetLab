@@ -51,7 +51,10 @@ public sealed class ControllerRuntimeTests
     [Fact]
     public void UpdatedControllerAllowsManagedExecutionWithIndependentNativeAdmission()
     {
-        var handshake=new HarnessHandshake(new("target",1,2,"runtime",RuntimeSupport.Net10,"X64"),[],false);
+        var footprint=OperatingSystem.IsLinux()
+            ?new RuntimeFootprint("build",new Dictionary<string,string>(),"Linux fixture",RuntimeSupport.ProcessArchitectureName,1000000000,false,false,"","","","",OperatingSystemFamily:"linux")
+            :null;
+        var handshake=new HarnessHandshake(new("target",1,2,"runtime",RuntimeSupport.Net10,RuntimeSupport.ProcessArchitectureName),[],false,Runtime:footprint);
         ExecutionQualification.Validate(handshake,"quiet-validation",false);
         if(RuntimeSupport.HostSupported) return;
         Assert.Equal("capability_unsupported",Assert.Throws<LabException>(()=>

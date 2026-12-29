@@ -40,22 +40,22 @@ public static class CompatibilityReports
     public static CompatibilityController Controller(CompatibilityBuildPins pins,string os,string architecture,string runtime,string framework,string engine)
     {
         bool build=pins.CoreClrVersion==QualifiedRuntime&&pins.SdkVersion==QualifiedSdk;
-        bool compatible=architecture=="x64"&&RuntimeSupport.SupportsController(runtime,os)&&engine=="coreclr";
+        bool compatible=RuntimeSupport.SupportsArchitecture(os,architecture)&&RuntimeSupport.SupportsController(runtime,os)&&engine=="coreclr";
         return new(os,architecture,runtime,framework,engine,compatible?CapabilityState.Supported:CapabilityState.Unsupported,
-            compatible?"Managed controller is compatible across CoreCLR 10.0+ (including .NET 11/12 previews & RCs); targets on CoreCLR 6.0+ are supported.":
-                "Controller requires CoreCLR 10.0 or later on Windows/Linux x64; retained/offline evidence remains independently usable.",build);
+            compatible?"Managed controller is compatible across CoreCLR 10.0+ (including .NET 11/12 previews & RCs) on Windows x64 and Linux x64/arm64; targets on CoreCLR 6.0+ are supported.":
+                "Controller requires CoreCLR 10.0 or later on Windows x64 or Linux x64/arm64; retained/offline evidence remains independently usable.",build);
     }
     public static CompatibilityReport Create(string approvedProfilerPath,TargetInfo? retainedTarget=null)
     {
         var pins=BuildPins(); string os=OperatingSystem.IsWindows()?"windows":OperatingSystem.IsLinux()?"linux":OperatingSystem.IsMacOS()?"macos":"other";
-        return new(Wire.Version,Revision,pins,Controller(pins,os,RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(),RuntimeSupport.Current,RuntimeInformation.FrameworkDescription,RuntimeEngine()),
-            [Platform("windows"),Platform("linux"),Platform("windows",RuntimeSupport.Net10Patch),Platform("windows",RuntimeSupport.Net11),DevelopmentPlatform()],Restrictions(),
+        return new(Wire.Version,Revision,pins,Controller(pins,os,RuntimeSupport.ProcessArchitectureSlug,RuntimeSupport.Current,RuntimeInformation.FrameworkDescription,RuntimeEngine()),
+            [Platform("windows"),Platform("linux"),Platform("linux",QualifiedRuntime,"arm64"),Platform("windows",RuntimeSupport.Net10Patch),Platform("windows",RuntimeSupport.Net11),DevelopmentPlatform()],Restrictions(),
             [Dependency(typeof(Microsoft.Diagnostics.NETCore.Client.DiagnosticsClient).Assembly),Dependency(typeof(Microsoft.Diagnostics.Tracing.TraceEvent).Assembly),
                 Dependency(typeof(Microsoft.Data.Sqlite.SqliteConnection).Assembly),Dependency(typeof(Tedd.SQLite3.PCLRaw.SQLite3Provider).Assembly),Dependency(typeof(Iced.Intel.Decoder).Assembly)],
             NativeBinary(approvedProfilerPath),retainedTarget is null?null:new(retainedTarget.Identity,retainedTarget.Capabilities,
                 "retained_catalog_observation; discovery/handshake age and process liveness are not revalidated by this report",false,false),
             ManagedRuntimeSelection:new("target_runtime_version","exact major.minor.patch with any preview/RC/build suffix",
-                "windows/linux","x64","6.0.0","all-supported-profiles","exact runtime version match when pinned in experiment plan",
+                "windows/linux","x64/arm64 (linux), x64 (windows)","6.0.0","all-supported-profiles","exact runtime version match when pinned in experiment plan",
                 "optional exact target runtime pin across CoreCLR 6.0+ including .NET 11 RC and .NET 12+ builds"),
             CpuTopology:CpuTopology.Current.Summary);
     }
@@ -75,11 +75,11 @@ public static class CompatibilityReports
         catch(Exception error) when(error is System.ComponentModel.Win32Exception or InvalidOperationException or PlatformNotSupportedException)
         { return "unknown"; }
     }
-    private static CompatibilityPlatform Platform(string os,string version=QualifiedRuntime)
+    private static CompatibilityPlatform Platform(string os,string version=QualifiedRuntime,string architecture="x64")
     {
         bool windows=os=="windows";
         CompatibilityFeature Feature(string name,CapabilityState state,string scope,string reason)=>new(name,state,scope,reason);
-        return new(os,"x64",version,"documented_fixture_workflows; complete_platform_and_release_certification_not_established",
+        return new(os,architecture,version,"documented_fixture_workflows; complete_platform_and_release_certification_not_established",
         [
             Feature("eventpipe",CapabilityState.Supported,"pinned runtime and provider profiles","Accessible diagnostic endpoint and profile/coverage validation required."),
             Feature("registered_scenarios",CapabilityState.Supported,"cooperative registered harness","Scenario input/version, correctness, reset, thread affinity, and quiescence remain action prerequisites."),
@@ -116,7 +116,7 @@ public static class CompatibilityReports
         "Original-version restoration does not undo heap, files, network, or external effects; prior candidates require explicit reapplication.",
         "Supported probe timing is synchronous elapsed observation with stated observer footprint; unsupported async wrappers cannot establish completion duration.",
         "A loaded profiler, restored body, or quiet profile does not establish pristine runtime state or normal-build promotion eligibility.",
-        "ARM64, x86, non-CoreCLR runtimes, CoreCLR prior to .NET 6.0, and general profiler stacking/unloading require separate qualification."
+        "Windows ARM64, x86, non-CoreCLR runtimes, CoreCLR prior to .NET 6.0, and general profiler stacking/unloading require separate qualification."
     ];
     private static CompatibilityDependency Dependency(Assembly assembly)
     {

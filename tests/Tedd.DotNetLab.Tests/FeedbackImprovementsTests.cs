@@ -12,6 +12,7 @@ using Xunit;
 
 namespace Tedd.DotNetLab.Tests;
 
+[Collection("MachineMeasurement")]
 public sealed class FeedbackImprovementsTests
 {
     private static SampleFrame Frame(string id, string name, string module = "MyApp") =>

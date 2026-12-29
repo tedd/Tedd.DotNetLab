@@ -14,8 +14,19 @@ public static class RuntimeSupport
 
     public static string OperatingSystemFamily=>OperatingSystem.IsWindows()?"windows":OperatingSystem.IsLinux()?"linux":"other";
 
+    public static string ProcessArchitectureName=>RuntimeInformation.ProcessArchitecture.ToString();
+    public static string ProcessArchitectureSlug=>RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+
+    public static bool SupportsArchitecture(string os,Architecture architecture)=>
+        os=="windows"&&architecture==Architecture.X64
+        ||os=="linux"&&architecture is Architecture.X64 or Architecture.Arm64;
+
+    public static bool SupportsArchitecture(string os,string architecture)=>
+        os=="windows"&&architecture.Equals("x64",StringComparison.OrdinalIgnoreCase)
+        ||os=="linux"&&(architecture.Equals("x64",StringComparison.OrdinalIgnoreCase)||architecture.Equals("arm64",StringComparison.OrdinalIgnoreCase));
+
     // Any valid CoreCLR runtime >= 6.0 (including previews, RCs such as .NET 11 RC2, and GA releases)
-    // is supported on Windows x64 and Linux x64. Net12Development ("12.0.0-dev") remains reserved for
+    // is supported on Windows x64 and Linux x64/arm64. Net12Development ("12.0.0-dev") remains reserved for
     // raw Core_Root / corerun.exe development fixtures without an installed shared framework host.
     public static bool IsSelectableManagedVersion(string version)=>version.Length<=128&&Regex.IsMatch(version,
         @"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?\z",
@@ -33,13 +44,13 @@ public static class RuntimeSupport
         Supports(version,os)||os=="windows"&&version==Net12Development;
 
     // The controller binary targets net10.0 with RollForward=Major, so any CoreCLR 10.0.0+ runtime
-    // (including 10.0.x, .NET 11 previews/RCs/GA, .NET 12+, etc.) on Windows/Linux x64 can host it.
+    // (including 10.0.x, .NET 11 previews/RCs/GA, .NET 12+, etc.) on Windows x64 or Linux x64/arm64 can host it.
     public static bool SupportsController(string version,string os)=>
         os is "windows" or "linux"&&IsSelectableManagedVersion(version)&&
         Version.Parse(version.Split('-', '+')[0]).Major>=10;
 
     public static bool ControllerSupported=>
-        RuntimeInformation.ProcessArchitecture==Architecture.X64&&SupportsController(Current,OperatingSystemFamily);
+        SupportsArchitecture(OperatingSystemFamily,RuntimeInformation.ProcessArchitecture)&&SupportsController(Current,OperatingSystemFamily);
 
     public static bool HostSupported=>ControllerSupported;
 
@@ -62,6 +73,7 @@ public static class RuntimeSupport
         AddIfValid(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(),"..","..",".."));
         AddIfValid(Environment.GetEnvironmentVariable("DOTNET_ROOT"));
         AddIfValid(Environment.GetEnvironmentVariable("DOTNET_ROOT_X64"));
+        AddIfValid(Environment.GetEnvironmentVariable("DOTNET_ROOT_ARM64"));
 
         string? pathEnv=Environment.GetEnvironmentVariable("PATH");
         if(!string.IsNullOrEmpty(pathEnv))
@@ -97,7 +109,7 @@ public static class RuntimeSupport
     public static string ResolveRuntimeDirectory(string version,string? rollForward,out string resolvedVersion)
     {
         if(!SupportsNormalBuild(version))
-            throw new LabException("capability_unsupported","Runtime is outside the supported CoreCLR x64 platform matrix.");
+            throw new LabException("capability_unsupported","Runtime is outside the supported CoreCLR platform matrix.");
 
         string coreClrFile=OperatingSystem.IsWindows()?"coreclr.dll":"libcoreclr.so";
         var roots=CandidateDotnetRoots();
@@ -214,7 +226,7 @@ public static class RuntimeSupport
     public static ProcessStartInfo ControllerStartInfo()
     {
         if(!ControllerSupported)
-            throw new LabException("capability_unsupported","Controller requires Windows/Linux x64 and CoreCLR .NET 10.0 or later.");
+            throw new LabException("capability_unsupported","Controller requires Windows x64 or Linux x64/arm64 and CoreCLR .NET 10.0 or later.");
         // Reuse the host that supplied the loaded runtime, including any preview/RC suffix.
         string executable=Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(),"..","..","..",OperatingSystem.IsWindows()?"dotnet.exe":"dotnet"));
         if(!File.Exists(executable)) throw new LabException("capability_unsupported","Controller runtime host is unavailable.");
@@ -230,5 +242,5 @@ public static class RuntimeSupport
         start.ArgumentList.Add(version??Current);
     }
 
-    public static string Producer(string version)=>$"coreclr-{version}/{OperatingSystemFamily}-x64/1";
+    public static string Producer(string version)=>$"coreclr-{version}/{OperatingSystemFamily}-{ProcessArchitectureSlug}/1";
 }

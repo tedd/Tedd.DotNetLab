@@ -35,7 +35,7 @@ public sealed class ParserParentGuard : IDisposable
     public static ParserParentGuard? Start()
     {
         if(!OperatingSystem.IsLinux()) return null;
-        if(RuntimeInformation.ProcessArchitecture!=Architecture.X64||
+        if(RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)||
             !int.TryParse(Environment.GetEnvironmentVariable("DOTNETLAB_PARSER_PARENT_PID"),out int pid)||pid<=0||
             !long.TryParse(Environment.GetEnvironmentVariable("DOTNETLAB_PARSER_PARENT_START"),out long start)||start<=0)
             throw new LabException("capability_unsupported","Linux parser requires verified controller lifetime metadata.");
@@ -43,7 +43,7 @@ public sealed class ParserParentGuard : IDisposable
         if(!group.StartsWith("/sys/fs/cgroup/",StringComparison.Ordinal)||!Path.GetFileName(group).StartsWith("dotnetlab-worker-",StringComparison.Ordinal)||
             !File.Exists(group+"/cgroup.kill")||!File.ReadAllText(group+"/cgroup.procs").Split('\n').Contains(Environment.ProcessId.ToString()))
             throw new LabException("capability_unsupported","Linux parser lifetime guard requires its owned resource group.");
-        int descriptor=PidFdOpen(434,pid,0); // Linux x64 pidfd_open
+        int descriptor=PidFdOpen(434,pid,0); // Linux x64/arm64 pidfd_open
         if(descriptor<0) throw new LabException("capability_unsupported","Linux pidfd controller lifetime tracking is unavailable.");
         try
         {

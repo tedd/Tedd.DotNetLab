@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Tedd.DotNetLab and configures Codex, Claude Code, Cursor, and/or Google Antigravity on Linux/WSL x64.
+# Installs Tedd.DotNetLab and configures Codex, Claude Code, Cursor, and/or Google Antigravity on Linux/WSL x64 and Linux ARM64.
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/tedd/Tedd.DotNetLab/main/tools/install.sh | bash
 #   ./tools/install.sh --from-source --client all
@@ -65,10 +65,18 @@ done
 
 log() { printf '[Tedd.DotNetLab] %s\n' "$*"; }
 
-if [[ "$(uname -s)" != "Linux" ]] || [[ "$(uname -m)" != "x86_64" ]]; then
-    echo "[Tedd.DotNetLab] Linux x86_64 (or WSL2 x86_64) is required. On Windows PowerShell, use tools/install.ps1." >&2
+if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "[Tedd.DotNetLab] Linux (x86_64 or arm64/aarch64) is required. On Windows PowerShell, use tools/install.ps1." >&2
     exit 1
 fi
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    x86_64|amd64) ARCH_RID="linux-x64" ;;
+    aarch64|arm64) ARCH_RID="linux-arm64" ;;
+    *)
+        echo "[Tedd.DotNetLab] Unsupported Linux architecture '$HOST_ARCH'. Supported architectures: x86_64, aarch64/arm64." >&2
+        exit 1 ;;
+esac
 
 if ! command -v dotnet >/dev/null 2>&1; then
     echo "[Tedd.DotNetLab] 'dotnet' was not found on PATH. Install .NET 10+ (including .NET 11/12 previews & RCs) from https://dotnet.microsoft.com/download" >&2
@@ -142,9 +150,9 @@ install_from_release() (
     fi
 
     local asset_url asset_name
-    asset_url="$(grep -oE '"browser_download_url":[[:space:]]*"[^"]*(linux-x64\.(tar\.gz|zip))"' "$scratch/release.json" | head -n1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+    asset_url="$(grep -oE "\"browser_download_url\":[[:space:]]*\"[^\"]*(${ARCH_RID}\\.(tar\\.gz|zip))\"" "$scratch/release.json" | head -n1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
     if [[ -z "$asset_url" ]]; then
-        log "No prebuilt linux-x64 archive in release; falling back to source build..."
+        log "No prebuilt ${ARCH_RID} archive in release; falling back to source build..."
         install_from_source
         return 0
     fi

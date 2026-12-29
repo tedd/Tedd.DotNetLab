@@ -5,9 +5,10 @@ using Tedd.DotNetLab.Analysis.Runtime;
 using Tedd.DotNetLab.Transport.Local;
 using Microsoft.Diagnostics.NETCore.Client;
 
-if(args.Length==1&&args[0]=="--measurement-mutex-worker")
+if(args.Length is 1 or 2&&args[0]=="--measurement-mutex-worker")
 {
-    using var permit=await MachineMutex.AcquireAsync(MachineMutex.MeasurementName);
+    string mutexName=args.Length==2?args[1]:MachineMutex.MeasurementName;
+    using var permit=await MachineMutex.AcquireAsync(mutexName);
     Console.WriteLine("acquired");
     await Console.In.ReadLineAsync(); return;
 }

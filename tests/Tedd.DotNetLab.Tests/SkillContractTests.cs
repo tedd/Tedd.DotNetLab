@@ -11,14 +11,19 @@ namespace Tedd.DotNetLab.Tests;
 
 public sealed class SkillContractTests
 {
-    private static string FindRepoRoot()
+    private static string FindRepoRoot([System.Runtime.CompilerServices.CallerFilePath] string sourcePath = "")
     {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        string?[] roots = [AppContext.BaseDirectory, Environment.CurrentDirectory, Path.GetDirectoryName(sourcePath)];
+        foreach (string? root in roots)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "Tedd.DotNetLab.sln")) &&
-                Directory.Exists(Path.Combine(dir.FullName, "skills", "dotnetlab")))
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            for (var dir = new DirectoryInfo(root); dir is not null; dir = dir.Parent)
             {
-                return dir.FullName;
+                if (File.Exists(Path.Combine(dir.FullName, "Tedd.DotNetLab.sln")) &&
+                    Directory.Exists(Path.Combine(dir.FullName, "skills", "dotnetlab")))
+                {
+                    return dir.FullName;
+                }
             }
         }
         throw new InvalidOperationException("Could not locate repository root containing skills/dotnetlab.");

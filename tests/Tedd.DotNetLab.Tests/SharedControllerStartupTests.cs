@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Text.Json;
 using Tedd.DotNetLab.Contracts;
 using Tedd.DotNetLab.Host;
 using Xunit;
@@ -81,5 +82,77 @@ public sealed class SharedControllerStartupTests
             Assert.True(elapsed.Elapsed<SharedController.ControllerStartLimit-TimeSpan.FromSeconds(10),elapsed.Elapsed.ToString());
         }
         finally { if(!bootstrap.HasExited) { bootstrap.Kill(true); await bootstrap.WaitForExitAsync(); } }
+    }
+
+    [Fact,Case("IT-CTRL-START-005","FR-070","M7","Integration")]
+    public async Task ColdAndWarmCliCallsReuseSingleSharedControllerAndExitCleanlyWhenIdle()
+    {
+        using var workspace=new TestWorkspace();
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        string hostDll=Path.Combine(TestWorkspace.TaskRoot,"bin","Tedd.DotNetLab.Host","Release","net10.0","Tedd.DotNetLab.Host.dll");
+
+        async Task<JsonDocument> RunCliAsync(string requestJson)
+        {
+            var start=RuntimeSupport.ControllerStartInfo();
+            start.RedirectStandardOutput=true; start.RedirectStandardError=true;
+            start.ArgumentList.Add(hostDll);
+            start.ArgumentList.Add("call");
+            start.ArgumentList.Add(workspace.Root);
+            start.ArgumentList.Add("lab.discover");
+            start.ArgumentList.Add("--request");
+            start.ArgumentList.Add(requestJson);
+            using var process=Process.Start(start)!;
+            var stdout=process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderr=process.StandardError.ReadToEndAsync(timeout.Token);
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token).WaitAsync(TimeSpan.FromSeconds(25),timeout.Token);
+                Assert.True(process.ExitCode==0,await stderr.WaitAsync(TimeSpan.FromSeconds(5),timeout.Token));
+                return JsonDocument.Parse(await stdout.WaitAsync(TimeSpan.FromSeconds(5),timeout.Token));
+            }
+            finally { if(!process.HasExited) { process.Kill(true); await process.WaitForExitAsync(); } }
+        }
+
+        string logsDir=Path.Combine(workspace.Root,"logs");
+        using(var cold=await RunCliAsync("{\"action\":\"workspace\"}"))
+            Assert.Equal("ok",cold.RootElement.GetProperty("status").GetString());
+
+        string[] logsAfterCold=Directory.GetFiles(logsDir,"shared-controller-*.jsonl");
+        string controllerLog=Assert.Single(logsAfterCold);
+
+        using(var warm=await RunCliAsync("{\"action\":\"lock_status\"}"))
+        {
+            Assert.Equal("ok",warm.RootElement.GetProperty("status").GetString());
+            var data=warm.RootElement.GetProperty("data");
+            Assert.Equal(MachineMutex.MeasurementName,data.GetProperty("mutex_name").GetString());
+            Assert.True(data.TryGetProperty("available",out var available)&&available.ValueKind is JsonValueKind.True or JsonValueKind.False);
+        }
+
+        string[] logsAfterWarm=Directory.GetFiles(logsDir,"shared-controller-*.jsonl");
+        Assert.Equal(controllerLog,Assert.Single(logsAfterWarm));
+
+        // Wait for the shared controller's 5-second idle shutdown and lock release to complete cleanly.
+        bool exitedCleanly=false;
+        var wait=Stopwatch.StartNew();
+        while(wait.Elapsed<TimeSpan.FromSeconds(20))
+        {
+            string text;
+            using(var fs=new FileStream(controllerLog,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+            using(var reader=new StreamReader(fs))
+                text=await reader.ReadToEndAsync(timeout.Token);
+            if(text.Contains("\"event\":\"controller_idle_exit\"",StringComparison.Ordinal)&&
+                text.Contains("\"event\":\"process_exit\"",StringComparison.Ordinal))
+            {
+                exitedCleanly=true;
+                break;
+            }
+            await Task.Delay(200,timeout.Token);
+        }
+        Assert.True(exitedCleanly,"Expected shared controller to log clean idle shutdown.");
+        while(File.Exists(Path.Combine(workspace.Root,"controller.lock"))&&wait.Elapsed<TimeSpan.FromSeconds(25))
+        {
+            try { using var unlocked=new FileStream(Path.Combine(workspace.Root,"controller.lock"),FileMode.Open,FileAccess.ReadWrite,FileShare.None); break; }
+            catch(IOException) { await Task.Delay(50,timeout.Token); }
+        }
     }
 }

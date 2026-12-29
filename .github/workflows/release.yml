@@ -104,6 +104,43 @@ jobs:
           dotnet --roll-forward Major (Join-Path $publishDir 'Tedd.DotNetLab.Host.dll') install all --dry-run --workspace "${{ runner.temp }}/dotnetlab-install-check"
           if ($LASTEXITCODE) { throw 'Windows installer check failed.' }
 
+          $smokeWs = "${{ runner.temp }}/dotnetlab-cli-smoke"
+          if (Test-Path -LiteralPath $smokeWs) { Remove-Item -LiteralPath $smokeWs -Recurse -Force }
+          New-Item -ItemType Directory -Path $smokeWs -Force | Out-Null
+
+          $coldOut = (& dotnet --roll-forward Major (Join-Path $publishDir 'Tedd.DotNetLab.Host.dll') call $smokeWs lab.discover --request '{"action":"workspace"}') -join "`n"
+          if ($LASTEXITCODE) { throw "Windows cold CLI smoke test failed: $coldOut" }
+          Write-Host $coldOut
+          if ($coldOut -notmatch '"status":"ok"') { throw "Unexpected cold CLI output: $coldOut" }
+
+          $ctrlLogs = @(Get-ChildItem -LiteralPath (Join-Path $smokeWs 'logs') -Filter 'shared-controller-*.jsonl')
+          if ($ctrlLogs.Count -ne 1) { throw "Expected 1 shared controller log after cold call, found $($ctrlLogs.Count)." }
+
+          $warmOut = (& dotnet --roll-forward Major (Join-Path $publishDir 'Tedd.DotNetLab.Host.dll') call $smokeWs lab.discover --request '{"action":"lock_status"}') -join "`n"
+          if ($LASTEXITCODE) { throw "Windows warm CLI smoke test failed: $warmOut" }
+          Write-Host $warmOut
+          if ($warmOut -notmatch '"status":"ok"' -or $warmOut -notmatch '"available":true') { throw "Unexpected warm CLI output: $warmOut" }
+
+          $ctrlLogsAfter = @(Get-ChildItem -LiteralPath (Join-Path $smokeWs 'logs') -Filter 'shared-controller-*.jsonl')
+          if ($ctrlLogsAfter.Count -ne 1 -or $ctrlLogsAfter[0].FullName -ne $ctrlLogs[0].FullName) {
+            throw 'Expected warm CLI call to reuse the running shared controller.'
+          }
+
+          $exitedCleanly = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            $fs = [System.IO.File]::Open($ctrlLogs[0].FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+            try {
+              $reader = New-Object System.IO.StreamReader($fs)
+              $logText = $reader.ReadToEnd()
+            } finally { $fs.Dispose() }
+            if ($logText.Contains('"event":"controller_idle_exit"') -and $logText.Contains('"event":"process_exit"')) {
+              $exitedCleanly = $true
+              break
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $exitedCleanly) { throw 'Windows shared controller did not exit cleanly after idle window.' }
+
           foreach ($item in @('LICENSE', 'README.md', 'SECURITY.md', 'global.json')) {
             Copy-Item -LiteralPath $item -Destination (Join-Path $publishDir $item) -Force
           }
@@ -152,6 +189,8 @@ jobs:
         env:
           VERSION: ${{ needs.release-version.outputs.version }}
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           BUILD_ROOT="${{ runner.temp }}/dotnetlab-build"
           PUBLISH_DIR="${{ runner.temp }}/dotnetlab-publish-linux-x64"
           mkdir -p "$PUBLISH_DIR" "${{ runner.temp }}/dist"
@@ -167,6 +206,37 @@ jobs:
           done
           dotnet --roll-forward Major "$PUBLISH_DIR/Tedd.DotNetLab.Host.dll" compatibility
           dotnet --roll-forward Major "$PUBLISH_DIR/Tedd.DotNetLab.Host.dll" install all --dry-run --workspace "${{ runner.temp }}/dotnetlab-install-check"
+
+          SMOKE_WS="${{ runner.temp }}/dotnetlab-cli-smoke"
+          rm -rf "$SMOKE_WS"
+          mkdir -p "$SMOKE_WS"
+
+          COLD_OUT="$(dotnet --roll-forward Major "$PUBLISH_DIR/Tedd.DotNetLab.Host.dll" call "$SMOKE_WS" lab.discover --request '{"action":"workspace"}')"
+          printf '%s\n' "$COLD_OUT"
+          grep -q '"status":"ok"' <<< "$COLD_OUT"
+
+          CTRL_LOGS=("$SMOKE_WS"/logs/shared-controller-*.jsonl)
+          test "${#CTRL_LOGS[@]}" -eq 1
+          test -f "${CTRL_LOGS[0]}"
+
+          WARM_OUT="$(dotnet --roll-forward Major "$PUBLISH_DIR/Tedd.DotNetLab.Host.dll" call "$SMOKE_WS" lab.discover --request '{"action":"lock_status"}')"
+          printf '%s\n' "$WARM_OUT"
+          grep -q '"status":"ok"' <<< "$WARM_OUT"
+          grep -q '"available":true' <<< "$WARM_OUT"
+
+          CTRL_LOGS_AFTER=("$SMOKE_WS"/logs/shared-controller-*.jsonl)
+          test "${#CTRL_LOGS_AFTER[@]}" -eq 1
+          test "${CTRL_LOGS_AFTER[0]}" = "${CTRL_LOGS[0]}"
+
+          for _ in $(seq 1 40); do
+            if grep -q '"event":"process_exit"' "${CTRL_LOGS[0]}"; then
+              break
+            fi
+            sleep 0.5
+          done
+          grep -q '"event":"controller_idle_exit"' "${CTRL_LOGS[0]}"
+          grep -q '"event":"process_exit"' "${CTRL_LOGS[0]}"
+
           cp LICENSE README.md SECURITY.md global.json "$PUBLISH_DIR/"
           cp -R docs schemas "$PUBLISH_DIR/"
 
@@ -185,6 +255,91 @@ jobs:
           name: linux-x64
           path: ${{ runner.temp }}/dist/*.tar.gz
 
+  build-linux-arm64:
+    needs: release-version
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build libssl-dev
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build and test native Linux ARM64 CoreCLR profiler
+        run: |
+          cmake -S native -B "${{ runner.temp }}/dotnetlab-build/native" -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
+          cmake --build "${{ runner.temp }}/dotnetlab-build/native"
+          ctest --test-dir "${{ runner.temp }}/dotnetlab-build/native" --output-on-failure
+
+      - name: Restore and publish Linux ARM64 distribution
+        env:
+          VERSION: ${{ needs.release-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          BUILD_ROOT="${{ runner.temp }}/dotnetlab-build"
+          PUBLISH_DIR="${{ runner.temp }}/dotnetlab-publish-linux-arm64"
+          mkdir -p "$PUBLISH_DIR" "${{ runner.temp }}/dist"
+
+          dotnet restore src/Tedd.DotNetLab.Host/Tedd.DotNetLab.Host.csproj --locked-mode "-p:DotNetLabBuildRoot=$BUILD_ROOT"
+          dotnet publish src/Tedd.DotNetLab.Host/Tedd.DotNetLab.Host.csproj -c Release --no-restore -m:1 --output "$PUBLISH_DIR" "-p:DotNetLabBuildRoot=$BUILD_ROOT" "-p:Version=$VERSION" -p:UseAppHost=false -p:SelfContained=false -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishReadyToRun=false
+
+          if [[ -f "$BUILD_ROOT/native/Tedd.DotNetLab.Profiler.so" ]]; then
+            cp "$BUILD_ROOT/native/Tedd.DotNetLab.Profiler.so" "$PUBLISH_DIR/"
+          fi
+          for FILE in Tedd.DotNetLab.Host.dll Tedd.DotNetLab.TraceWorker.runtimeconfig.json Tedd.DotNetLab.Profiler.so skills/dotnetlab/SKILL.md; do
+            test -f "$PUBLISH_DIR/$FILE"
+          done
+          dotnet --roll-forward Major "$PUBLISH_DIR/Tedd.DotNetLab.Host.dll" compatibility
+          dotnet --roll-forward Major "$PUBLISH_DIR/Tedd.DotNetLab.Host.dll" install all --dry-run --workspace "${{ runner.temp }}/dotnetlab-install-check"
+
+          SMOKE_WS="${{ runner.temp }}/dotnetlab-cli-smoke"
+          rm -rf "$SMOKE_WS"
+          mkdir -p "$SMOKE_WS"
+
+          COLD_OUT="$(dotnet --roll-forward Major "$PUBLISH_DIR/Tedd.DotNetLab.Host.dll" call "$SMOKE_WS" lab.discover --request '{"action":"workspace"}')"
+          printf '%s\n' "$COLD_OUT"
+          grep -q '"status":"ok"' <<< "$COLD_OUT"
+
+          CTRL_LOGS=("$SMOKE_WS"/logs/shared-controller-*.jsonl)
+          test "${#CTRL_LOGS[@]}" -eq 1
+          test -f "${CTRL_LOGS[0]}"
+
+          WARM_OUT="$(dotnet --roll-forward Major "$PUBLISH_DIR/Tedd.DotNetLab.Host.dll" call "$SMOKE_WS" lab.discover --request '{"action":"lock_status"}')"
+          printf '%s\n' "$WARM_OUT"
+          grep -q '"status":"ok"' <<< "$WARM_OUT"
+          grep -q '"available":true' <<< "$WARM_OUT"
+
+          CTRL_LOGS_AFTER=("$SMOKE_WS"/logs/shared-controller-*.jsonl)
+          test "${#CTRL_LOGS_AFTER[@]}" -eq 1
+          test "${CTRL_LOGS_AFTER[0]}" = "${CTRL_LOGS[0]}"
+
+          for _ in $(seq 1 40); do
+            if grep -q '"event":"process_exit"' "${CTRL_LOGS[0]}"; then
+              break
+            fi
+            sleep 0.5
+          done
+          grep -q '"event":"controller_idle_exit"' "${CTRL_LOGS[0]}"
+          grep -q '"event":"process_exit"' "${CTRL_LOGS[0]}"
+
+          cp LICENSE README.md SECURITY.md global.json "$PUBLISH_DIR/"
+          cp -R docs schemas "$PUBLISH_DIR/"
+
+          TAR_NAME="Tedd.DotNetLab-$VERSION-linux-arm64.tar.gz"
+          tar -C "$PUBLISH_DIR" -czf "${{ runner.temp }}/dist/$TAR_NAME" .
+
+      - name: Upload Linux ARM64 archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64
+          path: ${{ runner.temp }}/dist/*.tar.gz
+
   pack-nuget:
     needs: [release-version, build-windows-x64, build-linux-x64]
     runs-on: windows-latest
@@ -200,7 +355,7 @@ jobs:
       - name: Stage Windows and Linux native profilers
         uses: actions/download-artifact@v4
         with:
-          pattern: native-*
+          pattern: native-*-x64
           path: ${{ runner.temp }}/dotnetlab-build/native
           merge-multiple: true
 
@@ -231,7 +386,7 @@ jobs:
             ${{ runner.temp }}/nupkgs/*.snupkg
 
   publish-release:
-    needs: [release-version, build-windows-x64, build-linux-x64, pack-nuget]
+    needs: [release-version, build-windows-x64, build-linux-x64, build-linux-arm64, pack-nuget]
     runs-on: ubuntu-latest
     steps:
       - name: Setup .NET SDK

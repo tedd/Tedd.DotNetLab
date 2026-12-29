@@ -3,6 +3,5 @@
   <Description>Core wire contracts, target identities, capabilities, and runtime discovery models for Tedd.DotNetLab.</Description>
 </PropertyGroup>
 <ItemGroup>
-
-
+<InternalsVisibleTo Include="Tedd.DotNetLab.Tests" />
 </ItemGroup></Project>

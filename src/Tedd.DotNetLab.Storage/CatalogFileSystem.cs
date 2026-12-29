@@ -5,7 +5,7 @@ namespace Tedd.DotNetLab.Storage;
 
 public static class CatalogFileSystem
 {
-    // Linux x64 struct statfs: fifteen 64-bit words, with f_type first.
+    // Linux 64-bit (x64 and arm64) struct statfs: fifteen 64-bit words, with f_type first.
     [StructLayout(LayoutKind.Sequential,Size=120)]
     private struct FileSystemStatus { public long Type; }
     [DllImport("libc",EntryPoint="statfs",SetLastError=true)]
@@ -14,9 +14,9 @@ public static class CatalogFileSystem
     public static void Validate(string directory)
     {
         if(!OperatingSystem.IsLinux()) return;
-        if(RuntimeInformation.ProcessArchitecture!=Architecture.X64||StatFs(directory,out var status)!=0)
+        if(RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)||StatFs(directory,out var status)!=0)
             throw new LabException("catalog_filesystem_unsupported","Catalog filesystem identity could not be verified.",
-                "Use a local Linux x64 filesystem with supported SQLite WAL shared-memory semantics.");
+                "Use a local Linux x64/arm64 filesystem with supported SQLite WAL shared-memory semantics.");
         ValidateLinuxType(status.Type);
     }
     public static void ValidateLinuxType(long type)

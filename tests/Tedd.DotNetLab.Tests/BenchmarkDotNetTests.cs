@@ -8,6 +8,7 @@ using Xunit;
 
 namespace Tedd.DotNetLab.Tests;
 
+[Collection("MachineMeasurement")]
 public sealed class BenchmarkDotNetTests
 {
     private const string Report = """

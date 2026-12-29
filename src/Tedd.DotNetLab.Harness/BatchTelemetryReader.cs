@@ -8,6 +8,7 @@ internal sealed class BatchTelemetrySession : IDisposable
     private const nint WindowsCurrentThreadPseudoHandle = -2;
     private const int LinuxClockThreadCpuTimeId = 3;
     private const long LinuxSysPerfEventOpenX64 = 298;
+    private const long LinuxSysPerfEventOpenArm64 = 241;
     private const uint PerfTypeHardware = 0;
     private const uint PerfAttrSizeVer0 = 64;
     private const ulong PerfFormatGroup = 1UL << 3;
@@ -103,7 +104,7 @@ internal sealed class BatchTelemetrySession : IDisposable
     {
         this.captureThreadCounters = captureThreadCounters;
         if (!captureThreadCounters || !OperatingSystem.IsLinux() ||
-            RuntimeInformation.ProcessArchitecture != Architecture.X64 || linuxPmuUnavailable)
+            RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64) || linuxPmuUnavailable)
         {
             return;
         }
@@ -141,7 +142,10 @@ internal sealed class BatchTelemetrySession : IDisposable
             ReadFormat = PerfFormatGroup,
             Flags = groupFd < 0 ? PerfFlagsDisabledExcludeKernelHv : (1UL << 5) | (1UL << 6)
         };
-        nint fd = LinuxSyscallPerfOpen(LinuxSysPerfEventOpenX64, ref attr, 0, -1, groupFd, (nuint)PerfFlagFdCloexec);
+        long syscallNumber = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? LinuxSysPerfEventOpenArm64
+            : LinuxSysPerfEventOpenX64;
+        nint fd = LinuxSyscallPerfOpen(syscallNumber, ref attr, 0, -1, groupFd, (nuint)PerfFlagFdCloexec);
         return fd >= 0 && fd <= int.MaxValue ? (int)fd : -1;
     }
 

@@ -7,6 +7,7 @@ using Xunit;
 
 namespace Tedd.DotNetLab.Tests;
 
+[Collection("MachineMeasurement")]
 public sealed class LiveBenchmarkTests
 {
     private static readonly TargetIdentity Target=new("live-test",1,1,"live-test","10.0.15","x64");

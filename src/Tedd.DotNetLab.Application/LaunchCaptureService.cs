@@ -58,7 +58,7 @@ public sealed partial class LabService
             environment, effectiveTrigger, allowEarlyExit, extraProviders, killProcessOnCaptureEnd, maximumProcessLifetimeSeconds
         });
         string scopeId = "launch-cap-" + Wire.Hash(new { requestHash, idempotencyKey })[..24];
-        var leaseTarget = new TargetIdentity(scopeId, 0, 0, scopeId, RuntimeSupport.Current, "X64");
+        var leaseTarget = new TargetIdentity(scopeId, 0, 0, scopeId, RuntimeSupport.Current, RuntimeSupport.ProcessArchitectureName);
 
         return Start("launch_capture", leaseTarget, idempotencyKey, requestHash, async (op, cancellation) =>
         {
@@ -113,7 +113,7 @@ public sealed partial class LabService
 
                 long startTicks = ProcessIdentity.StartTimeUtcTicks(process);
                 string launchedTargetId = "target-" + Wire.Hash(new { pid = process.Id, start = startTicks })[..24];
-                var targetIdentity = new TargetIdentity(launchedTargetId, process.Id, startTicks, launchedTargetId, RuntimeSupport.Current, "X64");
+                var targetIdentity = new TargetIdentity(launchedTargetId, process.Id, startTicks, launchedTargetId, RuntimeSupport.Current, RuntimeSupport.ProcessArchitectureName);
 
                 stdoutPump = PumpBoundedLinesAsync(process.StandardOutput, stdoutBuf, stdoutMatcher, stdoutTriggerTcs, outputCancel.Token);
                 stderrPump = PumpBoundedLinesAsync(process.StandardError, stderrBuf, stdoutMatcher, stdoutTriggerTcs, outputCancel.Token);

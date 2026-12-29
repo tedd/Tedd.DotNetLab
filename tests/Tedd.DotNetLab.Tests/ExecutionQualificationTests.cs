@@ -120,7 +120,7 @@ public sealed class ExecutionQualificationTests
     {
         var handshake=Linux(); var target=handshake.Target; var runtime=handshake.Runtime!;
         target=defect switch { "epoch"=>target with { Epoch=1 },"runtime"=>target with { RuntimeVersion="5.0.17" },
-            "architecture"=>target with { Architecture="Arm64" },_=>target };
+            "architecture"=>target with { Architecture="X86" },_=>target };
         runtime=defect switch { "footprint_os"=>runtime with { OperatingSystemFamily="windows" },
             "footprint_arch"=>runtime with { Architecture="X86" },"native"=>runtime with { NativeProfilerPresent=true },
             "profiling"=>runtime with { ProfilingEnabled="1" },"hooks"=>runtime with { StartupHooks="external.dll" },
@@ -128,5 +128,28 @@ public sealed class ExecutionQualificationTests
         if(defect=="unknown_os") runtime=runtime with { OperatingSystemFamily=null };
         Assert.Equal("capability_unsupported",Assert.Throws<LabException>(()=>ExecutionQualification.Validate(ExecutionHostPlatform.Linux,
             handshake with { Target=target,Runtime=defect=="missing_footprint"?null:runtime },defect=="profile"?"targeted-probes":"quiet-validation",defect=="control")).Code);
+    }
+
+    [Fact,Case("UT-LINUX-ARM64-EXECUTION-SCOPE","FR-001,FR-032,FR-037,FR-070,FR-074","M7","Unit")]
+    public void LinuxArm64ManagedAndStartupNativeExecutionAreQualifiedWhileMismatchedArchitecturesAreRejected()
+    {
+        var arm64=new HarnessHandshake(new("target",1,2,"runtime","10.0.12","Arm64"),[],false,
+            Runtime:new("build",new Dictionary<string,string>(),"Raspberry Pi OS","Arm64",1000000000,false,false,"1","0","","",OperatingSystemFamily:"linux"));
+        ExecutionQualification.Validate(ExecutionHostPlatform.Linux,arm64,"quiet-validation",false);
+        ExecutionQualification.Validate(ExecutionHostPlatform.Linux,arm64,"cpu-diagnostic",false);
+
+        var mismatched=arm64 with { Runtime=arm64.Runtime! with { Architecture="X64" } };
+        Assert.Equal("capability_unsupported",Assert.Throws<LabException>(()=>
+            ExecutionQualification.Validate(ExecutionHostPlatform.Linux,mismatched,"quiet-validation",false)).Code);
+
+        var nativeTarget=arm64.Target with { Epoch=1 };
+        var nativeHarness=arm64 with { Target=nativeTarget,Runtime=arm64.Runtime! with { NativeProfilerPresent=true,ProfilingEnabled="1" } };
+        var nativeReply=new ProfilerHandshake(Wire.Version,nativeTarget.Id,nativeTarget.ProcessId,nativeTarget.StartTimeUtcTicks,"10.0.12","CoreCLR","arm64",1,
+            true,"fixture","ICorProfilerInfo12","experimental","experimental","experimental","experimental",InlinerHandling:"experimental");
+        ExecutionQualification.Validate(ExecutionHostPlatform.Linux,nativeHarness,"quiet-validation",true,nativeReply);
+
+        var mismatchedNative=nativeReply with { Architecture="x64" };
+        Assert.Equal("capability_unsupported",Assert.Throws<LabException>(()=>
+            ExecutionQualification.Validate(ExecutionHostPlatform.Linux,nativeHarness,"quiet-validation",true,mismatchedNative)).Code);
     }
 }

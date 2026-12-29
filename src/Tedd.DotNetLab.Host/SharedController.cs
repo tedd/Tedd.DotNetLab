@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -59,10 +60,13 @@ public static class SharedController
     // The OS abandons the mutex if the controller is killed, so a forced stop leaves no stale state.
     internal static string StartingName(string workspace)=>PipeName(workspace)+"-starting";
 
-    // ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED: a client connected and left
-    // before the server began to wait. Readiness probes and killed connectors do this normally.
-    private static bool ClientLeftBeforeAccept(IOException error)=>
-        OperatingSystem.IsWindows()&&(error.HResult&0xFFFF) is (109 or 232 or 233);
+    // ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED on Windows, or
+    // ECONNRESET / ECONNABORTED on Linux: a client connected and left before the
+    // server began to wait. Readiness probes and killed connectors do this normally.
+    private static bool ClientLeftBeforeAccept(Exception error)=>
+        error is IOException io&&OperatingSystem.IsWindows()&&(io.HResult&0xFFFF) is (109 or 232 or 233)
+        ||OperatingSystem.IsLinux()&&(error is SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted }
+            ||error is IOException { InnerException: SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted } });
 
     private static bool IsControllerLockHeld(string workspace)
     {
@@ -240,6 +244,12 @@ public static class SharedController
         var sessions=new List<Task>();
         int[] activeMcpSessions=[0];
         long lastHeartbeat=Stopwatch.GetTimestamp();
+        // Unix server streams share one listening socket. Retain an owner so
+        // a fast disconnect or idle check cannot unlink the endpoint between accepts.
+        using var listenerOwner=OperatingSystem.IsLinux()
+            ?new NamedPipeServerStream(name,PipeDirection.InOut,NamedPipeServerStream.MaxAllowedServerInstances,PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly)
+            :null;
         try
         {
             while(!cancellation.IsCancellationRequested)
@@ -269,7 +279,7 @@ public static class SharedController
                     }
                     continue;
                 }
-                catch(IOException error) when(ClientLeftBeforeAccept(error))
+                catch(Exception error) when(ClientLeftBeforeAccept(error))
                 {
                     pipe.Dispose(); ConnectionLog.Event("client_left_before_accept"); continue;
                 }
@@ -281,6 +291,7 @@ public static class SharedController
         catch(Exception error) { ConnectionLog.Event("controller_failed",error:error); throw; }
         finally
         {
+            listenerOwner?.Dispose();
             ConnectionLog.Event("controller_draining",new { sessions=Volatile.Read(ref activeMcpSessions[0]),active_operations=service.HasActiveOperations });
             await Task.WhenAll(sessions);
             ConnectionLog.Event("controller_stopped");

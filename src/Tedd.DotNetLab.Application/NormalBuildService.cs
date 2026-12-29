@@ -16,7 +16,7 @@ public sealed partial class LabService
     }
     private static bool FlatName(string name)=>Regex.IsMatch(name,@"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z")&&
         !name.Contains("..",StringComparison.Ordinal)&&!new[]{"CON","PRN","AUX","NUL","COM1","LPT1"}.Contains(name.Split('.')[0],StringComparer.OrdinalIgnoreCase);
-    private static string BuildHash(string entry,IReadOnlyList<BuildFile> files,string runtime)=>Wire.Hash(new { entry,files,runtime,architecture="X64" });
+    private static string BuildHash(string entry,IReadOnlyList<BuildFile> files,string runtime,string architecture)=>Wire.Hash(new { entry,files,runtime,architecture });
 
     public async Task<NormalBuild> RegisterNormalBuildAsync(string entryAssembly,IReadOnlyList<BuildFile> files)
     {
@@ -37,7 +37,8 @@ public sealed partial class LabService
         }
         catch(Exception error) when(error is JsonException or KeyNotFoundException or InvalidOperationException)
         { throw new LabException("invalid_build","Build runtime configuration is malformed."); }
-        var build=new NormalBuild(Wire.Id("build"),entryAssembly,canonical,BuildHash(entryAssembly,canonical,runtime),runtime,"X64");
+        string architecture=RuntimeSupport.ProcessArchitectureName;
+        var build=new NormalBuild(Wire.Id("build"),entryAssembly,canonical,BuildHash(entryAssembly,canonical,runtime,architecture),runtime,architecture);
         await ValidateBuildAsync(build,CancellationToken.None);
         Catalog.Put(build.Id,"normal_build",build);
         foreach(var file in canonical) Catalog.Pin(file.ArtifactId,"normal_build");
@@ -52,7 +53,8 @@ public sealed partial class LabService
     }
     private async Task<Dictionary<string,string>> ValidateBuildCoreAsync(NormalBuild build,CancellationToken cancellation)
     {
-        if(!RuntimeSupport.SupportsNormalBuild(build.RuntimeVersion)||build.Architecture!="X64"||build.ContentHash!=BuildHash(build.EntryAssembly,build.Files,build.RuntimeVersion))
+        if(!RuntimeSupport.SupportsNormalBuild(build.RuntimeVersion)||!RuntimeSupport.SupportsArchitecture(RuntimeSupport.OperatingSystemFamily,build.Architecture)||
+            build.ContentHash!=BuildHash(build.EntryAssembly,build.Files,build.RuntimeVersion,build.Architecture))
             throw new LabException("invalid_build","Build identity differs from its immutable manifest.");
         var paths=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         var assemblies=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);

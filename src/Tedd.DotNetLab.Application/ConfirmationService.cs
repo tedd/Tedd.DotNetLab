@@ -54,11 +54,15 @@ public sealed partial class LabService
         return plan;
     }
 
-    private TargetIdentity ConfirmationTarget(ConfirmationPlan plan)=>new(plan.Id,0,0,plan.Id,Record<NormalBuild>(plan.BaselineBuildId,"normal_build").RuntimeVersion,"X64");
+    private TargetIdentity ConfirmationTarget(ConfirmationPlan plan)
+    {
+        var baseline=Record<NormalBuild>(plan.BaselineBuildId,"normal_build");
+        return new(plan.Id,0,0,plan.Id,baseline.RuntimeVersion,baseline.Architecture);
+    }
     public Operation StartConfirmation(string planId,string idempotencyKey)
     {
         if(!RuntimeSupport.ControllerSupported)
-            throw new LabException("capability_unsupported","Owned normal-build confirmation requires a compatible Windows/Linux x64 controller runtime (.NET 10.0.12 or later).");
+            throw new LabException("capability_unsupported","Owned normal-build confirmation requires a compatible Windows x64 or Linux x64/arm64 controller runtime (.NET 10.0.12 or later).");
         var plan=Record<ConfirmationPlan>(planId,"confirmation_plan");
         if(plan.Experiment.MaximumDurationSeconds>Limits.MaximumDurationSeconds)
             throw new LabException("resource_limit","Confirmation exceeds this workspace's duration policy.");
@@ -247,7 +251,7 @@ public sealed partial class LabService
             long ticks=ProcessIdentity.StartTimeUtcTicks(process);
             string expectedId="target-"+Wire.Hash(new { pid=process.Id,start=ticks })[..24];
             if(ready.ProcessId!=process.Id||ready.StartTimeUtcTicks!=ticks||ready.Id!=expectedId||ready.Epoch!=0||
-                ready.RuntimeVersion!=resolvedRuntimeVersion||ready.Architecture!="X64")
+                ready.RuntimeVersion!=resolvedRuntimeVersion||!ready.Architecture.Equals(build.Architecture,StringComparison.OrdinalIgnoreCase))
                 throw new LabException("target_identity_changed","Owned process readiness differs from kernel process identity.");
             stdout=DrainOutputAsync(process.StandardOutput,outputCancellation.Token);
             handshake=await harness.HandshakeAsync(ready,startup.Token);
@@ -304,7 +308,7 @@ public sealed partial class LabService
     {
         if(handshake.Target!=expected||handshake.Tainted||handshake.ProbeHelper?.Active==true||handshake.Runtime is not { } runtime||
             !runtime.OwnedProcess||runtime.DebuggerAttached||runtime.NativeProfilerPresent||runtime.DiagnosticsEnabled!="0"||runtime.ProfilingEnabled!="0"||
-            runtime.StartupHooks!=""||runtime.AdditionalDependencies!=""||runtime.Architecture!="X64"||runtime.StopwatchFrequency<=0||
+            runtime.StartupHooks!=""||runtime.AdditionalDependencies!=""||!runtime.Architecture.Equals(build.Architecture,StringComparison.OrdinalIgnoreCase)||runtime.StopwatchFrequency<=0||
             runtime.OperatingSystemFamily!=(OperatingSystem.IsWindows()?"windows":"linux"))
             throw new LabException("observer_mismatch","Confirmation requires a verified quiet normal runtime with diagnostics, debugger, and native profiler absent.");
         var hashes=build.Files.Where(f=>f.Name.EndsWith(".dll",StringComparison.Ordinal))

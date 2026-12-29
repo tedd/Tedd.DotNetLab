@@ -45,6 +45,7 @@ internal sealed class SelfUpdaterEnvironment
     public string? AssemblyLocation { get; init; }
     public int? CurrentProcessId { get; init; }
     public bool? IsWindows { get; init; }
+    public Architecture? ProcessArchitecture { get; init; }
     public bool? IsInputRedirected { get; init; }
     public TextReader? Input { get; init; }
     public TextWriter? StatusOutput { get; init; }
@@ -71,6 +72,7 @@ public static class SelfUpdater
     {
         var options = ParseOptions(args);
         bool isWindows = env.IsWindows ?? OperatingSystem.IsWindows();
+        Architecture architecture = env.ProcessArchitecture ?? RuntimeInformation.ProcessArchitecture;
         string installedVersion = env.InstalledVersion ?? ReleaseUpdates.InstalledVersion;
         int currentPid = env.CurrentProcessId ?? Environment.ProcessId;
         TextReader input = env.Input ?? Console.In;
@@ -85,14 +87,14 @@ public static class SelfUpdater
         if (env.HttpClient is not null)
         {
             return await ExecuteAsync(
-                options, installation, installedVersion, currentPid, isWindows, isInputRedirected,
+                options, installation, installedVersion, currentPid, isWindows, architecture, isInputRedirected,
                 input, status, env.HttpClient, findProcesses, killProcess,
                 env.ScheduleDeferredCleanup, env.RunDotnetToolUpdate, cancellation);
         }
 
         using var httpClient = CreateHttpClient();
         return await ExecuteAsync(
-            options, installation, installedVersion, currentPid, isWindows, isInputRedirected,
+            options, installation, installedVersion, currentPid, isWindows, architecture, isInputRedirected,
             input, status, httpClient, findProcesses, killProcess,
             env.ScheduleDeferredCleanup, env.RunDotnetToolUpdate, cancellation);
     }
@@ -190,6 +192,7 @@ public static class SelfUpdater
         string installedVersion,
         int currentPid,
         bool isWindows,
+        Architecture architecture,
         bool isInputRedirected,
         TextReader input,
         TextWriter status,
@@ -272,7 +275,7 @@ public static class SelfUpdater
                 Reason: "updated", StoppedProcessIds: stoppedPids, RunningInstances: [], CleanupDeferred: false);
         }
 
-        var asset = SelectPlatformAsset(release, isWindows);
+        var asset = SelectPlatformAsset(release, isWindows, architecture);
         CleanupStaleStagingDirectories(installation.InstallDir);
 
         string stagingRoot = CreateStagingDirectory(installation.InstallDir);
@@ -809,16 +812,17 @@ public static class SelfUpdater
     private static string NormalizeTag(string version) =>
         version.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? "v" + version[1..] : "v" + version;
 
-    private static GitHubAsset SelectPlatformAsset(GitHubRelease release, bool isWindows)
+    private static GitHubAsset SelectPlatformAsset(GitHubRelease release, bool isWindows, Architecture architecture)
     {
+        string linuxRid = architecture == Architecture.Arm64 ? "linux-arm64" : "linux-x64";
         GitHubAsset? asset = isWindows
             ? release.Assets.FirstOrDefault(a => a.Name.EndsWith("windows-x64.zip", StringComparison.OrdinalIgnoreCase))
-            : release.Assets.FirstOrDefault(a => a.Name.EndsWith("linux-x64.tar.gz", StringComparison.OrdinalIgnoreCase))
-              ?? release.Assets.FirstOrDefault(a => a.Name.EndsWith("linux-x64.zip", StringComparison.OrdinalIgnoreCase));
+            : release.Assets.FirstOrDefault(a => a.Name.EndsWith(linuxRid + ".tar.gz", StringComparison.OrdinalIgnoreCase))
+              ?? release.Assets.FirstOrDefault(a => a.Name.EndsWith(linuxRid + ".zip", StringComparison.OrdinalIgnoreCase));
 
         if (asset is null)
         {
-            string expected = isWindows ? "*-windows-x64.zip" : "*-linux-x64.tar.gz";
+            string expected = isWindows ? "*-windows-x64.zip" : $"*-{linuxRid}.tar.gz";
             throw new LabException("update_unavailable", $"Release '{release.TagName}' does not contain a '{expected}' asset.");
         }
 

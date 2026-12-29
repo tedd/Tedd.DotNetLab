@@ -53,7 +53,7 @@ public sealed partial class LabService
         string? repository = null)
     {
         if (!RuntimeSupport.ControllerSupported)
-            throw new LabException("capability_unsupported", "Build comparison requires a compatible Windows/Linux x64 controller runtime.");
+            throw new LabException("capability_unsupported", "Build comparison requires a compatible Windows x64 or Linux x64/arm64 controller runtime.");
         ValidateLoadMode(expectedLoad, allowConcurrent);
         if (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > 128)
             throw new LabException("invalid_request", "Field 'idempotency_key' must be 1..128 characters.");
@@ -107,7 +107,7 @@ public sealed partial class LabService
             seed, maximumDurationSeconds, expectedLoad, allowConcurrent, effectiveGate, effectiveWarmup, normalizedRepo
         });
         string scopeId = "build-cmp-" + Wire.Hash(new { requestHash, idempotencyKey })[..24];
-        var leaseTarget = new TargetIdentity(scopeId, 0, 0, scopeId, RuntimeSupport.Current, "X64");
+        var leaseTarget = new TargetIdentity(scopeId, 0, 0, scopeId, RuntimeSupport.Current, RuntimeSupport.ProcessArchitectureName);
 
         return Start("compare_builds", leaseTarget, idempotencyKey, requestHash, async (op, cancellation) =>
         {

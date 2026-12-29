@@ -24,7 +24,9 @@ public sealed class CompatibilityReportTests
         Assert.Equal(expected.Count,pins.Packages.Count); foreach(var item in expected) Assert.Equal(item.Value,pins.Packages[item.Key]);
     }
     [Theory,InlineData("windows","x64","10.0.12","coreclr",true),InlineData("linux","x64","10.0.12","coreclr",true),
+        InlineData("linux","arm64","10.0.12","coreclr",true),InlineData("linux","arm64","11.0.0-rc.2.26504.105","coreclr",true),
         InlineData("windows","arm64","10.0.12","coreclr",false),InlineData("windows","x86","10.0.12","coreclr",false),
+        InlineData("linux","x86","10.0.12","coreclr",false),InlineData("macos","arm64","10.0.12","coreclr",false),
         InlineData("macos","x64","10.0.12","coreclr",false),InlineData("windows","x64","10.0.13","coreclr",true),
         InlineData("windows","x64","11.0.0-rc.2.26504.105","coreclr",true),InlineData("windows","x64","11.0.0","coreclr",true),
         InlineData("linux","x64","11.0.0-rc.2.26504.105","coreclr",true),InlineData("windows","x64","12.0.0","coreclr",true),
@@ -49,8 +51,14 @@ public sealed class CompatibilityReportTests
     {
         var report=CompatibilityReports.Create(ProfilerTests.ProfilerPath);
         Assert.False(report.PermissionsGranted); Assert.False(report.FullPlatformCertification); Assert.Null(report.Target);
-        var windows=Assert.Single(report.Platforms,item=>item.OperatingSystem=="windows"&&item.RuntimeVersion==RuntimeSupport.Net10); var linux=Assert.Single(report.Platforms,item=>item.OperatingSystem=="linux");
+        var windows=Assert.Single(report.Platforms,item=>item.OperatingSystem=="windows"&&item.RuntimeVersion==RuntimeSupport.Net10);
+        var linux=Assert.Single(report.Platforms,item=>item.OperatingSystem=="linux"&&item.Architecture=="x64");
+        var linuxArm64=Assert.Single(report.Platforms,item=>item.OperatingSystem=="linux"&&item.Architecture=="arm64");
         Assert.Equal("10.0.12",windows.RuntimeVersion); Assert.Equal("x64",windows.Architecture);
+        Assert.Equal("10.0.12",linuxArm64.RuntimeVersion); Assert.Equal("arm64",linuxArm64.Architecture);
+        Assert.Equal(CapabilityState.Supported,Assert.Single(linuxArm64.Features,item=>item.Name=="eventpipe").State);
+        Assert.Equal(CapabilityState.Supported,Assert.Single(linuxArm64.Features,item=>item.Name=="native_startup").State);
+        Assert.Equal(CapabilityState.Unsupported,Assert.Single(linuxArm64.Features,item=>item.Name=="native_attach").State);
         Assert.Equal(CapabilityState.Supported,Assert.Single(windows.Features,item=>item.Name=="native_attach").State);
         Assert.Equal(CapabilityState.Unsupported,Assert.Single(linux.Features,item=>item.Name=="native_attach").State);
         Assert.Equal(CapabilityState.Unsupported,Assert.Single(windows.Features,item=>item.Name=="attach_probes").State);

@@ -377,6 +377,10 @@ public static class JitDisasmParser
             {
                 prologInstCount++;
                 if (prologInstCount > 48 || StartsWithMnemonic(inst, "call") ||
+                    StartsWithMnemonic(inst, "bl") || StartsWithMnemonic(inst, "blr") ||
+                    StartsWithMnemonic(inst, "cbz") || StartsWithMnemonic(inst, "cbnz") ||
+                    StartsWithMnemonic(inst, "tbz") || StartsWithMnemonic(inst, "tbnz") ||
+                    inst.StartsWith("b.", StringComparison.OrdinalIgnoreCase) ||
                     (inst[0] == 'j' && inst.Length > 2 && char.IsAsciiLetter(inst[1])))
                 {
                     inProlog = false;
@@ -418,7 +422,9 @@ public static class JitDisasmParser
             {
                 ReadOnlySpan<char> afterBracket = inst[bracket..];
                 if (afterBracket.Contains("[rsp", StringComparison.OrdinalIgnoreCase) ||
-                    afterBracket.Contains("[rbp", StringComparison.OrdinalIgnoreCase))
+                    afterBracket.Contains("[rbp", StringComparison.OrdinalIgnoreCase) ||
+                    afterBracket.Contains("[sp", StringComparison.OrdinalIgnoreCase) ||
+                    afterBracket.Contains("[fp", StringComparison.OrdinalIgnoreCase))
                     stackRefs++;
             }
 
@@ -444,7 +450,7 @@ public static class JitDisasmParser
             if (line.Contains("Object:GetType", StringComparison.Ordinal))
                 getTypeCalls++;
 
-            if (StartsWithMnemonic(inst, "movsxd"))
+            if (StartsWithMnemonic(inst, "movsxd") || StartsWithMnemonic(inst, "sxtw"))
                 signExtendIndices++;
             if (StartsWithMnemonic(inst, "vzeroupper"))
                 vzeroupperCount++;
@@ -454,6 +460,14 @@ public static class JitDisasmParser
                     indirectCalls++;
                 else
                     directCalls++;
+            }
+            else if (StartsWithMnemonic(inst, "bl"))
+            {
+                directCalls++;
+            }
+            else if (StartsWithMnemonic(inst, "blr"))
+            {
+                indirectCalls++;
             }
 
             if (ContainsSimdRegister(inst))
@@ -608,11 +622,25 @@ public static class JitDisasmParser
             int pos = idx + 3;
             if (pos >= line.Length || !char.IsWhiteSpace(line[pos])) continue;
             while (pos < line.Length && char.IsWhiteSpace(line[pos])) pos++;
-            if (!line[pos..].StartsWith("rsp,", StringComparison.Ordinal)) continue;
-            pos += 4;
+            if (line[pos..].StartsWith("rsp,", StringComparison.Ordinal))
+            {
+                pos += 4;
+            }
+            else if (line[pos..].StartsWith("sp,", StringComparison.Ordinal))
+            {
+                pos += 3;
+                while (pos < line.Length && char.IsWhiteSpace(line[pos])) pos++;
+                if (!line[pos..].StartsWith("sp,", StringComparison.Ordinal)) continue;
+                pos += 3;
+            }
+            else
+            {
+                continue;
+            }
             while (pos < line.Length && char.IsWhiteSpace(line[pos])) pos++;
+            if (pos < line.Length && line[pos] == '#') pos++;
             if (pos >= line.Length) return false;
-            if (pos + 2 < line.Length && line[pos] == '0' && line[pos + 1] == 'x')
+            if (pos + 2 < line.Length && line[pos] == '0' && (line[pos + 1] == 'x' || line[pos + 1] == 'X'))
             {
                 pos += 2;
                 int start = pos;
@@ -637,12 +665,12 @@ public static class JitDisasmParser
         while (searchFrom < line.Length)
         {
             int rel = line[searchFrom..].IndexOfAny(SimdPrefixSearch);
-            if (rel < 0) return false;
+            if (rel < 0) break;
             int idx = searchFrom + rel;
             searchFrom = idx + 3;
             if (idx > 0 && IsWordChar(line[idx - 1])) continue;
             int pos = idx + 3;
-            if (pos >= line.Length) return false;
+            if (pos >= line.Length) break;
             char d1 = line[pos];
             if (!char.IsAsciiDigit(d1)) continue;
             pos++;
@@ -656,6 +684,32 @@ public static class JitDisasmParser
             if (pos == line.Length || !IsWordChar(line[pos]))
                 return true;
         }
+        // ARM64 NEON / AdvSIMD registers: v0.4s..v31.16b (lane-qualified) or q0..q31 (128-bit vector)
+        for (int i = 0; i < line.Length - 1; i++)
+        {
+            char c = line[i];
+            if (c is not ('v' or 'V' or 'q' or 'Q')) continue;
+            if (i > 0 && IsWordChar(line[i - 1])) continue;
+            int pos = i + 1;
+            char d1 = line[pos];
+            if (!char.IsAsciiDigit(d1)) continue;
+            pos++;
+            if (pos < line.Length && char.IsAsciiDigit(line[pos]))
+            {
+                char d2 = line[pos];
+                bool validTwoDigit = (d1 is '1' or '2') || (d1 == '3' && d2 is '0' or '1');
+                if (!validTwoDigit) continue;
+                pos++;
+            }
+            if (c is 'v' or 'V')
+            {
+                if (pos < line.Length && line[pos] == '.') return true;
+            }
+            else if (pos == line.Length || !IsWordChar(line[pos]))
+            {
+                return true;
+            }
+        }
         return false;
     }
 }
@@ -668,7 +722,7 @@ public sealed partial class LabService
         IReadOnlyList<string>? commandArgs = null, string? workingDirectory = null)
     {
         if (!RuntimeSupport.ControllerSupported)
-            throw new LabException("capability_unsupported", "JIT disassembly requires a compatible Windows/Linux x64 controller runtime.");
+            throw new LabException("capability_unsupported", "JIT disassembly requires a compatible Windows x64 or Linux x64/arm64 controller runtime.");
         ValidateJitMethodFilter(methodFilter);
         if (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > 128)
             throw new LabException("invalid_request", "Field 'idempotency_key' must be 1..128 characters.");
@@ -700,7 +754,7 @@ public sealed partial class LabService
             operations, warmupBatches, tieredPgo, maximumDurationSeconds, requireTier1, commandArgs, workingDirectory
         });
         string leaseScope = "jit-disasm-" + Wire.Hash(new { scope = build?.Id ?? verifiedDll, requestHash, idempotencyKey })[..24];
-        var leaseTarget = new TargetIdentity(leaseScope, 0, 0, leaseScope, build?.RuntimeVersion ?? RuntimeSupport.Current, "X64");
+        var leaseTarget = new TargetIdentity(leaseScope, 0, 0, leaseScope, build?.RuntimeVersion ?? RuntimeSupport.Current, RuntimeSupport.ProcessArchitectureName);
 
         return Start("jit_disasm", leaseTarget, idempotencyKey, requestHash, async (op, cancellation) =>
         {
@@ -726,7 +780,7 @@ public sealed partial class LabService
         int maximumDurationSeconds = 120, string? workingDirectory = null)
     {
         if (!RuntimeSupport.ControllerSupported)
-            throw new LabException("capability_unsupported", "JIT disassembly comparison requires a compatible Windows/Linux x64 controller runtime.");
+            throw new LabException("capability_unsupported", "JIT disassembly comparison requires a compatible Windows x64 or Linux x64/arm64 controller runtime.");
         ValidateJitMethodFilter(methodFilter);
         if (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > 128)
             throw new LabException("invalid_request", "Field 'idempotency_key' must be 1..128 characters.");
@@ -754,7 +808,7 @@ public sealed partial class LabService
             operations, warmupBatches, tieredPgo, requireTier1, maximumDurationSeconds, workingDirectory
         });
         string leaseScope = "jit-diff-" + Wire.Hash(new { requestHash, idempotencyKey })[..24];
-        var leaseTarget = new TargetIdentity(leaseScope, 0, 0, leaseScope, RuntimeSupport.Current, "X64");
+        var leaseTarget = new TargetIdentity(leaseScope, 0, 0, leaseScope, RuntimeSupport.Current, RuntimeSupport.ProcessArchitectureName);
 
         return Start("compare_jit_disasm", leaseTarget, idempotencyKey, requestHash, async (op, cancellation) =>
         {
@@ -825,7 +879,7 @@ public sealed partial class LabService
 
         return new JitDisasmResult(
             Wire.Id("jit-disasm"), methodFilter, scenarioId ?? "cli", variant ?? "cli",
-            attempt.ResolvedRuntime, "X64", tieredPgo, artifact.Id,
+            attempt.ResolvedRuntime, RuntimeSupport.ProcessArchitectureName, tieredPgo, artifact.Id,
             attempt.Methods.Count, attempt.Methods, DateTimeOffset.UtcNow,
             BuildId: build?.Id,
             EntryAssemblyHash: attempt.EntryAssemblyHash,

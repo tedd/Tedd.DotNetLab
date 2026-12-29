@@ -46,7 +46,7 @@ public sealed class TraceWorkerClient(string? workerAssemblyPath=null,IReadOnlyL
         if(File.Exists(output)) throw new LabException("invalid_path","Trace worker output must be a fresh controller-owned name.");
         string? scratch=request.Kind=="stacks"?Path.Combine(Path.GetDirectoryName(output)!,"stack-conversion-"+Path.GetFileNameWithoutExtension(output)):null;
         if(scratch is not null&&Directory.Exists(scratch)) throw new LabException("invalid_path","Stack scratch must be a fresh worker-owned directory.");
-        if(!(OperatingSystem.IsWindows()||OperatingSystem.IsLinux())||RuntimeInformation.ProcessArchitecture!=Architecture.X64)
+        if(!RuntimeSupport.SupportsArchitecture(RuntimeSupport.OperatingSystemFamily,RuntimeInformation.ProcessArchitecture))
             throw new LabException("capability_unsupported","Isolated trace parser containment requires separately qualified OS support.");
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation,stopping.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(request.Policy.MaximumDurationSeconds));

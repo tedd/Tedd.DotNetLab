@@ -5,6 +5,10 @@ using Xunit;
 
 namespace Tedd.DotNetLab.Tests;
 
+[CollectionDefinition("MachineMeasurement",DisableParallelization=true)]
+public sealed class MachineMeasurementCollection;
+
+[Collection("MachineMeasurement")]
 public sealed class MachineMeasurementTests
 {
     [Fact,Case("IT-MACHINE-MUTEX-001","FR-004,FR-015","M1","Integration")]

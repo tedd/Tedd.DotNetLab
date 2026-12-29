@@ -1,6 +1,7 @@
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Tedd.DotNetLab.Contracts;
@@ -255,6 +256,7 @@ public sealed class SelfUpdaterTests
             InstalledVersion = "1.5.0",
             AssemblyLocation = Path.Combine(installDir, "Tedd.DotNetLab.Host.dll"),
             IsWindows = false,
+            ProcessArchitecture = Architecture.X64,
             IsInputRedirected = true,
             Input = new StringReader(""),
             StatusOutput = new StringWriter(),
@@ -266,6 +268,41 @@ public sealed class SelfUpdaterTests
         Assert.True(result.Updated);
         Assert.Equal([9001], result.StoppedProcessIds);
         Assert.Equal("new-linux-host-v1.6.0", await File.ReadAllTextAsync(Path.Combine(installDir, "Tedd.DotNetLab.Host.dll")));
+    }
+
+    [Fact]
+    public async Task Update_LinuxArm64_SelectsArm64ArchiveAndUpgrades()
+    {
+        using var workspace = new TestWorkspace();
+        string installDir = Path.Combine(workspace.Root, "bin");
+        Directory.CreateDirectory(installDir);
+        await File.WriteAllTextAsync(Path.Combine(installDir, "Tedd.DotNetLab.Host.dll"), "old-host");
+
+        byte[] tarGzBytes = CreateTarGzBytes(new Dictionary<string, string>
+        {
+            ["Tedd.DotNetLab.Host.dll"] = "new-linux-arm64-host-v1.7.3"
+        });
+        string tarHash = Convert.ToHexStringLower(SHA256.HashData(tarGzBytes));
+
+        using var client = CreateReleaseHttpClient("v1.7.3", "Tedd.DotNetLab-1.7.3-linux-arm64.tar.gz", tarGzBytes, assetDigest: "sha256:" + tarHash);
+
+        var result = await SelfUpdater.RunAsync(["update", "--yes"], new SelfUpdaterEnvironment
+        {
+            HttpClient = client,
+            InstalledVersion = "1.7.2",
+            AssemblyLocation = Path.Combine(installDir, "Tedd.DotNetLab.Host.dll"),
+            IsWindows = false,
+            ProcessArchitecture = Architecture.Arm64,
+            IsInputRedirected = true,
+            Input = new StringReader(""),
+            StatusOutput = new StringWriter(),
+            FindRunningInstances = (_, _) => [],
+            KillProcess = _ => false
+        });
+
+        Assert.Equal("ok", result.Status);
+        Assert.True(result.Updated);
+        Assert.Equal("new-linux-arm64-host-v1.7.3", await File.ReadAllTextAsync(Path.Combine(installDir, "Tedd.DotNetLab.Host.dll")));
     }
 
     [Fact]

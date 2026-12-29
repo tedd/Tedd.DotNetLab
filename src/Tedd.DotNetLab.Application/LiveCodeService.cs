@@ -20,13 +20,14 @@ public sealed partial class LabService
             reply.StartTimeUtcTicks!=target.Identity.StartTimeUtcTicks)
             throw new LabException("target_identity_changed","Profiler handshake identity differs.");
         bool attached=VerifiedWindowsAttach(reply);
-        bool supported=RuntimeSupport.HostSupported&&RuntimeSupport.Supports(reply.Runtime)&&reply.Architecture=="x64"&&
+        bool supported=RuntimeSupport.HostSupported&&RuntimeSupport.Supports(reply.Runtime)&&
+            RuntimeSupport.SupportsArchitecture(RuntimeSupport.OperatingSystemFamily,reply.Architecture)&&
             reply.Interface=="ICorProfilerInfo12"&&reply.Workspace==Catalog.Root&&(reply.Startup||attached)&&reply.NativeInspection=="experimental";
         var capabilities=new Dictionary<string,Capability>(target.Capabilities)
         {
             ["native_inspection"]=new(supported?CapabilityState.Supported:CapabilityState.Unsupported,
                 supported?attached?"Pinned Windows x64 attached profiler with completed callback activation; noncollectible nongeneric methods only.":
-                    "Pinned Windows/Linux x64 startup profiler; noncollectible nongeneric methods only.":"Profiler is outside the live-inspection qualification matrix.")
+                    "Pinned Windows x64 / Linux x64/arm64 startup profiler; noncollectible nongeneric methods only.":"Profiler is outside the live-inspection qualification matrix.")
         };
         bool mutation=supported&&reply.Rejit=="experimental"&&reply.Restore=="experimental"&&
             (reply.Startup&&reply.InlinerHandling=="experimental"||attached&&reply.InlinerHandling=="verified_noinline_only");

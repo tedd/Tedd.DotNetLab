@@ -64,6 +64,27 @@ jobs:
           name: native-linux-x64
           path: ${{ runner.temp }}/dotnetlab-build/native/Tedd.DotNetLab.Profiler.so
 
+  native-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build libssl-dev
+
+      - name: Build and test native Linux ARM64 CoreCLR profiler
+        run: |
+          cmake -S native -B "${{ runner.temp }}/dotnetlab-build/native" -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
+          cmake --build "${{ runner.temp }}/dotnetlab-build/native"
+          ctest --test-dir "${{ runner.temp }}/dotnetlab-build/native" --output-on-failure
+
+      - name: Upload Linux ARM64 native profiler
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-arm64
+          path: ${{ runner.temp }}/dotnetlab-build/native/Tedd.DotNetLab.Profiler.so
+
   build-test-pack:
     needs: [native-windows-x64, native-linux-x64]
     runs-on: windows-latest
@@ -79,6 +100,7 @@ jobs:
       - name: Stage native profilers
         uses: actions/download-artifact@v4
         with:
+          pattern: native-*-x64
           path: ${{ runner.temp }}/dotnetlab-build/native
           merge-multiple: true
 
@@ -95,7 +117,7 @@ jobs:
           DOTNETLAB_TEST_BUILD_ROOT: ${{ runner.temp }}/dotnetlab-build
           DOTNET_ROLL_FORWARD: LatestPatch
         run: |
-          dotnet test tests/Tedd.DotNetLab.Tests/Tedd.DotNetLab.Tests.csproj -c Release --no-build "-p:DotNetLabBuildRoot=${{ runner.temp }}/dotnetlab-build" --filter "FullyQualifiedName~InstallerTests|FullyQualifiedName~SkillContractTests|FullyQualifiedName~ControllerRuntimeTests|FullyQualifiedName~SharedControllerStartupTests|FullyQualifiedName~CompatibilityReportTests|FullyQualifiedName~FoundationTests|FullyQualifiedName~BenchmarkDotNetTests|FullyQualifiedName~LiveBenchmarkTests|FullyQualifiedName~Tests.MeasurementAnalysis.|FullyQualifiedName~McpTests.DefaultSchemasExcludeMaintenanceWhileCliWireContractsRemainAvailable"
+          dotnet test tests/Tedd.DotNetLab.Tests/Tedd.DotNetLab.Tests.csproj -c Release --no-build "-p:DotNetLabBuildRoot=${{ runner.temp }}/dotnetlab-build" --filter "FullyQualifiedName~Arm64SupportTests|FullyQualifiedName~ExecutionQualificationTests|FullyQualifiedName~SelfUpdaterTests|FullyQualifiedName~MachineMutexTests|FullyQualifiedName~MachineMeasurementTests|FullyQualifiedName~InstallerTests|FullyQualifiedName~SkillContractTests|FullyQualifiedName~ControllerRuntimeTests|FullyQualifiedName~SharedControllerStartupTests|FullyQualifiedName~CompatibilityReportTests|FullyQualifiedName~FoundationTests|FullyQualifiedName~BenchmarkDotNetTests|FullyQualifiedName~LiveBenchmarkTests|FullyQualifiedName~Tests.MeasurementAnalysis.|FullyQualifiedName~McpTests.DefaultSchemasExcludeMaintenanceWhileCliWireContractsRemainAvailable"
 
       - name: Pack NuGet packages (.nupkg & .snupkg)
         shell: pwsh
@@ -113,3 +135,141 @@ jobs:
           path: |
             ${{ runner.temp }}/nupkgs/*.nupkg
             ${{ runner.temp }}/nupkgs/*.snupkg
+
+  test-linux-x64:
+    needs: [native-linux-x64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Stage Linux native profiler
+        uses: actions/download-artifact@v4
+        with:
+          name: native-linux-x64
+          path: ${{ runner.temp }}/dotnetlab-build/native
+
+      - name: Restore and build solution
+        run: |
+          set -euo pipefail
+          BUILD_ROOT="${{ runner.temp }}/dotnetlab-build"
+          dotnet restore Tedd.DotNetLab.sln --locked-mode "-p:DotNetLabBuildRoot=$BUILD_ROOT"
+          dotnet build Tedd.DotNetLab.sln -c Release --no-restore "-p:DotNetLabBuildRoot=$BUILD_ROOT"
+
+      - name: Run Linux verification tests
+        env:
+          DOTNETLAB_TEST_BUILD_ROOT: ${{ runner.temp }}/dotnetlab-build
+          DOTNET_ROLL_FORWARD: LatestPatch
+        run: |
+          dotnet test tests/Tedd.DotNetLab.Tests/Tedd.DotNetLab.Tests.csproj -c Release --no-build "-p:DotNetLabBuildRoot=${{ runner.temp }}/dotnetlab-build" --filter "FullyQualifiedName~Arm64SupportTests|FullyQualifiedName~ExecutionQualificationTests|FullyQualifiedName~SelfUpdaterTests|FullyQualifiedName~MachineMutexTests|FullyQualifiedName~MachineMeasurementTests|FullyQualifiedName~SharedControllerStartupTests|FullyQualifiedName~ControllerRuntimeTests|FullyQualifiedName~ConnectionLoggingTests|FullyQualifiedName~CliOperationLifetimeTests|FullyQualifiedName~FeedbackImprovementsTests.DiscoverLockStatus_ReportsOsMutexAndWaitsUntilReleased|FullyQualifiedName~InstallerTests|FullyQualifiedName~SkillContractTests|FullyQualifiedName~FoundationTests|FullyQualifiedName~Tests.MeasurementAnalysis.|FullyQualifiedName~McpTests.DefaultSchemasExcludeMaintenanceWhileCliWireContractsRemainAvailable"
+
+      - name: Cold and warm Linux CLI smoke tests
+        env:
+          DOTNET_ROLL_FORWARD: LatestPatch
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          HOST_DLL="${{ runner.temp }}/dotnetlab-build/bin/Tedd.DotNetLab.Host/Release/net10.0/Tedd.DotNetLab.Host.dll"
+          SMOKE_WS="${{ runner.temp }}/dotnetlab-ci-cli-smoke"
+          rm -rf "$SMOKE_WS"
+          mkdir -p "$SMOKE_WS"
+
+          COLD_OUT="$(dotnet --roll-forward Major "$HOST_DLL" call "$SMOKE_WS" lab.discover --request '{"action":"workspace"}')"
+          printf '%s\n' "$COLD_OUT"
+          grep -q '"status":"ok"' <<< "$COLD_OUT"
+
+          CTRL_LOGS=("$SMOKE_WS"/logs/shared-controller-*.jsonl)
+          test "${#CTRL_LOGS[@]}" -eq 1
+          test -f "${CTRL_LOGS[0]}"
+
+          WARM_OUT="$(dotnet --roll-forward Major "$HOST_DLL" call "$SMOKE_WS" lab.discover --request '{"action":"lock_status"}')"
+          printf '%s\n' "$WARM_OUT"
+          grep -q '"status":"ok"' <<< "$WARM_OUT"
+          grep -q '"available":true' <<< "$WARM_OUT"
+
+          CTRL_LOGS_AFTER=("$SMOKE_WS"/logs/shared-controller-*.jsonl)
+          test "${#CTRL_LOGS_AFTER[@]}" -eq 1
+          test "${CTRL_LOGS_AFTER[0]}" = "${CTRL_LOGS[0]}"
+
+          for _ in $(seq 1 40); do
+            if grep -q '"event":"process_exit"' "${CTRL_LOGS[0]}"; then
+              break
+            fi
+            sleep 0.5
+          done
+          grep -q '"event":"controller_idle_exit"' "${CTRL_LOGS[0]}"
+          grep -q '"event":"process_exit"' "${CTRL_LOGS[0]}"
+
+  test-linux-arm64:
+    needs: [native-linux-arm64]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Stage Linux ARM64 native profiler
+        uses: actions/download-artifact@v4
+        with:
+          name: native-linux-arm64
+          path: ${{ runner.temp }}/dotnetlab-build/native
+
+      - name: Restore and build solution
+        run: |
+          set -euo pipefail
+          BUILD_ROOT="${{ runner.temp }}/dotnetlab-build"
+          dotnet restore Tedd.DotNetLab.sln --locked-mode "-p:DotNetLabBuildRoot=$BUILD_ROOT"
+          dotnet build Tedd.DotNetLab.sln -c Release --no-restore "-p:DotNetLabBuildRoot=$BUILD_ROOT"
+
+      - name: Run Linux ARM64 verification tests
+        env:
+          DOTNETLAB_TEST_BUILD_ROOT: ${{ runner.temp }}/dotnetlab-build
+          DOTNET_ROLL_FORWARD: LatestPatch
+        run: |
+          dotnet test tests/Tedd.DotNetLab.Tests/Tedd.DotNetLab.Tests.csproj -c Release --no-build "-p:DotNetLabBuildRoot=${{ runner.temp }}/dotnetlab-build" --filter "FullyQualifiedName~Arm64SupportTests|FullyQualifiedName~ExecutionQualificationTests|FullyQualifiedName~SelfUpdaterTests|FullyQualifiedName~MachineMutexTests|FullyQualifiedName~MachineMeasurementTests|FullyQualifiedName~SharedControllerStartupTests|FullyQualifiedName~ControllerRuntimeTests|FullyQualifiedName~ConnectionLoggingTests|FullyQualifiedName~CliOperationLifetimeTests|FullyQualifiedName~FeedbackImprovementsTests.DiscoverLockStatus_ReportsOsMutexAndWaitsUntilReleased|FullyQualifiedName~InstallerTests|FullyQualifiedName~SkillContractTests|FullyQualifiedName~FoundationTests|FullyQualifiedName~Tests.MeasurementAnalysis.|FullyQualifiedName~McpTests.DefaultSchemasExcludeMaintenanceWhileCliWireContractsRemainAvailable"
+
+      - name: Cold and warm Linux ARM64 CLI smoke tests
+        env:
+          DOTNET_ROLL_FORWARD: LatestPatch
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          HOST_DLL="${{ runner.temp }}/dotnetlab-build/bin/Tedd.DotNetLab.Host/Release/net10.0/Tedd.DotNetLab.Host.dll"
+          SMOKE_WS="${{ runner.temp }}/dotnetlab-ci-cli-smoke"
+          rm -rf "$SMOKE_WS"
+          mkdir -p "$SMOKE_WS"
+
+          COLD_OUT="$(dotnet --roll-forward Major "$HOST_DLL" call "$SMOKE_WS" lab.discover --request '{"action":"workspace"}')"
+          printf '%s\n' "$COLD_OUT"
+          grep -q '"status":"ok"' <<< "$COLD_OUT"
+
+          CTRL_LOGS=("$SMOKE_WS"/logs/shared-controller-*.jsonl)
+          test "${#CTRL_LOGS[@]}" -eq 1
+          test -f "${CTRL_LOGS[0]}"
+
+          WARM_OUT="$(dotnet --roll-forward Major "$HOST_DLL" call "$SMOKE_WS" lab.discover --request '{"action":"lock_status"}')"
+          printf '%s\n' "$WARM_OUT"
+          grep -q '"status":"ok"' <<< "$WARM_OUT"
+          grep -q '"available":true' <<< "$WARM_OUT"
+
+          CTRL_LOGS_AFTER=("$SMOKE_WS"/logs/shared-controller-*.jsonl)
+          test "${#CTRL_LOGS_AFTER[@]}" -eq 1
+          test "${CTRL_LOGS_AFTER[0]}" = "${CTRL_LOGS[0]}"
+
+          for _ in $(seq 1 40); do
+            if grep -q '"event":"process_exit"' "${CTRL_LOGS[0]}"; then
+              break
+            fi
+            sleep 0.5
+          done
+          grep -q '"event":"controller_idle_exit"' "${CTRL_LOGS[0]}"
+          grep -q '"event":"process_exit"' "${CTRL_LOGS[0]}"

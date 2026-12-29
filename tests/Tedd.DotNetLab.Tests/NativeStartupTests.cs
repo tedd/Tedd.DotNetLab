@@ -24,7 +24,7 @@ public sealed class NativeStartupTests
             {
                 var reply=await client.HandshakeAsync(identity,timeout.Token);
                 Assert.Equal(identity.Id,reply.TargetId); Assert.Equal(identity.StartTimeUtcTicks,reply.StartTimeUtcTicks);
-                Assert.Equal(process.Id,reply.ProcessId); Assert.Equal(RuntimeSupport.Current,reply.Runtime); Assert.Equal("x64",reply.Architecture);
+                Assert.Equal(process.Id,reply.ProcessId); Assert.Equal(RuntimeSupport.Current,reply.Runtime); Assert.Equal(RuntimeSupport.ProcessArchitectureSlug,reply.Architecture);
                 Assert.Equal("ICorProfilerInfo12",reply.Interface); Assert.True(reply.Startup); Assert.Equal(workspace.Root,reply.Workspace);
                 if(OperatingSystem.IsLinux())
                 {
